@@ -136,6 +136,15 @@ func TestReflexiveFamily_N2_REF_01_LocalCapabilityDispatchesResponse(t *testing.
 	waitReflexiveTraceKind(t, h.traceCh, circulation.ValueTraceFamilyExit)
 }
 
+func TestReflexiveFamily_ControlPlaneCapabilitiesEmitNoInternalTrace(t *testing.T) {
+	h := newReflexiveFamilyN2Harness(t)
+	h.loop.sendToTrace(circulation.ValueKindIntention, "inspect-id", circulation.ValueTraceFamilyEnter, "trace.inspect")
+	h.loop.sendToTrace(circulation.ValueKindIntention, "state-id", circulation.ValueTraceFamilyExit, "read.state")
+	if got := len(h.traceCh); got != 0 {
+		t.Fatalf("trace.inspect and read.state internal events must be suppressed, got %d", got)
+	}
+}
+
 func TestReflexiveFamily_N2_REF_02_InvalidIntentionFailsClosed(t *testing.T) {
 	h := newReflexiveFamilyN2Harness(t)
 

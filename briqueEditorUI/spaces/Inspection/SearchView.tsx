@@ -18,6 +18,7 @@ import { useRef, useState } from "react";
 import { useBriqueSubstrate } from "../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../Brique_Substrate/capability/index.js";
 import type { InspectionTarget, SemanticBrowseItem } from "./contracts.js";
+import { objectiveNameContainsPattern } from "./contracts.js";
 import { usePreview } from "../Overlay/PreviewContext.js";
 import { useOpen } from "../Overlay/OpenContext.js";
 
@@ -66,7 +67,7 @@ export function SearchView({ onTargetSelect, onActivateContext, text, onTextChan
 
     void capabilityClient.current.meaning
       .query(ROOT_CONTEXT, {
-        filters: [{ path: "objective.name", op: "LIKE", value: `${query.trim()}%` }],
+        filters: [{ path: "objective.name", op: "LIKE", value: objectiveNameContainsPattern(query) }],
         limit: 200,
         offset: 0,
       })

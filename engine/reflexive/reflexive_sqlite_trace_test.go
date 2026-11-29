@@ -64,6 +64,72 @@ func payloadJSONMap(t *testing.T, in map[string]any) map[string]any {
 	return out
 }
 
+func TestTraceReadCapacityStatisticsCollapsesBoundariesAndMeasuresRange(t *testing.T) {
+	traceDir := filepath.Join(t.TempDir(), traceDirName)
+	base := time.Now().UTC().Add(-time.Minute)
+	event := func(offset time.Duration, id, kind, status, errorCode, capacity string) map[string]any {
+		return map[string]any{
+			circulation.KeyTS:          base.Add(offset).Format(time.RFC3339Nano),
+			circulation.KeyContextId:   "/root/workspace",
+			circulation.KeyTraceKind:   circulation.ValueTraceCommIngress,
+			circulation.KeyFamily:      circulation.ValueOriginCommunication,
+			circulation.KeyIntentionId: id,
+			circulation.KeyMsgKind:     kind,
+			circulation.KeyCap:         capacity,
+			circulation.KeyType:        circulation.ValueTypeMatter,
+			circulation.KeyStatus:      status,
+			circulation.KeyErrorCode:   errorCode,
+		}
+	}
+	writeTraceSegment(t, traceDir, base, []map[string]any{
+		event(0, "i-1", circulation.ValueKindIntention, "", "", "matter.read"),
+		event(10*time.Millisecond, "i-1", circulation.ValueKindIntention, "", "", "matter.read"),
+		event(50*time.Millisecond, "i-1", circulation.ValueKindResponse, circulation.ValueStatusRunning, "", "matter.read"),
+		event(100*time.Millisecond, "i-1", circulation.ValueKindResponse, circulation.ValueStatusOK, "", "matter.read"),
+		event(time.Second, "i-2", circulation.ValueKindIntention, "", "", "matter.read"),
+		event(1400*time.Millisecond, "i-2", circulation.ValueKindResponse, circulation.ValueStatusError, "failed", "matter.read"),
+		event(3*time.Second, "i-3", circulation.ValueKindIntention, "", "", "matter.read"),
+		event(4*time.Second, "other", circulation.ValueKindIntention, "", "", "matter.write"),
+	})
+
+	statistics, diagnostics, err := traceReadCapacityStatistics(traceDir, true, base.UnixNano(), base.Add(5*time.Second).UnixNano(), map[string]any{
+		circulation.KeyCap:  "matter.read",
+		circulation.KeyType: circulation.ValueTypeMatter,
+	})
+	if err != nil {
+		t.Fatalf("statistics: %v", err)
+	}
+	if statistics["calls"] != 3 || statistics["completed"] != 2 || statistics["successes"] != 1 || statistics["errors"] != 1 || statistics["unanswered"] != 1 {
+		t.Fatalf("unexpected counters: %#v", statistics)
+	}
+	execution := statistics["execution_ms"].(map[string]any)
+	if execution["average"] != 250.0 || execution["minimum"] != 100.0 || execution["maximum"] != 400.0 {
+		t.Fatalf("unexpected execution summary: %#v", execution)
+	}
+	if statistics["recurrence_ms"] != 1500.0 {
+		t.Fatalf("unexpected recurrence: %#v", statistics["recurrence_ms"])
+	}
+	if diagnostics["strategy"] != "direct_jsonl_statistics" {
+		t.Fatalf("unexpected diagnostics: %#v", diagnostics)
+	}
+
+	one, _, err := traceReadCapacityStatistics(traceDir, false, 0, 0, map[string]any{
+		circulation.KeyCap:         "matter.read",
+		circulation.KeyType:        circulation.ValueTypeMatter,
+		circulation.KeyIntentionId: "i-2",
+	})
+	if err != nil {
+		t.Fatalf("single-intention statistics: %v", err)
+	}
+	if one["calls"] != 1 || one["completed"] != 1 {
+		t.Fatalf("single-intention counters: %#v", one)
+	}
+	oneExecution := one["execution_ms"].(map[string]any)
+	if oneExecution["average"] != 400.0 {
+		t.Fatalf("single-intention execution: %#v", oneExecution)
+	}
+}
+
 func TestReflexiveSQLiteTrace_N1_RST_01_Helpers(t *testing.T) {
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	line, _ := json.Marshal(map[string]any{
@@ -90,9 +156,19 @@ func TestReflexiveSQLiteTrace_N1_RST_01_Helpers(t *testing.T) {
 	appendTraceFilters(&sb, &args, map[string]any{
 		circulation.KeyIntentionId: "i1",
 		circulation.KeyFamily:      circulation.ValueOriginReflexive,
+		circulation.KeyCap:         "BOX.S",
 	})
-	if !strings.Contains(sb.String(), "intention_id = ?") || len(args) != 2 {
+	if !strings.Contains(sb.String(), "intention_id = ?") || !strings.Contains(sb.String(), "LOWER(cap) LIKE") || len(args) != 3 || args[2] != "%box.s%" {
 		t.Fatalf("appendTraceFilters mismatch sql=%q args=%#v", sb.String(), args)
+	}
+	if !traceWireMatchesFilters(circulation.TraceWire{Capacity: "mailbox.send"}, map[string]any{circulation.KeyCap: "BOX.S"}, nil) {
+		t.Fatalf("capacity filter should match a case-insensitive substring")
+	}
+	if traceWireMatchesFilters(circulation.TraceWire{Capacity: "mailbox.read"}, map[string]any{circulation.KeyCap: "BOX.S"}, nil) {
+		t.Fatalf("capacity filter should reject a missing substring")
+	}
+	if got := traceCapacityLikePattern(`READ_%`); got != `%read\_\%%` {
+		t.Fatalf("capacity LIKE escaping mismatch: %q", got)
 	}
 
 	if !isAllowedTraceOrderBy("ts_ns DESC") || isAllowedTraceOrderBy("id desc") {
@@ -152,6 +228,21 @@ func TestReflexiveSQLiteTrace_N1_RST_02_CapTraceInspectValidation(t *testing.T) 
 	m = recvReflexiveReadMsg(t, commCh, "trace.inspect invalid time_range")
 	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeInvalid {
 		t.Fatalf("invalid time_range should return invalid: %#v", m)
+	}
+
+	l.capTraceInspect(circulation.Message{
+		Kind: circulation.ValueKindIntention,
+		Intention: circulation.Intention{
+			IntentionID: "i-deep-page",
+			Params: map[string]any{
+				circulation.KeyLimit:  500,
+				circulation.KeyOffset: 150_000,
+			},
+		},
+	})
+	m = recvReflexiveReadMsg(t, commCh, "trace.inspect deep page")
+	if m.Response.Status != circulation.ValueStatusOK {
+		t.Fatalf("deep lazy-loading offset should be accepted: %#v", m)
 	}
 }
 
@@ -216,6 +307,150 @@ func TestReflexiveSQLiteTrace_N1_RST_03_CapTraceInspectEvents(t *testing.T) {
 	}
 }
 
+func TestReflexiveSQLiteTrace_RootFilterIncludesUnstampedResponses(t *testing.T) {
+	l, commCh, ctxDir := newReflexiveReadHarness(t)
+	traceDir := filepath.Join(ctxDir, traceDirName)
+	base := time.Now().UTC().Add(-2 * time.Second)
+	rootID := "root-flow"
+	childID := "child-flow"
+
+	writeTraceSegment(t, traceDir, base, []map[string]any{
+		{
+			circulation.KeyTS:              base.Add(100 * time.Millisecond).Format(time.RFC3339Nano),
+			circulation.KeyContextId:       "/ctx/read-a",
+			circulation.KeyTraceKind:       circulation.ValueTraceCommIngress,
+			circulation.KeyFamily:          circulation.ValueOriginCommunication,
+			circulation.KeyIntentionId:     childID,
+			circulation.KeyRootIntentionId: rootID,
+			circulation.KeyMsgKind:         circulation.ValueKindIntention,
+		},
+		{
+			circulation.KeyTS:          base.Add(200 * time.Millisecond).Format(time.RFC3339Nano),
+			circulation.KeyContextId:   "/ctx/read-a",
+			circulation.KeyTraceKind:   circulation.ValueTraceCommEgress,
+			circulation.KeyFamily:      circulation.ValueOriginCommunication,
+			circulation.KeyIntentionId: childID,
+			circulation.KeyMsgKind:     circulation.ValueKindResponse,
+		},
+	})
+
+	l.capTraceInspect(circulation.Message{
+		Kind: circulation.ValueKindIntention,
+		Intention: circulation.Intention{
+			IntentionID: "inspect-root-flow",
+			Params: map[string]any{
+				circulation.KeyMode:    circulation.ValueModeEvents,
+				circulation.KeyLimit:   10,
+				circulation.KeyOrderBy: "ts_ns ASC",
+				circulation.KeyFilters: map[string]any{circulation.KeyRootIntentionId: rootID},
+			},
+		},
+	})
+
+	m := recvReflexiveReadMsg(t, commCh, "trace.inspect root flow")
+	if m.Response.Status != circulation.ValueStatusOK {
+		t.Fatalf("trace.inspect root flow should return ok: %#v", m)
+	}
+	events, ok := payloadJSONMap(t, m.Response.Payload)[circulation.KeyEvents].([]any)
+	if !ok || len(events) != 2 {
+		t.Fatalf("root filter should include intention and unstamped response: %#v", events)
+	}
+	if got := events[1].(map[string]any)[circulation.KeyMsgKind]; got != circulation.ValueKindResponse {
+		t.Fatalf("second root-flow event kind=%v, want response", got)
+	}
+}
+
+func TestTraceInspect_InstanceScopeReadsChildJSONLAndOrdersGlobally(t *testing.T) {
+	l, commCh, rootDir := newReflexiveReadHarness(t)
+	l.frame.CtxId = "/root"
+	childDir := filepath.Join(rootDir, "child")
+	if err := os.MkdirAll(childDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childDir, ContextDescriptorFilename), []byte(`{"brique":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Add(-time.Second)
+	writeTraceSegment(t, filepath.Join(rootDir, traceDirName), base, []map[string]any{
+		{circulation.KeyTS: base.Add(100 * time.Millisecond).Format(time.RFC3339Nano), circulation.KeyContextId: "/root", circulation.KeyTraceKind: circulation.ValueTraceCommIngress, circulation.KeyIntentionId: "instance-search", circulation.KeyCap: "mailbox.send"},
+	})
+	writeTraceSegment(t, filepath.Join(childDir, traceDirName), base.Add(50*time.Millisecond), []map[string]any{
+		{circulation.KeyTS: base.Add(200 * time.Millisecond).Format(time.RFC3339Nano), circulation.KeyContextId: "/root/child", circulation.KeyTraceKind: circulation.ValueTraceCommIngress, circulation.KeyIntentionId: "instance-search", circulation.KeyCap: "mailbox.send"},
+	})
+
+	l.capTraceInspect(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
+		IntentionID: "inspect-instance",
+		Params: map[string]any{
+			circulation.KeyMode:    circulation.ValueModeEvents,
+			circulation.KeyScope:   "instance",
+			circulation.KeyLimit:   10,
+			circulation.KeyOrderBy: "ts_ns DESC",
+			circulation.KeyFilters: map[string]any{circulation.KeyIntentionId: "instance-search"},
+		},
+	}})
+	m := recvReflexiveReadMsg(t, commCh, "trace.inspect instance scope")
+	if m.Response.Status != circulation.ValueStatusOK {
+		t.Fatalf("instance trace search should succeed: %#v", m)
+	}
+	events, ok := payloadJSONMap(t, m.Response.Payload)[circulation.KeyEvents].([]any)
+	if !ok || len(events) != 2 {
+		t.Fatalf("instance trace search events=%#v", events)
+	}
+	if got := events[0].(map[string]any)[circulation.KeyContextId]; got != "/root/child" {
+		t.Fatalf("global ordering first context=%v, want /root/child", got)
+	}
+	if events[0].(map[string]any)[circulation.KeyEventId] == events[1].(map[string]any)[circulation.KeyEventId] {
+		t.Fatalf("instance event ids must be unique across Contexts")
+	}
+}
+
+func TestTraceReadEvents_LargeSegmentDescendingPagination(t *testing.T) {
+	traceDir := t.TempDir()
+	base := time.Now().UTC().Add(-time.Minute)
+	const count = 30017
+	lines := make([]map[string]any, 0, count)
+	for i := 0; i < count; i++ {
+		lines = append(lines, map[string]any{
+			circulation.KeyTS:          base.Add(time.Duration(i) * time.Microsecond).Format(time.RFC3339Nano),
+			circulation.KeyContextId:   "/ctx/volume",
+			circulation.KeyTraceKind:   circulation.ValueTraceCommIngress,
+			circulation.KeyFamily:      circulation.ValueOriginCommunication,
+			circulation.KeyIntentionId: fmt.Sprintf("intent-%05d", i),
+			circulation.KeyMsgKind:     circulation.ValueKindIntention,
+		})
+	}
+	writeTraceSegment(t, traceDir, base, lines)
+
+	started := time.Now()
+	first, diagnostics, err := traceReadEvents(traceDir, false, 0, 0, nil, "ts_ns DESC", 500, 0, false)
+	if err != nil {
+		t.Fatalf("large direct read: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("large direct read took %s, expected below substrate timeout", elapsed)
+	}
+	if len(first) != 500 || diagnostics["strategy"] != "direct_jsonl" {
+		t.Fatalf("large direct read mismatch len=%d diagnostics=%#v", len(first), diagnostics)
+	}
+	if got := first[0][circulation.KeyIntentionId]; got != "intent-30016" {
+		t.Fatalf("newest event=%v, want intent-30016", got)
+	}
+
+	second, _, err := traceReadEvents(traceDir, false, 0, 0, nil, "ts_ns DESC", 500, 500, false)
+	if err != nil {
+		t.Fatalf("second direct page: %v", err)
+	}
+	if len(second) != 500 {
+		t.Fatalf("second page len=%d, want 500", len(second))
+	}
+	if first[len(first)-1][circulation.KeyEventId] == second[0][circulation.KeyEventId] {
+		t.Fatalf("stable event ids must not overlap adjacent pages")
+	}
+	if got := second[0][circulation.KeyIntentionId]; got != "intent-29516" {
+		t.Fatalf("second page newest=%v, want intent-29516", got)
+	}
+}
+
 func TestReflexiveSQLiteTrace_N1_RST_04_CapTraceInspectFacets(t *testing.T) {
 	l, commCh, ctxDir := newReflexiveReadHarness(t)
 	traceDir := filepath.Join(ctxDir, traceDirName)
@@ -228,6 +463,7 @@ func TestReflexiveSQLiteTrace_N1_RST_04_CapTraceInspectFacets(t *testing.T) {
 			circulation.KeyTraceKind: circulation.ValueTraceFamilyEnter,
 			circulation.KeyFamily:    circulation.ValueOriginReflexive,
 			circulation.KeyMsgKind:   circulation.ValueKindIntention,
+			circulation.KeyCap:       "mailbox.send",
 		},
 		{
 			circulation.KeyTS:         base.Add(200 * time.Millisecond).Format(time.RFC3339Nano),
@@ -235,6 +471,7 @@ func TestReflexiveSQLiteTrace_N1_RST_04_CapTraceInspectFacets(t *testing.T) {
 			circulation.KeyTraceKind:  circulation.ValueTraceFamilyError,
 			circulation.KeyFamily:     circulation.ValueOriginReflexive,
 			circulation.KeyReasonCode: circulation.ValueCodeInvalid,
+			circulation.KeyCap:        "matter.read",
 		},
 	})
 
@@ -245,6 +482,9 @@ func TestReflexiveSQLiteTrace_N1_RST_04_CapTraceInspectFacets(t *testing.T) {
 			Params: map[string]any{
 				circulation.KeyMode:  circulation.ValueModeFacets,
 				circulation.KeyLimit: 10,
+				circulation.KeyFilters: map[string]any{
+					circulation.KeyCap: "BOX.S",
+				},
 			},
 		},
 	})

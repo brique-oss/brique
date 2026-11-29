@@ -50,6 +50,12 @@ func SimulateSourceAs(src *policysrc.Source, principal, actor, verb, target stri
 	if _, exists := src.Principals[principal]; !exists {
 		return policysrc.Decision{}, fmt.Errorf("unknown principal %q", principal)
 	}
+	if verb == policysrc.VerbSend {
+		if actor != "" {
+			return policysrc.Decision{}, fmt.Errorf("send is a right of the principal, not of an actor")
+		}
+		return policysrc.SendDecision(src, principal, target)
+	}
 	t, err := policysrc.ParseTarget(target)
 	if err != nil {
 		return policysrc.Decision{}, err

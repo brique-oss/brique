@@ -1,0 +1,467 @@
+{
+  "brique": {
+    "cap_name": "constraint.prepare",
+    "kind": "dsl",
+    "wrapper": "",
+    "rel_ctx": "",
+    "lang": "brique_dsl"
+  },
+  "objective": {
+    "name": "constraint.prepare",
+    "description": "Prepares a constraint problem stated in words for formal resolution: formalizes it as a constraint_problem value, validates it, has its fidelity judged, corrects it within a bound, and gives the caller a ready formalization or the reason there is none.",
+    "agentic": {
+      "pilot": {
+        "subject": "constraint_problem"
+      }
+    },
+    "cognition": {
+      "reasoning": {
+        "method": "constraint_resolution",
+        "nature": "formal",
+        "representation": [
+          "typed_variables",
+          "logical_constraints",
+          "numerical_constraints"
+        ],
+        "properties": [
+          "satisfiability",
+          "optimization",
+          "counterexample"
+        ]
+      },
+      "formalization": {
+        "target": "constraint_problem"
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "As a Capacity pilot, turn a task (a problem, its objective, the knowledge at hand) into one result message for its caller: a constraint_problem formalization ready for constraint.solve, or the explicit reason no usable formalization is given.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "object",
+            "_comment": "The task message: { from, content }, content a constraint_problem_task (/root/reasoning/z3/schema/constraint_problem_task) or that object as JSON text."
+          },
+          "stimulus": {
+            "type": "object",
+            "_comment": "Unused: the plan waits for nothing; a resumption runs it again from its recorded inferences."
+          },
+          "max_inferences": {
+            "type": "integer",
+            "_comment": "The ceiling of inferences of the message, given by pilot.activate."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "messages": {
+            "type": "array",
+            "_comment": "One pilot message { to: the sender of the task, kind: user, content: a constraint_problem_preparation (/root/reasoning/z3/schema/constraint_problem_preparation) }: what pilot.launch gives back to the caller as result.messages."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A constraint problem in words becomes a validated formal substance ready for resolution, or the reason it is not.",
+        "invariants": [
+          "The preparation never invokes constraint.solve and never tests entailment: formalization is returned as data, and the caller decides whether to solve.",
+          "Every inference goes through pilot.infer (recorded and memoized in the continuity) with its own disposition Matter and the actual constraint_problem Schema; the formalizer sees the task, the attempt, the previous candidate and the diagnostics, the evaluator sees the task and the candidate, never the formalizer's reasoning.",
+          "Every candidate is validated by constraint.validate before any judgement; a judgement only applies to the candidate it judged.",
+          "Corrections are bounded by max_corrections across validation and evaluation: at most (1 + max_corrections) candidates and (1 + max_corrections) x 2 inferences with evaluation; the loop stops through constraint.prepare_step, its iteration cap of 20 is a backstop only.",
+          "Missing essential information, an unresolved ambiguity or an unsupported problem stops the preparation with that status; no fact or rule is invented to complete a candidate, and the task is never changed to obtain one.",
+          "Constraints are never changed to become satisfiable; exact values, mandatory conditions and variable domains are kept; a property being verified is never assumed; no objective direction or priority is invented.",
+          "A ready result carries the candidate exactly as validated: the caller passes it unchanged to constraint.solve.",
+          "Nothing is persisted outside the continuity's own records: no Matter holds a transient candidate.",
+          "Neither framework nor cognitive vocabulary is given to its specialized inferences: a Capacity pilot is a deterministic workflow."
+        ],
+        "success": [
+          "One message to the sender of the task, carrying a constraint_problem_preparation."
+        ],
+        "failure": [
+          "invalid: a task that does not conform to constraint_problem_task (constraint.prepare_step).",
+          "A failure of an inference or an output contract failure (an inconsistent formalizer or evaluator envelope) is a technical failure of the treatment, never presented as a cognitive result."
+        ],
+        "notes": [
+          "The model is a literal of the plan (anthropic, claude-sonnet-4-5-20250929, temperature 0).",
+          "The candidate travels as JSON text in the formalizer output (its grammar is recursive and has unions), decoded once by constraint.prepare_step.",
+          "The evaluator output also carries notes, remarks without consequence that constraint.prepare_step ignores: only its significant issues decide."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "invoke": {
+                "@capacity": "/root/reasoning/z3/constraint.prepare_step",
+                "as": "step",
+                "with": {
+                  "event": "begin",
+                  "message": "$input.message"
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/reasoning/z3/read.meaning",
+                "to_type": "reflexive",
+                "as": "schema",
+                "with": {
+                  "input": [
+                    {
+                      "element_kind": "schema",
+                      "element_name": "constraint_problem",
+                      "sections": [
+                        "objective",
+                        "functional"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              ">while": {
+                "when": {
+                  "left": "$step.payload.phase",
+                  "op": "neq",
+                  "right": "done"
+                },
+                "max_iterations": 20,
+                ">do": {
+                  ">switch": {
+                    "on": "$step.payload.phase",
+                    "cases": [
+                      {
+                        "value": "formalize",
+                        "then": {
+                          ">sequence": {
+                            "items": [
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/agentic/pilot.infer",
+                                  "as": "formalized",
+                                  "with": {
+                                    "continuity_id": "$input.continuity_id",
+                                    "run_id": "$input.run_id",
+                                    "step": "formalize",
+                                    "output_schema": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "status",
+                                        "candidate_json",
+                                        "issues"
+                                      ],
+                                      "properties": {
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "formalized",
+                                            "insufficient_information",
+                                            "ambiguous",
+                                            "unsupported"
+                                          ],
+                                          "description": "formalized when candidate_json holds a candidate; otherwise why no adequate representation can be given."
+                                        },
+                                        "candidate_json": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "description": "When formalized: the candidate, a constraint_problem value written as compact JSON text: exact numbers (an integer, or {\"rational\": \"<n>/<d>\"}, never a float), objectives only when optimization is asked, a property only when verification is asked. null otherwise."
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "issues": {
+                                          "type": "array",
+                                          "description": "At least one when not formalized: what is missing, ambiguous or not representable.",
+                                          "items": {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                              "description",
+                                              "source",
+                                              "path",
+                                              "impact"
+                                            ],
+                                            "properties": {
+                                              "description": {
+                                                "type": "string",
+                                                "description": "What the issue is, in one or two sentences."
+                                              },
+                                              "source": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "The words of the problem or knowledge it concerns, when there are some."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "path": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "The JSON Pointer of the part of the candidate it concerns, when there is one."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "impact": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "How it can change the result or its interpretation."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "model": {
+                                      "provider": "anthropic",
+                                      "model": "claude-sonnet-4-5-20250929",
+                                      "parameters": {
+                                        "max_output_tokens": 4000,
+                                        "temperature": 0
+                                      }
+                                    },
+                                    "max_inferences": "$input.max_inferences",
+                                    "prompt_parts": [
+                                      "$schema.payload.result",
+                                      "$step.payload.formalize_data"
+                                    ],
+                                    "prompt_order": "matters_first",
+                                    "@matter": {
+                                      "prompt_matters": "/root/reasoning/z3/constraint_problem_formalize"
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/reasoning/z3/constraint.prepare_step",
+                                  "as": "step",
+                                  "with": {
+                                    "event": "formalized",
+                                    "state": "$step.payload.state",
+                                    "output": "$formalized.payload.output"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "value": "validate",
+                        "then": {
+                          ">sequence": {
+                            "items": [
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/reasoning/z3/constraint.validate",
+                                  "as": "validation",
+                                  "with": {
+                                    "problem": "$step.payload.candidate"
+                                  }
+                                }
+                              },
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/reasoning/z3/constraint.prepare_step",
+                                  "as": "step",
+                                  "with": {
+                                    "event": "validated",
+                                    "state": "$step.payload.state",
+                                    "validation": "$validation.payload"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "value": "evaluate",
+                        "then": {
+                          ">sequence": {
+                            "items": [
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/agentic/pilot.infer",
+                                  "as": "assessment",
+                                  "with": {
+                                    "continuity_id": "$input.continuity_id",
+                                    "run_id": "$input.run_id",
+                                    "step": "evaluate",
+                                    "output_schema": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "status",
+                                        "issues",
+                                        "notes"
+                                      ],
+                                      "properties": {
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "accepted",
+                                            "correction_required",
+                                            "blocked"
+                                          ],
+                                          "description": "accepted: no significant issue, issues empty. correction_required: at least one consequential issue the formalizer can correct (any kind but missing_information, ambiguity and schema_limitation). blocked: only when at least one issue is missing_information, ambiguity or schema_limitation. A faithful candidate whose constraints are incompatible, or whose property fails, is not an issue: accept it."
+                                        },
+                                        "issues": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                              "kind",
+                                              "description",
+                                              "source",
+                                              "path",
+                                              "impact"
+                                            ],
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "missing_variable",
+                                                  "incorrect_variable_type",
+                                                  "missing_constraint",
+                                                  "incorrect_constraint",
+                                                  "unsupported_constraint",
+                                                  "incorrect_numeric_value",
+                                                  "incorrect_unit",
+                                                  "incorrect_objective",
+                                                  "incorrect_priority",
+                                                  "incorrect_property",
+                                                  "incorrect_resolution_mode",
+                                                  "missing_information",
+                                                  "ambiguity",
+                                                  "schema_limitation"
+                                                ],
+                                                "description": "missing_variable, incorrect_variable_type, missing_constraint, incorrect_constraint, unsupported_constraint, incorrect_numeric_value, incorrect_unit, incorrect_objective, incorrect_priority, incorrect_property, incorrect_resolution_mode: correctable errors of the candidate. missing_information: the problem lacks what is needed. ambiguity: the problem has materially different readings. schema_limitation: constraint_problem cannot express what is needed."
+                                              },
+                                              "description": {
+                                                "type": "string",
+                                                "description": "What the issue is, in one or two sentences."
+                                              },
+                                              "source": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "The words of the problem or knowledge it concerns, when there are some."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "path": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "The JSON Pointer of the part of the candidate it concerns, when there is one."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "impact": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string",
+                                                    "description": "How it can change the result or its interpretation."
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          },
+                                          "description": "Only the significant issues, those that can materially affect the result or its interpretation; empty when accepted. Put any minor remark in notes, never here."
+                                        },
+                                        "notes": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "description": "Remarks without consequence on the result (naming, style, harmless redundancy); they never change the judgement and may be empty."
+                                        }
+                                      }
+                                    },
+                                    "model": {
+                                      "provider": "anthropic",
+                                      "model": "claude-sonnet-4-5-20250929",
+                                      "parameters": {
+                                        "max_output_tokens": 4000,
+                                        "temperature": 0
+                                      }
+                                    },
+                                    "max_inferences": "$input.max_inferences",
+                                    "prompt_parts": [
+                                      "$schema.payload.result",
+                                      "$step.payload.evaluate_data"
+                                    ],
+                                    "prompt_order": "matters_first",
+                                    "@matter": {
+                                      "prompt_matters": "/root/reasoning/z3/constraint_problem_evaluate"
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "invoke": {
+                                  "@capacity": "/root/reasoning/z3/constraint.prepare_step",
+                                  "as": "step",
+                                  "with": {
+                                    "event": "evaluated",
+                                    "state": "$step.payload.state",
+                                    "output": "$assessment.payload.output"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "output": {
+                "messages": "$step.payload.messages"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

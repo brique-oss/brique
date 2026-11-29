@@ -22,6 +22,7 @@ import { launchSparkContextUI } from "../../core/ContextUILauncher.js";
 import { startSpark } from "../../core/SparkRuntime.js";
 import type { SparkRuntimeHandle } from "../../core/types.js";
 import { launchBrique } from "../../launchers/BriqueLauncher.js";
+import { clearTraceSegments } from "../../traceFiles.js";
 import { briqueBinaryName } from "../../util/briqueBinaryName.js";
 import { startVsCodeHost } from "./VsCodeHostRunner.js";
 
@@ -459,18 +460,7 @@ async function clearTraceFiles(input: ClearTraceFilesMessage): Promise<{ context
       throw new Error(`Trace directory is outside the opened context: ${contextDir}`);
     }
     const traceDir = path.join(contextDir, "trace");
-    let entries;
-    try {
-      entries = await fs.readdir(traceDir, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    const targets = entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-      .map((entry) => path.join(traceDir, entry.name));
-    await Promise.all(targets.map((target) => fs.unlink(target)));
-    deletedCount += targets.length;
+    deletedCount += await clearTraceSegments(traceDir, fs, path);
   }
   return { contextDirs, deletedCount };
 }

@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "file": "document/cognitive_vocabulary.md",
+    "kind": "document",
+    "ref": ""
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "objective": {
+    "description": "Cognitive vocabulary injection: at each effective activation, the runtime collects the vocabulary under objective.cognition once and gives it to the pilot in the system text of every inference.",
+    "name": "cognitive_vocabulary"
+  },
+  "subjective": {}
+}

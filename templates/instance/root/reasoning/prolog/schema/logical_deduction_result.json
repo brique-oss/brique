@@ -1,0 +1,24 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "logical_deduction_result",
+    "description": "Defines the result of the resolution of a logical_deduction problem: whether the query is entailed by the supplied knowledge, its distinct projected solutions, and whether the search was complete."
+  },
+  "functional": {
+    "status": ["completed", "partial", "invalid_problem"],
+    "_status_note": "Required. completed: the search was exhausted; partial: it stopped at the solution limit, the deadline or a resource limit, and what it found is sound; invalid_problem: the problem did not pass validation and nothing was searched.",
+    "entailed": [true, false],
+    "_entailed_note": "Required. true once a witness is found, even in a partial result; false only after a complete search with no witness (not derivable from the supplied knowledge, not false in the world); null otherwise.",
+    "solutions": [],
+    "_solutions_note": "Required. List of objects, one per distinct projected tuple, mapping each returned variable label to its exact Constant (string or integer). [{}] for an entailed existential query. No order has a logical meaning.",
+    "complete": [true, false],
+    "_complete_note": "Required. true when no other distinct answer exists beyond those returned.",
+    "termination": ["exhausted", "solution_limit", "timeout", "resource_limit"],
+    "_termination_note": "Required. Why the search ended; null for an invalid problem.",
+    "errors": [],
+    "_errors_note": "Required, empty unless invalid_problem. List of diagnostics { code, path, message }: a stable machine code, a JSON Pointer into the problem, a readable English sentence."
+  },
+  "subjective": {}
+}

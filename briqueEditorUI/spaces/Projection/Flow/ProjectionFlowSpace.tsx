@@ -51,8 +51,8 @@ export function ProjectionFlowSpace({
       target
         ? {
             context: target.context,
-            kind: "read.meaning",
-            id: meaningElementKeyId("capacity", target.capacityName),
+            kind: target.capacitySource === "native" ? "read.capacity" : "read.meaning",
+            id: target.capacitySource === "native" ? target.capacityName : meaningElementKeyId("capacity", target.capacityName),
           }
         : null,
     [target]

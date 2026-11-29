@@ -849,6 +849,7 @@ func (l *ExecutionLoop) dispatchIntentionAuthorized(msg circulation.Message, sou
 		// instead of queueing (a job waiting on a child it would starve of a
 		// slot must never deadlock).
 		if !l.acquireJob() {
+			l.sendToTrace(circulation.ValueKindIntention, msg.Intention.IntentionID, parentID, rootID, circulation.ValueTraceFamilySaturated)
 			l.emitResponseError(errorResp(in,
 				circulation.ValueCodeUnavailable,
 				map[string]any{circulation.KeyReason: circulation.ValueReasonBusy},

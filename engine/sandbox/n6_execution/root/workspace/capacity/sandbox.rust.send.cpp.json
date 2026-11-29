@@ -1,0 +1,67 @@
+{
+  "brique": {
+    "cap_name": "sandbox.rust.send.cpp",
+    "kind": "compiled",
+    "wrapper": "sandbox_rust",
+    "lang": "rust",
+    "rel_ctx": ""
+  },
+  "objective": {
+    "name": "sandbox.rust.send.cpp",
+    "description": "Rust wrapper sending a message of a given size to the C++ wrapper, for Execution N6 tests"
+  },
+  "functional": {
+    "#root": {
+      "role": "Send a message of the given size to sandbox.cpp.echo through params.call and report what came back.",
+      "inputs": {
+        "params": {
+          "size": {
+            "type": "integer"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "sent": {
+            "type": "integer"
+          },
+          "received": {
+            "type": "integer"
+          },
+          "same": {
+            "type": "boolean"
+          },
+          "form": {
+            "type": "string"
+          }
+        }
+      },
+      "effects": {
+        "wrapper_build": "The compiled wrapper may be built or rebuilt.",
+        "wrapper_runtime": "The compiled wrapper runtime may be started lazily."
+      },
+      "transformation_contract": {
+        "morphing": "Send a message of the given size to sandbox.cpp.echo through params.call and report what came back.",
+        "invariants": [
+          "sandbox.rust.send.cpp must remain bounded by its declared inputs, outputs, and effects.",
+          "Internal implementation strategy may vary, but the declared contract surface must remain stable."
+        ],
+        "success": [
+          "sandbox.rust.send.cpp returns payload and matter effects consistent with the declared outputs when it succeeds.",
+          "Successful execution preserves the semantic change described by morphing."
+        ],
+        "failure": [
+          "sandbox.rust.send.cpp fails when required inputs or matter contracts are not satisfied.",
+          "The capacity fails when the underlying runtime or wrapper cannot satisfy the declared contract."
+        ],
+        "notes": [
+          "This contract constrains expected behavior and observable effects, not the internal implementation decomposition.",
+          "Humans and LLMs should interpret the capacity through the declared interface and semantic guarantees first."
+        ]
+      }
+    }
+  },
+  "subjective": {
+    "intent": "prove address-driven transit from Rust to another wrapper"
+  }
+}

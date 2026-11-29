@@ -1,0 +1,28 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "constraint_problem_result",
+    "description": "Defines the result of the resolution of a constraint_problem: the mode it was resolved in, what was established (a model, an optimum, a verification, a counterexample, an inconsistency) or why it remains unknown."
+  },
+  "functional": {
+    "mode": ["satisfiability", "optimization", "verification"],
+    "_mode_note": "Required. Derived from the problem: optimization with nonempty objectives, verification with a property, satisfiability otherwise; null for an invalid problem.",
+    "status": ["sat", "unsat", "optimal", "unbounded", "bound_not_attained", "verified", "counterexample", "inconsistent_assumptions", "unknown", "invalid_problem"],
+    "_status_note": "Required. Results of the transformation, never Brique execution statuses. sat is one witness, not a unique one; verified means the property follows from the compatible constraints, not that they are true in the world; unknown is inconclusive (deadline, limit), never a hidden answer.",
+    "model": {},
+    "_model_note": "Required. An object keyed by the original variable names: integers, Booleans, and every real as { rational: \"<n>/<d>\" } (reduced, denominator positive, 1 included); one possible witness, unconstrained values arbitrary; null when no witness is given.",
+    "objective_values": [],
+    "_objective_values_note": "Required. The exact values of the objectives at the returned model, in the order of the objectives; empty without objectives. For unbounded or bound_not_attained they describe the witness, not an optimum.",
+    "objective_bounds": [],
+    "_objective_bounds_note": "Required. One { lower, upper } per objective, empty where not applicable; a bound is an exact value, { infinity: positive | negative }, { finite, epsilon } for a bound with an infinitesimal part (never an achievable value), or null when unavailable.",
+    "unsat_core": [],
+    "_unsat_core_note": "Required. Original constraint ids of a jointly inconsistent subset, not necessarily minimal or unique; empty when absent or unavailable, never manufactured.",
+    "reason": [],
+    "_reason_note": "Required. A readable string (the reason of an unknown, a deadline, a limit) or null.",
+    "errors": [],
+    "_errors_note": "Required, empty unless invalid_problem. List of diagnostics { code, path, message }: a stable machine code, a JSON Pointer into the problem, a readable English sentence."
+  },
+  "subjective": {}
+}

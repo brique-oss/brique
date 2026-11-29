@@ -1,0 +1,21 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "objective": {
+    "name": "constraint_problem_formalize",
+    "description": "Disposition of the formalization step of constraint.prepare: how a problem, its objective and its knowledge become a candidate constraint_problem value, without solving it.",
+    "cognition": {
+      "formalization": {
+        "target": "constraint_problem"
+      }
+    }
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "subjective": {}
+}

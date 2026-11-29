@@ -175,6 +175,7 @@ func NewTraceLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Tr
 	if frame != nil {
 		frame.TraceEnabled = cfg.Enabled
 		frame.TraceLevel = cfg.Level
+		frame.TracePayloads = cfg.Payloads
 	}
 
 	return l

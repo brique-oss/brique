@@ -31,9 +31,15 @@
       "compaction_required_ratio": [],
       "context_tokens": [],
       "max_inferences_per_message": [],
+      "remote_discovery_timeout_s": [],
       "wait_timeout_s": []
     },
-    "_limits_note": "Optional. Operational ceilings of the pilot. max_inferences_per_message lowers, never raises, the default ceiling of cognitive chain steps allowed for one message. context_tokens is the context window of the model, in tokens; without it no compaction pressure is computed. compaction_advised_ratio (default 0.60) is the part of the window from which the pilot is invited to compact; compaction_required_ratio (default 0.85) the part from which a succession is imposed. wait_timeout_s (default 3600) is how long a wait group waits for an answer that never comes: past it, every missing answer is resolved as an error answer (timeout) and the pilot decides.",
+    "_limits_note": "Optional. Operational ceilings of the pilot. max_inferences_per_message lowers, never raises, the default ceiling of cognitive chain steps allowed for one message. context_tokens is the context window of the model, in tokens; without it no compaction pressure is computed. compaction_advised_ratio (default 0.60) is the part of the window from which the pilot is invited to compact; compaction_required_ratio (default 0.85) the part from which a succession is imposed. wait_timeout_s (default 3600) is how long a wait group waits for an answer that never comes: past it, every missing answer is resolved as an error answer (timeout) and the pilot decides. remote_discovery_timeout_s (default 5, from 1 to 60) is how long a discovery waits for each remote instance before it reports that instance not connected (/root/agentic/document/remote_instances).",
+    "remote_instances": {
+      "schema_ref": "remote_instance",
+      "cardinality": "many"
+    },
+    "_remote_instances_note": "Optional. The other Brique instances this pilot may discover and address (/root/agentic/document/remote_instances). Present: vocabulary.query and meaning.query without instance ask the local instance and every remote instance at once, the vocabulary merged and every meaning row tagged with its instance; an intention says which instance it addresses with its field instance (local by default). The receiving instance decides what it allows: the policy lists of this definition apply to local intentions only. Absent or empty: everything stays local, unchanged.",
     "allowed_capacities": [],
     "_allowed_capacities_note": "Optional. Patterns of the capacity references the pilot may invoke; * matches any text, / included (for example /root/vocabulary.* or */read.meaning). Absent: every capacity is allowed. Present: only these, plus the contract readers /root/read.capacity and */read.meaning that agentic_core exposes to every pilot. forbidden_capacities wins over it.",
     "forbidden_capacities": [],
@@ -47,7 +53,28 @@
       "mandatory": [],
       "max_calls_per_turn": []
     },
-    "_mcp_note": "Optional. The MCP servers whose tools the model of this pilot may call natively. servers lists registered server aliases (empty: every enabled server of the registry); mandatory lists those without which the pilot cannot work (their absence fails the treatment, the absence of another only removes its tools); max_calls_per_turn (default 8, at most 32) bounds the tool calls of one model turn. Absent: the pilot sees no tool and its requests are unchanged. The tools come from the outbound MCP gateway (/root/mcp/client), which checks every call again; an intention of the pilot can never address /root/mcp/."
+    "_mcp_note": "Optional. The MCP servers whose tools the model of this pilot may call natively. servers lists registered server aliases (empty: every enabled server of the registry); mandatory lists those without which the pilot cannot work (their absence fails the treatment, the absence of another only removes its tools); max_calls_per_turn (default 8, at most 32) bounds the tool calls of one model turn. Absent: the pilot sees no tool and its requests are unchanged. The tools come from the outbound MCP gateway (/root/mcp/client), which checks every call again; an intention of the pilot can never address /root/mcp/.",
+    "memory": {
+      "automatic_evocation": [
+        true,
+        false
+      ],
+      "contexts": [
+        true,
+        false
+      ],
+      "capacities": [
+        true,
+        false
+      ],
+      "matters": [
+        true,
+        false
+      ],
+      "max_evocations": [],
+      "max_report_bytes": []
+    },
+    "_memory_note": "Optional. Agentic memory for this pilot (/root/agentic/memory/document/agentic_memory). Present: the four memory capacities (memory.prepare, memory.memorize, memory.perceive, memory.read of /root/agentic) are known to the pilot and its stable system text says how to use memory. automatic_evocation (default true) evokes, before each inference, the memories of what the pilot encountered since the previous perception; contexts, capacities and matters (default true) choose which encounters count; max_evocations (default 10, at most 50) and max_report_bytes (default 4096) bound one evocation. Absent: the pilot has no memory capacity offered, no evocation, and its requests are unchanged. A Capacity pilot has no evocation (it has no cognition of its own)."
   },
   "subjective": {}
 }

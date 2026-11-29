@@ -18,6 +18,7 @@ package comm
 
 import (
 	"fmt"
+	"strings"
 
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/junction"
@@ -93,9 +94,39 @@ func hasExternalAuthority(source ...junction.Delivery) bool {
 	return external
 }
 
+// releaseGrantedEgress lets the intention of a restricted local principal leave for another
+// instance when the principal holds send on that peer (SECURITY.md §3.11, D07): it goes on as an
+// egress of the instance itself (signed by the instance at the root, its answer delivered back to
+// the principal as an ordinary local response). A chain admitted from another instance, a public or
+// a local UI admission, an address that is not @ext_<principal>[~<machine>]:/..., or a peer the
+// principal does not hold send on is never released.
+func (l *CommLoop) releaseGrantedEgress(msg circulation.Message, toCtx string, source junction.Delivery) (junction.Delivery, bool) {
+	if l == nil || l.frame == nil || l.frame.CtxCommReg == nil || msg.Kind != circulation.ValueKindIntention {
+		return junction.Delivery{}, false
+	}
+	context, restricted := source.RestrictedLocal()
+	if !restricted {
+		return junction.Delivery{}, false
+	}
+	tag, _, ok := parseAtAddress(toCtx)
+	if !ok || !strings.HasPrefix(tag, "ext_") {
+		return junction.Delivery{}, false
+	}
+	peer, _, _ := strings.Cut(strings.TrimPrefix(tag, "ext_"), "~")
+	provider, ok := l.frame.CtxCommReg.(junction.TrustRuntimeProvider)
+	if !ok || provider.TrustRuntime() == nil || !context.AuthorizeSend(provider.TrustRuntime(), peer) {
+		return junction.Delivery{}, false
+	}
+	released, err := l.frame.NewDelivery(msg)
+	if err != nil {
+		return junction.Delivery{}, false
+	}
+	return released, true
+}
+
 // refuseExternalEgress answers an awaited intention that an admitted external authority, or a
-// restricted local principal, tried to send to another instance. No policy grants that
-// today (open item E1), so it is refused: the canonical refusal goes back to whoever waits
+// restricted local principal without send on that peer (SECURITY.md §3.11), tried to send to
+// another instance, so it is refused: the canonical refusal goes back to whoever waits
 // for it, and the denial is journaled under the principal's name. Without the answer the
 // caller would wait for its whole timeout.
 func (l *CommLoop) refuseExternalEgress(msg circulation.Message, source junction.Delivery) {

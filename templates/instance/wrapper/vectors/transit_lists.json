@@ -52,6 +52,6 @@
   "outgoing_matters": [
     {"name": "a list of Matter references becomes repeated entries under the parameter name", "params": {"prompts": [{"matter": "/root/a/one"}, {"matter": "/root/b/two"}], "n": 1}, "expect": {"matters": {"prompts": ["/root/a/one", "/root/b/two"]}, "params": ["n"]}},
     {"name": "a single Matter reference is one entry", "params": {"source": {"matter": "/root/a/one"}}, "expect": {"matters": {"source": ["/root/a/one"]}, "params": []}},
-    {"name": "a list mixing Matter references and values is refused", "unrepresentable_in": ["cpp"], "params": {"prompts": [{"matter": "/root/a/one"}, "text"]}, "expect": {"error": "invalid_reference"}}
+    {"name": "a list mixing Matter references and values is refused", "unrepresentable_in": ["cpp", "rust"], "params": {"prompts": [{"matter": "/root/a/one"}, "text"]}, "expect": {"error": "invalid_reference"}}
   ]
 }

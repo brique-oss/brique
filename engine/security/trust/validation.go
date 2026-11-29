@@ -42,7 +42,7 @@ const (
 var identifierPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
 func validatePolicy(policy *Policy) error {
-	if policy.Format != PolicyFormat || !oneOf(policy.FormatVersion, PolicyFormatVersion, PolicyFormatVersionV2, PolicyFormatVersionV3, PolicyFormatVersionV4) {
+	if policy.Format != PolicyFormat || !oneOf(policy.FormatVersion, PolicyFormatVersion, PolicyFormatVersionV2, PolicyFormatVersionV3, PolicyFormatVersionV4, PolicyFormatVersionV5) {
 		return fmt.Errorf("unsupported trust policy format %q version %q", policy.Format, policy.FormatVersion)
 	}
 	if err := validateIdentifier("policy_id", policy.PolicyID); err != nil {
@@ -130,7 +130,45 @@ func validatePolicy(policy *Policy) error {
 	if policy.FormatVersion == PolicyFormatVersionV4 && publicWebPrincipals != 1 {
 		return fmt.Errorf("trust policy format version %s requires exactly one %q principal", PolicyFormatVersionV4, PublicWebPrincipalID)
 	}
+	if publicWebPrincipals > 1 {
+		return fmt.Errorf("trust policy has more than one %q principal", PublicWebPrincipalID)
+	}
+	if err := validateSend(policy); err != nil {
+		return err
+	}
 	return validateOwners(policy)
+}
+
+// validateSend checks the send rights (format version 5): only a local principal
+// holds one, and each names, once, a principal of kind instance of the policy.
+func validateSend(policy *Policy) error {
+	kinds := make(map[string]string, len(policy.Principals))
+	for index := range policy.Principals {
+		kinds[policy.Principals[index].PrincipalID] = policy.Principals[index].Kind
+	}
+	for index := range policy.Principals {
+		principal := &policy.Principals[index]
+		if len(principal.Send) == 0 {
+			continue
+		}
+		if policy.FormatVersion != PolicyFormatVersionV5 {
+			return fmt.Errorf("principal %q: send requires format version %s", principal.PrincipalID, PolicyFormatVersionV5)
+		}
+		if principal.Kind != PrincipalKindLocal {
+			return fmt.Errorf("principal %q: only a local principal holds send", principal.PrincipalID)
+		}
+		seen := map[string]bool{}
+		for _, peer := range principal.Send {
+			if kinds[peer] != "instance" {
+				return fmt.Errorf("principal %q: send %q must name a principal of kind instance of the policy", principal.PrincipalID, peer)
+			}
+			if seen[peer] {
+				return fmt.Errorf("principal %q: send names %q twice", principal.PrincipalID, peer)
+			}
+			seen[peer] = true
+		}
+	}
+	return nil
 }
 
 // validateOwners checks every as_owner against the principals: the owner must be
@@ -192,7 +230,7 @@ func validatePrincipal(version string, principal *Principal, scopes map[string]s
 	if isPublicWeb && (principal.Kind != PrincipalKindPublic || principal.PrincipalID != PublicWebPrincipalID) {
 		return fmt.Errorf("principal %q: kind %q and the reserved id %q go together", principal.PrincipalID, PrincipalKindPublic, PublicWebPrincipalID)
 	}
-	if isPublicWeb && version != PolicyFormatVersionV4 {
+	if isPublicWeb && version != PolicyFormatVersionV4 && version != PolicyFormatVersionV5 {
 		return fmt.Errorf("principal %q: public web admission requires format version %s", principal.PrincipalID, PolicyFormatVersionV4)
 	}
 	if principal.ContentMode != "" && (!oneOf(principal.ContentMode, ContentModeClear, ContentModeHPKE) || principal.Kind == PrincipalKindLocal || isPublicWeb) {
@@ -397,7 +435,7 @@ func validatePermissionSet(version, scopeID, label string, set *PermissionSet, p
 		}
 		atomic += resourceCount * len(permission.Actions)
 		if permission.AsOwner != "" {
-			if version != PolicyFormatVersionV3 && version != PolicyFormatVersionV4 {
+			if version != PolicyFormatVersionV3 && version != PolicyFormatVersionV4 && version != PolicyFormatVersionV5 {
 				return 0, 0, fmt.Errorf("permission %q: as_owner requires format version %s", permission.PermissionID, PolicyFormatVersionV3)
 			}
 			if label != "allow" || permission.Kind != "capacity" || len(permission.Actions) != 1 || permission.Actions[0] != "execute" {

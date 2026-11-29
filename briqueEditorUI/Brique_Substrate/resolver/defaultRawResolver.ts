@@ -80,6 +80,10 @@ export function resolveDefaultRawReadResolution(
     parse: (response) => {
       const parsed = parseBriqueCapabilityResponse(capability, response);
       if (!parsed.ok) return undefined;
+      if (capability === "read.capacity") {
+        const payload = parsed.payload as { descriptor?: unknown } | undefined;
+        return payload?.descriptor;
+      }
       return meaningElement
         ? extractMeaningElementDescriptor(parsed.payload, meaningElement)
         : parsed.payload;
@@ -154,6 +158,9 @@ function defaultParamsForCapability(
     // --- read ---
     case "read.document":
       return { items: [{ name: id }] };
+
+    case "read.capacity":
+      return { cap_name: id, detail: "full" };
 
     case "read.meaning": {
       const element = parseMeaningElementId(id);

@@ -1,0 +1,24 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "element_ref",
+    "description": "Defines the reference of one Brique element by its situated identity: the Context that holds it, its kind and its name."
+  },
+  "functional": {
+    "ctx_id": [],
+    "_ctx_id_note": "Required. Absolute path of the Context that holds the element (/root/...).",
+    "element_kind": [
+      "capacity",
+      "matter",
+      "document",
+      "schema",
+      "structure"
+    ],
+    "_element_kind_note": "Required. Kind of the element.",
+    "name": [],
+    "_name_note": "Required. Name of the element in its Context: the element_name of a Capacity, Document, Schema, the matter_id of a Matter, the structure_id of a Structure. Never a path."
+  },
+  "subjective": {}
+}

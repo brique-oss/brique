@@ -149,8 +149,9 @@ Current generic implementations in this repository are:
 * Python: `wrapper/python`
 * Go: `wrapper/go`
 * C++: `wrapper/cpp`
+* Rust: `wrapper/rust`
 
-Section 15 of this document is Python-specific and gives the concrete, mandatory implementation pattern for that language. For Go or C++, the language-specific docs (`wrapper/go/go_wrapper.md`, `wrapper/cpp/cpp_wrapper.md`) apply on top of everything in this document up to §14.
+Section 15 of this document is Python-specific and gives the concrete, mandatory implementation pattern for that language. For Go, C++ or Rust, the language-specific docs (`wrapper/go/go_wrapper.md`, `wrapper/cpp/cpp_wrapper.md`, `wrapper/rust/rust_wrapper.md`) apply on top of everything in this document up to §14.
 
 ---
 
@@ -232,8 +233,9 @@ A capacity whose work takes long enough that the caller might otherwise time out
 | Python | `await runtime.notify_running()` | `async with runtime.keepalive():` |
 | Go | `params.NotifyRunning()` | `stop := params.Keepalive(); defer stop()` |
 | C++ | `runtime.notify_running()` | `wrapper::Keepalive alive(runtime);` |
+| Rust | `params.notify_running()` | `let _alive = params.keepalive();` |
 
-`notify_running` sends an intermediate response with `status: "running"` for the capacity call currently executing, correlated by the same `intention_id` as the eventual final response. It answers the intention being served: addressed to the caller, from the capacity, with no payload; its identity is the wrapper's, except in a delegated call where the engine stamps it. It is a no-op when called outside of a capacity execution, so it is always safe to call. It does not replace the final response — the hosted function still returns its result at the end exactly as any other capacity does, and that return value becomes the final `ok`/`error` response as usual. The message is the same in the three runtimes (`vectors/running_response.json`).
+`notify_running` sends an intermediate response with `status: "running"` for the capacity call currently executing, correlated by the same `intention_id` as the eventual final response. It answers the intention being served: addressed to the caller, from the capacity, with no payload; its identity is the wrapper's, except in a delegated call where the engine stamps it. It is a no-op when called outside of a capacity execution, so it is always safe to call. It does not replace the final response — the hosted function still returns its result at the end exactly as any other capacity does, and that return value becomes the final `ok`/`error` response as usual. The message is the same in every runtime (`vectors/running_response.json`).
 
 The keepalive sends a `running` at once, then one every `BRIQUE_HEARTBEAT_MS` (10 s by default), until its block ends. **The heartbeat is never automatic**: it is sent from a task of its own, so a runtime that sent it for every capacity would go on saying "running" for a handler that is stuck, and the budget would no longer protect the caller. The author of a capacity asks for it where the work may last.
 
@@ -311,7 +313,7 @@ A semantic Matter reference has one wire form in every wrapper language: `{"cont
 * **In.** Each entry of `intention.matters` reaches the capacity under its `repr`, or under its `id` when `repr` is missing. An entry without a non-empty `context` and `id` is ignored. Surrounding whitespace is not significant.
 * **Out.** A reference given to `call` as a top-level parameter is moved to `intention.matters` with the parameter name as `repr`; it is never read. A capacity that returns a Matter writes this same object in its `payload`: there is no separate return slot, and the payload is the set of return parameters.
 * **Typed access.** `get(name)` returns the reference of an incoming Matter. `matter(name)` returns a `MatterRef` for an incoming Matter **or** for a parameter or result field that holds exactly the wire form; it never reads the Matter. A field with any other member is business data. `matter` fails `not_found` when the name is absent and `type_mismatch` when the field is not a reference.
-* **Several Matters under one name.** Entries of `intention.matters` that share the same `repr` are an ordered list under that name: the order of the array is the order of the list. A capacity declares such a slot with `cardinality: many` in its `inputs.@matter` (`one` by default, the same key and values as in a schema); a parameter that is a list is declared with `type: array`. These declarations are documentation for callers and for the DSL, which exposes a `many` slot as a list even when one Matter is bound: neither the engine nor a wrapper refuses a binding that contradicts them, as they do not enforce `required` or `schema` either. `matter(name)` fails `type_mismatch` on a name that holds several Matters; `matters(name)` (Go `Matters`, C++ `matters`) returns the ordered list of `MatterRef` (a name bound to one Matter gives a list of one); `get(name)` on such a name returns the list when several Matters are bound, the single reference otherwise. A parameter given to `call` that is a list of `MatterRef` is moved to `intention.matters` as repeated entries with the parameter name as `repr`, in order; a list that mixes `MatterRef` and other values is refused (`invalid_reference`). The name stays the capacity's own handle for the role the Matters play; elements of a list have no name of their own.
+* **Several Matters under one name.** Entries of `intention.matters` that share the same `repr` are an ordered list under that name: the order of the array is the order of the list. A capacity declares such a slot with `cardinality: many` in its `inputs.@matter` (`one` by default, the same key and values as in a schema); a parameter that is a list is declared with `type: array`. These declarations are documentation for callers and for the DSL, which exposes a `many` slot as a list even when one Matter is bound: neither the engine nor a wrapper refuses a binding that contradicts them, as they do not enforce `required` or `schema` either. `matter(name)` fails `type_mismatch` on a name that holds several Matters; `matters(name)` (Go `Matters`, C++ and Rust `matters`) returns the ordered list of `MatterRef` (a name bound to one Matter gives a list of one); `get(name)` on such a name returns the list when several Matters are bound, the single reference otherwise. A parameter given to `call` that is a list of `MatterRef` is moved to `intention.matters` as repeated entries with the parameter name as `repr`, in order; a list that mixes `MatterRef` and other values is refused (`invalid_reference`; in C++ and Rust, whose APIs type the Matter references apart, such a list cannot be written). The name stays the capacity's own handle for the role the Matters play; elements of a list have no name of their own.
 * A reference nested inside a structured value (an object) is data, not a reference: it keeps no Matter semantics and the engine does not see it as a resource. Structured values are never walked. Pass a Matter as a top-level parameter, or as one of several under a name, when it must be treated as a Matter.
 
 ## 10.2 Outbound Intention Discipline
@@ -342,7 +344,7 @@ Outbound wrapper intentions MUST:
 
 * use context paths relative to the wrapper root
 
-They are control-plane messages and have a global serialized ceiling of 4 MiB. A wrapper must never embed voluminous or binary business content in intention params or response payloads, including as base64. Durable bulk content must be written as Matter substance through the HTTP lease data-plane and represented by a matter reference. Section 17 refines the transient case: within one Brique instance on a shared filesystem, ephemeral call data too large to inline travels through a small `@file` reference; it is not embedded in the control message. The Python, Go and C++ reference runtimes reject oversized serialized messages before WebSocket transmission and implement the same transit selection.
+They are control-plane messages and have a global serialized ceiling of 4 MiB. A wrapper must never embed voluminous or binary business content in intention params or response payloads, including as base64. Durable bulk content must be written as Matter substance through the HTTP lease data-plane and represented by a matter reference. Section 17 refines the transient case: within one Brique instance on a shared filesystem, ephemeral call data too large to inline travels through a small `@file` reference; it is not embedded in the control message. The Python, Go, C++ and Rust reference runtimes reject oversized serialized messages before WebSocket transmission and implement the same transit selection.
 
 The wrapper does not know the absolute context.
 
@@ -473,7 +475,7 @@ call. Every `running`, terminal, overload, capacity, and matter response is
 returned in the same frame. The engine binds the handle to the exact wrapper
 name and WebSocket connection, so it cannot be moved after reconnect.
 
-Python and C++ use their task/thread execution context. Go deliberately avoids
+Python and C++ use their task/thread execution context. Go and Rust deliberately avoid
 goroutine-local state: capacity code uses `params.Call`, `params.Emit`, or
 `params.Outbound()` for children of the current call. `Runtime.Outbound()` is
 only for independent local work that is not derived from a capacity call.
@@ -490,7 +492,7 @@ The following apply regardless of host language.
 
 **Backpressure** — the wrapper defines a maximum concurrency level (`BRIQUE_MAX_CONCURRENCY`) and a queue for pending work (`BRIQUE_QUEUE_LIMIT`). A full queue refuses an awaited call with `refused` / `details.reason: "busy"`, before running it; the runtimes ask again for the caller (§14.1.1).
 
-**Error model** — errors are mapped to Brique responses by wrapper code. No universal mapping is enforced for what a capacity raises. What a caller receives is the same in the three runtimes: the error object of the response, classified by what the caller reacts to (§14.1.2).
+**Error model** — errors are mapped to Brique responses by wrapper code. No universal mapping is enforced for what a capacity raises. What a caller receives is the same in every runtime: the error object of the response, classified by what the caller reacts to (§14.1.2).
 
 **Timeout** — defined by the wrapper implementation. Not fixed by this specification. Whatever the timeout, an expired call is never asked again by the runtime: it may have run.
 
@@ -527,21 +529,25 @@ preserves the opaque delegation frame and never interprets or widens it.
 
 **Execution contract** — the wrapper must support request handling, response emission, readiness, and stop behavior.
 
+**Answers** — every capacity and Matter call the engine delivers is answered: its result, its error, or the `busy` refusal of a full queue. This holds even when the intention carries `await_response: false`: the engine correlates the answer of a call it delivered. Every runtime behaves so, and none decides on its own that a caller does not need its answer.
+
+**Failures** — every runtime answers a failure the same way. An unknown capacity is `not_found` with `details.reason: "unknown_cap"` and the message `unknown wrapper capacity <name>`; an unknown Matter is `not_found`, `unknown_matter`, `unknown wrapper matter <name>`; an intention the wrapper does not route (another type, an execution intention other than `wrapper.stop`) is `invalid`, `unsupported_type`, `unsupported wrapper intention`, and an unknown Matter operation `invalid`, `unsupported_matter_cap`, `unsupported wrapper matter operation`. A guarded update that lost every race (`BRIQUE_CAS_ATTEMPTS`) is the typed `conflict` `concurrency_failure`, `revision conflicts on <id> exhausted <n> attempts`, with `details.what` and `details.attempts`. A typed call error (Python `CapacityCallError`, Go `*CallError`, C++ and Rust `CallError`), whether a call the capacity made failed with it or the capacity raised it on purpose, travels up unchanged: same code, message and details. A transit error gives `not_found` when its reason is `not_found`, `invalid` otherwise, with its reason. Any other failure is `internal` with `wrapper capacity failed` and `wrapper_capacity_failed` (`wrapper matter operation failed` and `wrapper_matter_failed` for a Matter operation) and an `error_id`; its text stays in the wrapper log.
+
 **Non-goals** — a wrapper must not duplicate engine behavior, implement routing logic, define bindings in JSON, create multiple runtimes per subcontext, or enforce business logic structure.
 
 ### 14.1 Shared Mechanisms of the Runtimes
 
-The mechanisms below exist in the three runtimes with the same behavior. The rules that can be written as data are in `wrapper/vectors/` and every runtime runs them in its own test suite (see `vectors/README.md`); a runtime that disagrees is fixed to match the file. A mechanism that was found useful in one wrapper and is generic belongs here, once, instead of being copied from wrapper to wrapper.
+The mechanisms below exist in every runtime with the same behavior. The rules that can be written as data are in `wrapper/vectors/` and every runtime runs them in its own test suite (see `vectors/README.md`); a runtime that disagrees is fixed to match the file. A mechanism that was found useful in one wrapper and is generic belongs here, once, instead of being copied from wrapper to wrapper.
 
-| Mechanism | Python | Go | C++ | Vectors |
-|---|---|---|---|---|
-| Busy retry (§14.1.1) | automatic in `emit_and_wait` and `calls.call(busy_attempts=)` | automatic in `EmitAndWait`, `SendRawIntention`, `Call`; `OutboundParams.BusyAttempts` | automatic in `emit_and_wait`; `OutboundParams::busy_attempts` | `busy_retry.json` |
-| Typed errors (§14.1.2) | `wrapper.errors` (`Busy`, `RevisionMismatch`, ...) | `*CallError`, `Kind()`, `IsBusy`... | `CallError`, `kind()` | `errors.json` |
-| Settings (§14.1.3) | `wrapper.settings` | `Settings`, `DescribeSettings`, `DeclareSetting` | `declared_settings`, `describe_settings`, `declare_setting` | `settings.json` |
-| Critical sections (§14.1.4) | `runtime.scheduler.critical(*keys)` | `params.Critical(keys...)` | `CriticalSection(runtime.scheduler(), {keys})` | — |
-| Matter client (§14.1.5) | `MatterClient(runtime, context)` | `params.Store(context)` | `MatterClient::over(runtime, context)` | `matter_client.json` |
-| Running and keepalive (§9.1) | `notify_running`, `keepalive()` | `NotifyRunning`, `Keepalive` | `notify_running`, `Keepalive` | `running_response.json` |
-| Diagnostic on demand (§14.1.6) | `wrapper.diagnostic`, `scheduler.stats()` | `DumpState`, `Scheduler().Stats()` | `dump_state`, `scheduler().stats()` | — |
+| Mechanism | Python | Go | C++ | Rust | Vectors |
+|---|---|---|---|---|---|
+| Busy retry (§14.1.1) | automatic in `emit_and_wait` and `calls.call(busy_attempts=)` | automatic in `EmitAndWait`, `SendRawIntention`, `Call`; `OutboundParams.BusyAttempts` | automatic in `emit_and_wait`; `OutboundParams::busy_attempts` | automatic in `emit_and_wait`, `send_raw_intention`, `call`; `busy_attempts` of `OutboundParams` and `CallOptions` | `busy_retry.json` |
+| Typed errors (§14.1.2) | `wrapper.errors` (`Busy`, `RevisionMismatch`, ...) | `*CallError`, `Kind()`, `IsBusy`... | `CallError`, `kind()` | `CallError`, `kind()`, `is_busy`... | `errors.json` |
+| Settings (§14.1.3) | `wrapper.settings` | `Settings`, `DescribeSettings`, `DeclareSetting` | `declared_settings`, `describe_settings`, `declare_setting` | `describe_settings`, `declare_setting` | `settings.json` |
+| Critical sections (§14.1.4) | `runtime.scheduler.critical(*keys)` | `params.Critical(keys...)` | `CriticalSection(runtime.scheduler(), {keys})` | `params.critical(&[keys])` | — |
+| Matter client (§14.1.5) | `MatterClient(runtime, context)` | `params.Store(context)` | `MatterClient::over(runtime, context)` | `params.store(context)` | `matter_client.json` |
+| Running and keepalive (§9.1) | `notify_running`, `keepalive()` | `NotifyRunning`, `Keepalive` | `notify_running`, `Keepalive` | `notify_running`, `keepalive` | `running_response.json` |
+| Diagnostic on demand (§14.1.6) | `wrapper.diagnostic`, `scheduler.stats()` | `DumpState`, `Scheduler().Stats()` | `dump_state`, `scheduler().stats()` | `dump_state`, `scheduler().stats()` | — |
 
 #### 14.1.1 Busy retry
 
@@ -549,7 +555,7 @@ A callee that is busy refuses a call **before running it**: the pending-work que
 
 * A call that **timed out** is never asked again: it may have run. Neither is any other error, nor a call that awaits no answer (the refusal could not even be seen).
 * An intention sent through the raw path (`SendRawIntention` in Go) is sent again with an `intention_id` of its own: the refused one is spent.
-* A caller that must insist longer (a wake, whose message is already accepted) passes its own number of attempts with the call: `busy_attempts` in Python and C++, `BusyAttempts` in Go.
+* A caller that must insist longer (a wake, whose message is already accepted) passes its own number of attempts with the call: `busy_attempts` in Python, C++ and Rust, `BusyAttempts` in Go.
 * A callee is refused "busy" on purpose when it is saturated. Raising `BRIQUE_MAX_CONCURRENCY` of a wrapper whose capacities mostly wait for something remote (an inference, a download) is the usual remedy.
 
 #### 14.1.2 Typed errors
@@ -565,7 +571,7 @@ An engine response with `status: "error"` carries `error`: a code, a message and
 | `not_found` | code `not_found` when the reason is none of the above | |
 | `other` | anything else | the caller's own handling |
 
-The reason decides first, the code when the reason says nothing known (`vectors/errors.json`). In Python every type is a `CapacityCallError`, so code that catches that keeps working, and hosted code registers the reasons its own capacities answer with (`wrapper.errors.register`). In Go the error is a `*CallError` (`Code`, `Message`, `Details`, `Kind()`, `OutcomeUnknown()`) with `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound` and `IsOutcomeUnknown`. In C++ it is a `CallError` (`code()`, `details()`, `reason()`, `kind()`, `outcome_unknown()`), with the same helpers.
+The reason decides first, the code when the reason says nothing known (`vectors/errors.json`). In Python every type is a `CapacityCallError`, so code that catches that keeps working, and hosted code registers the reasons its own capacities answer with (`wrapper.errors.register`). In Go the error is a `*CallError` (`Code`, `Message`, `Details`, `Kind()`, `OutcomeUnknown()`) with `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound` and `IsOutcomeUnknown`. In C++ it is a `CallError` (`code()`, `details()`, `reason()`, `kind()`, `outcome_unknown()`), with the same helpers. In Rust it is a `CallError` (`code`, `message`, `details`, `reason()`, `kind()`, `outcome_unknown()`) with `is_busy`, `is_revision_mismatch`, `is_line_count_mismatch`, `is_not_found` and `is_outcome_unknown`. An awaited call that got no final response in time is a timeout of its own type in every runtime (Python `asyncio.TimeoutError`, Go `*TimeoutError`, C++ `TimeoutError`, Rust `Timeout`): it is never asked again.
 
 #### 14.1.3 Settings
 
@@ -609,7 +615,7 @@ In Go, the response payload keeps an integer above 2^53 exact (a `json.Number`; 
 
 #### 14.1.6 Diagnostic on demand
 
-`kill -USR1 <pid of the wrapper>` writes `$TMPDIR/brique_wrapper_tasks_<pid>.txt`: the state of the execution slots (free, active, pending, queued, refused since the start, locks, ordered chains), the settings that are not at their default and, where the language allows, every task with what it awaits (Python: the chain of coroutines down to the future it is parked on; Go: every goroutine with its stack; C++: the state only, since threads have no portable stack to read). It only reads, and does nothing until the signal comes. The same snapshot is available to code as `scheduler.stats()` (`Stats()`, `stats()`), for a metric. Hosted code that holds state worth seeing in a stall adds a line to the dump (`diagnostic.install(extra=...)` in Python).
+`kill -USR1 <pid of the wrapper>` writes `$TMPDIR/brique_wrapper_tasks_<pid>.txt`: the state of the execution slots (free, active, pending, queued, refused since the start, locks, ordered chains), the settings that are not at their default and, where the language allows, every task with what it awaits (Python: the chain of coroutines down to the future it is parked on; Go: every goroutine with its stack; C++ and Rust: the state only, since threads have no portable stack to read). It only reads, and does nothing until the signal comes. The same snapshot is available to code as `scheduler.stats()` (`Stats()` in Go, `stats()` in C++ and Rust), for a metric. Hosted code that holds state worth seeing in a stall adds a line to the dump (`diagnostic.install(extra=...)` in Python).
 
 
 ---
@@ -620,7 +626,7 @@ This section is the mandatory, concrete pattern for the Python wrapper. It super
 
 ### 15.1 What Already Exists — Copy It, Don't Reinvent It
 
-The generic runtime is a **library shared by every wrapper of the instance**, one copy per language under `<instance>/wrapper/<lang>/lib/` (`python/lib/wrapper/`, `go/lib/` with package `wrapper/`, `cpp/lib/wrapper/*.hpp`). A wrapper's own directory `<context_dir>/code/<wrapper_name>/` holds only its entry point (`main.*`), its `bindings.*` and the dependency file. Fixing or upgrading the library is done once and benefits every wrapper. For Python the library is `runtime.py`, `registry.py`, `router.py`, `execution.py`, `matter.py`, `outbound.py`, `correlator.py`, `scheduler.py`, `transit.py`, `transit_matter.py`, `calls.py`, `transport.py`, `constants.py`, `models.py`, `util.py`, the shared mechanisms of §14.1 (`busy.py`, `errors.py`, `settings.py`, `matter_client.py`, `keepalive.py`, `diagnostic.py`), plus `__init__.py` and `_ws_stdlib.py`; the tests live beside it in `python/lib/tests/`. This is the membrane described in §1–§14 and §17, implemented and tested.
+The generic runtime is a **library shared by every wrapper of the instance**, one copy per language under `<instance>/wrapper/<lang>/lib/` (`python/lib/wrapper/`, `go/lib/` with package `wrapper/`, `cpp/lib/wrapper/*.hpp`, `rust/lib/` with the crate `brique-wrapper`). A wrapper's own directory `<context_dir>/code/<wrapper_name>/` holds only its entry point (`main.*`), its `bindings.*` and the dependency file. Fixing or upgrading the library is done once and benefits every wrapper. For Python the library is `runtime.py`, `registry.py`, `router.py`, `execution.py`, `matter.py`, `outbound.py`, `correlator.py`, `scheduler.py`, `transit.py`, `transit_matter.py`, `calls.py`, `transport.py`, `constants.py`, `models.py`, `util.py`, the shared mechanisms of §14.1 (`busy.py`, `errors.py`, `settings.py`, `matter_client.py`, `keepalive.py`, `diagnostic.py`), plus `__init__.py` and `_ws_stdlib.py`; the tests live beside it in `python/lib/tests/`. This is the membrane described in §1–§14 and §17, implemented and tested.
 
 **To create a new wrapper for a context**: copy `wrapper/python/code/main.py` and `wrapper/python/code/requirements.txt` verbatim into `<context_dir>/code/<wrapper_name>/`. Do **not** copy the library: `main.py` finds `<instance>/wrapper/python/lib` by walking up from its own directory (or from `BRIQUE_WRAPPER_LIB` when set). Do not rewrite, re-derive, or "improve" `main.py` or the library — every real wrapper in this instance uses them unmodified. The only file you write yourself is `bindings.py` (§15.2) and the capacity files it imports (§15.3).
 
@@ -631,8 +637,9 @@ How each language references the shared library (no copy, no per-wrapper duplica
 | Python | `main.py` inserts `<instance>/wrapper/python/lib` in `sys.path` (override: `BRIQUE_WRAPPER_LIB`) |
 | Go | `go.mod` of the wrapper: `require brique/wrapper v0.0.0` and `replace brique/wrapper => <relative path to <instance>/wrapper/go/lib>`; one `../` per directory level between the wrapper and the instance root |
 | C++ | add `-I<path to <instance>/wrapper/cpp/lib>` to the build command |
+| Rust | `Cargo.toml` of the wrapper: `brique-wrapper = { path = "<relative path to <instance>/wrapper/rust/lib>" }`; one `../` per directory level between the wrapper and the instance root; build with `--target-dir "$BRIQUE_WRAPPER_BUILD_DIR/target"` so that nothing is written among the sources |
 
-Source-change detection is **off by default**: a wrapper is built (compiled) or started once and keeps running until it is stopped. To enable it, set `"source_check_interval_ms": <ms>` on the wrapper entry of `context.json` (`execution.wrappers[]`); the source tree is then scanned at most once per interval, and on the next call a compiled wrapper (Go, C++) is rebuilt and restarted and an interpreted one (Python) is restarted. Only the wrapper's own `code/<wrapper_name>/` tree is watched by default (`__pycache__`, `*.pyc` and `.git` are ignored). To also react to changes of the shared library, list it in the wrapper entry of `context.json` under `execution.wrappers[]`: `"watch": ["<path relative to the wrapper's code directory>"]` (for a compiled wrapper, `build.watch` is equivalent and both lists are merged). Pending calls of a restarted process fail.
+Source-change detection is **off by default**: a wrapper is built (compiled) or started once and keeps running until it is stopped. To enable it, set `"source_check_interval_ms": <ms>` on the wrapper entry of `context.json` (`execution.wrappers[]`); the source tree is then scanned at most once per interval, and on the next call a compiled wrapper (Go, C++, Rust) is rebuilt and restarted and an interpreted one (Python) is restarted. Only the wrapper's own `code/<wrapper_name>/` tree is watched by default (`__pycache__`, `*.pyc` and `.git` are ignored). To also react to changes of the shared library, list it in the wrapper entry of `context.json` under `execution.wrappers[]`: `"watch": ["<path relative to the wrapper's code directory>"]` (for a compiled wrapper, `build.watch` is equivalent and both lists are merged). Pending calls of a restarted process fail.
 
 Declare the wrapper in the owning context's `context.json`:
 
@@ -676,7 +683,7 @@ Declare the wrapper in the owning context's `context.json`:
 }
 ```
 
-For the Python, Go and C++ runtimes, `BRIQUE_MAX_CONCURRENCY` and `BRIQUE_QUEUE_LIMIT` are positive integers with defaults `16` and `256` (all the settings are in §14.1.3). They bound globally executing engine-routed capacity/matter work and pending work. Responses and `wrapper_stop` bypass that queue so a saturated wrapper can still make progress. Work on one matter remains ordered. Calls to a capacity run in parallel unless the capacity is declared serial, in which case they run one at a time in arrival order. A call that waits for the answer to a call it made gives its execution slot back for the time it waits, and takes it back in turn, so that capacities waiting for each other can never use up every slot. All three consume `BRIQUE_TRANSIT_MAX_BYTES` and `BRIQUE_TRANSIT_TTL_SECONDS`: they cap one serialized `@file` payload and the lifetime of abandoned references. Above the file limit the runtime uses a transient Matter; durable data remains an explicit semantic Matter.
+For every runtime, `BRIQUE_MAX_CONCURRENCY` and `BRIQUE_QUEUE_LIMIT` are positive integers with defaults `16` and `256` (all the settings are in §14.1.3). They bound globally executing engine-routed capacity/matter work and pending work. Responses and `wrapper_stop` bypass that queue so a saturated wrapper can still make progress. Work on one matter remains ordered. Calls to a capacity run in parallel unless the capacity is declared serial, in which case they run one at a time in arrival order. A call that waits for the answer to a call it made gives its execution slot back for the time it waits, and takes it back in turn, so that capacities waiting for each other can never use up every slot. All of them consume `BRIQUE_TRANSIT_MAX_BYTES` and `BRIQUE_TRANSIT_TTL_SECONDS`: they cap one serialized `@file` payload and the lifetime of abandoned references. Above the file limit the runtime uses a transient Matter; durable data remains an explicit semantic Matter.
 
 ### 15.2 `bindings.py` Is a Pure Import File — Never Business Logic
 
@@ -954,7 +961,7 @@ Automated scripts, where used, verify structural consistency, not semantic corre
 
 This section is a decision aid. It tells a wrapper where state lives, in which form a parameter travels, and which path a call takes. Each chart ends in one answer.
 
-> Status: the Python, Go and C++ reference runtimes implement address-driven parameter transit. Hosted code gives `call`/`Call` a destination address and ordinary values; it never selects `@object`, `@file` or a transient Matter. A semantic Matter still comes back as a `MatterRef` and remains explicit. Python additionally supports the optional direct in-process call path; Go and C++ currently route `Call` through the engine.
+> Status: the Python, Go, C++ and Rust reference runtimes implement address-driven parameter transit. Hosted code gives `call`/`Call` a destination address and ordinary values; it never selects `@object`, `@file` or a transient Matter. A semantic Matter still comes back as a `MatterRef` and remains explicit. Python additionally supports the optional direct in-process call path; Go, C++ and Rust currently route `Call` through the engine.
 
 ### 17.1 State Is Matter, Transit Is Not
 
@@ -1016,7 +1023,7 @@ The 64 KiB threshold is fixed. It is not configurable for now.
 
 **Transient `@matter`** is created automatically in the destination context with `substance_mode=brique` and `brique.transient=true`, uploaded through the Matter HTTP data plane, and carries its format, committed revision and byte size. `get` first verifies that descriptor marker, then reads the complete substance, verifies revision and size, decodes it, and calls guarded `matter.delete`. A forged reference cannot authorize deletion of an ordinary Matter, and a read or decoding failure never deletes its carrier. The producer deletes the transient Matter after a definitive delivery failure and records an expiry in its descriptor for abandoned-transfer cleanup.
 
-**List parameters.** A parameter that is a list is the one case where the runtime looks inside a value, one level deep. When a list is too large to stay inline as a whole (more than 64 KiB serialized) and the receiver is not in this wrapper, each element is given the form its own size and nature call for (chart B), so a few large elements become references and the others stay inline. An element is decided as a whole: a list inside a list, or an object, is one element. The corpus `wrapper/vectors/transit_lists.json` fixes these rules for the three runtimes (emission, reception, locality of a target, Matters under one name). The per-element result is used only if it is small enough to travel inline; otherwise what was posted is released and the whole list travels as one `@file` or transient Matter, as for any large value. A receiver in this wrapper still gets the whole list as one `@object`. On the receiving side, `get(name)` on a list parameter resolves the references among its elements and returns the list; a list without reference is returned as it is. Unconsumed references inside a list are released at the end of the call like any other.
+**List parameters.** A parameter that is a list is the one case where the runtime looks inside a value, one level deep. When a list is too large to stay inline as a whole (more than 64 KiB serialized) and the receiver is not in this wrapper, each element is given the form its own size and nature call for (chart B), so a few large elements become references and the others stay inline. An element is decided as a whole: a list inside a list, or an object, is one element. The corpus `wrapper/vectors/transit_lists.json` fixes these rules for every runtime (emission, reception, locality of a target, Matters under one name). The per-element result is used only if it is small enough to travel inline; otherwise what was posted is released and the whole list travels as one `@file` or transient Matter, as for any large value. A receiver in this wrapper still gets the whole list as one `@object`. On the receiving side, `get(name)` on a list parameter resolves the references among its elements and returns the list; a list without reference is returned as it is. Unconsumed references inside a list are released at the end of the call like any other.
 
 Runtime operations share the same semantics in every language:
 
@@ -1042,7 +1049,7 @@ Chart C, in order:
 
 Whether to trace is a configuration and the architect's decision. The engine records intentions that pass through it according to the context trace level (`minimal`, `normal`, `debug`).
 
-Hosted code calls with one address-driven operation: Python `await runtime.calls.call(to={...}, params=..., direct=False)`, Go `params.Call(Address{...}, values)`, C++ `runtime.call(TransitTarget{...}, values)`. The runtime derives every parameter representation from that address. Python's `direct=True` makes a plain function call when the capacity is bound in the same wrapper; Go and C++ currently keep engine routing. Reading is respectively `await params.value(name)`, `params.Value(name)`, and `params.value_raw(name)`/`string_value(name)`.
+Hosted code calls with one address-driven operation: Python `await runtime.calls.call(to={...}, params=..., direct=False)`, Go `params.Call(Address{...}, values)`, C++ `runtime.call(TransitTarget{...}, values)`, Rust `params.call(&Address::user(context, cap), args)`. The runtime derives every parameter representation from that address. Python's `direct=True` makes a plain function call when the capacity is bound in the same wrapper; Go, C++ and Rust currently keep engine routing. Reading is respectively `await params.value(name)`, `params.Value(name)`, `params.value_raw(name)`/`string_value(name)`, and `params.value(name)`/`bytes(name)`.
 
 The two paths behave the same for hosted code where the runtime is concerned:
 

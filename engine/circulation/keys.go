@@ -253,6 +253,7 @@ const (
 
 	KeyEvents        = "events"
 	KeyFacets        = "facets"
+	KeyStatistics    = "statistics"
 	KeyDurationMs    = "duration_ms"
 	KeyWindowApplied = "window_applied"
 
@@ -284,6 +285,9 @@ const (
 	KeyTraceKind         = "trace_kind"
 	KeyReasonCode        = "reason_code"
 	KeyMsgKind           = "msg_kind"
+	KeyFromContext       = "from_context"
+	KeyToContext         = "to_context"
+	KeyErrorCode         = "error_code"
 
 	KeyFromTsNs = "from_ts_ns"
 	KeyToTsNs   = "to_ts_ns"

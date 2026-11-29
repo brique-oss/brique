@@ -1,0 +1,79 @@
+{
+  "brique": {
+    "cap_name": "sandbox.rust.notes",
+    "kind": "compiled",
+    "wrapper": "sandbox_rust",
+    "lang": "rust",
+    "rel_ctx": ""
+  },
+  "objective": {
+    "name": "sandbox.rust.notes",
+    "description": "Rust wrapper exercising its Matter client against the engine, for Execution N6 tests"
+  },
+  "functional": {
+    "#root": {
+      "role": "Create, read, update and guard-write a JSON Matter, append to a journal guarded, read it back, then delete both.",
+      "inputs": {
+        "params": {
+          "suffix": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "count": {
+            "type": "integer"
+          },
+          "stale_refused": {
+            "type": "boolean"
+          },
+          "appended": {
+            "type": "integer"
+          },
+          "behind_refused": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "array"
+          },
+          "stat_lines": {
+            "type": "integer"
+          },
+          "existed": {
+            "type": "boolean"
+          },
+          "exists_after_delete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "effects": {
+        "wrapper_build": "The compiled wrapper may be built or rebuilt.",
+        "wrapper_runtime": "The compiled wrapper runtime may be started lazily."
+      },
+      "transformation_contract": {
+        "morphing": "Create, read, update and guard-write a JSON Matter, append to a journal guarded, read it back, then delete both.",
+        "invariants": [
+          "sandbox.rust.notes must remain bounded by its declared inputs, outputs, and effects.",
+          "Internal implementation strategy may vary, but the declared contract surface must remain stable."
+        ],
+        "success": [
+          "sandbox.rust.notes returns payload and matter effects consistent with the declared outputs when it succeeds.",
+          "Successful execution preserves the semantic change described by morphing."
+        ],
+        "failure": [
+          "sandbox.rust.notes fails when required inputs or matter contracts are not satisfied.",
+          "The capacity fails when the underlying runtime or wrapper cannot satisfy the declared contract."
+        ],
+        "notes": [
+          "This contract constrains expected behavior and observable effects, not the internal implementation decomposition.",
+          "Humans and LLMs should interpret the capacity through the declared interface and semantic guarantees first."
+        ]
+      }
+    }
+  },
+  "subjective": {
+    "intent": "prove the Rust Matter client against the engine"
+  }
+}

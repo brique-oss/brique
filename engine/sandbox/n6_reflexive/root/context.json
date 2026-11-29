@@ -30,6 +30,7 @@
       "trace": {
         "enabled": true,
         "level": "debug",
+        "payloads": true,
         "ring_capacity": 64,
         "flush_every_n": 8,
         "flush_every_interval": 20,

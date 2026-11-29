@@ -1,0 +1,60 @@
+// A fuller bindings.rs: a parallel capacity, a serial one, an outbound call, a long capacity with its heartbeat, and a
+// wrapper-owned Matter that notifies its subscribers when it is written. Keep bindings.rs as assembly only: each capacity
+// lives in its own file, named after the capacity (Wrapper.md §15.3), declared here with `mod`.
+
+use std::sync::{Arc, Mutex};
+
+use brique_wrapper::{json, BindingsFragment, MatterBinding, OutboundParams, Params, PublicError, Runtime, Value, TYPE_USER};
+
+pub fn build_bindings(_runtime: &Runtime) -> BindingsFragment {
+    let counter = Arc::new(Mutex::new(json!({ "count": 0 })));
+    let (read_counter, write_counter) = (counter.clone(), counter.clone());
+
+    BindingsFragment::new()
+        // <brique:capacity name="demo.echo">
+        .capacity("", "demo.echo", |params: &Params| {
+            let message = params.string("message");
+            if message.is_empty() {
+                return Err(PublicError::new("invalid", "message is required", "missing_message").into());
+            }
+            Ok(json!({ "echo": message }))
+        })
+        // </brique:capacity>
+        // <brique:capacity name="demo.append">
+        .serial_capacity("", "demo.append", |params: &Params| Ok(json!({ "line": params.string("line") })))
+        // </brique:capacity>
+        // <brique:capacity name="demo.ask">
+        .capacity("image", "demo.ask", |params: &Params| {
+            // a child of the call being served: from_context and from_cap are this capacity's own
+            let answer = params.outbound().emit_and_wait(OutboundParams {
+                to_context: "/root/other".into(),
+                to_cap: "other.answer".into(),
+                to_type: TYPE_USER.into(),
+                from_context: "image".into(),
+                from_cap: "demo.ask".into(),
+                params: json!({ "question": params.string("question") }).as_object().cloned().unwrap_or_default(),
+                ..OutboundParams::default()
+            })?;
+            Ok(Value::Object(answer))
+        })
+        // </brique:capacity>
+        // <brique:capacity name="demo.long">
+        .capacity("", "demo.long", |params: &Params| {
+            let _alive = params.keepalive(); // a `running` now and every BRIQUE_HEARTBEAT_MS until the end of the scope
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            Ok(Value::Null)
+        })
+        // </brique:capacity>
+        // <brique:matter name="demo_counter">
+        .matter(
+            MatterBinding::new("", "demo_counter")
+                .read(move || Ok(read_counter.lock().unwrap().clone()))
+                .write(move |value| {
+                    *write_counter.lock().unwrap() = value;
+                    Ok(())
+                })
+                .notify_on_write(),
+        )
+        // </brique:matter>
+        .on_shutdown(|| eprintln!("demo wrapper stopped"))
+}

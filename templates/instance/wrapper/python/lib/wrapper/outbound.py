@@ -53,10 +53,24 @@ class OutboundIntentionAPI:
 
     def _security_fields(self, correlation: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
         if not current_delegation.get():
-            return self.runtime.wrapper_identity(), correlation or {
-                "root_intention_id": "",
-                "parent_intention_id": "",
-            }
+            identity = self.runtime.wrapper_identity()
+            if correlation and (
+                str(correlation.get("root_intention_id", "")).strip()
+                or str(correlation.get("parent_intention_id", "")).strip()
+            ):
+                return identity, correlation
+            # A local/UI call does not necessarily carry a delegation handle, but
+            # outbound work performed while serving it is still causally derived
+            # from that capacity execution. Keep authority and causality separate:
+            # use the wrapper identity while inheriting the active trace chain.
+            parent = current_intention.get()
+            if isinstance(parent, dict):
+                parent_id = str(parent.get("intention_id", "")).strip()
+                inherited = parent.get("correlation") if isinstance(parent.get("correlation"), dict) else {}
+                root_id = str(inherited.get("root_intention_id", "")).strip() or parent_id
+                if parent_id and root_id:
+                    return identity, {"root_intention_id": root_id, "parent_intention_id": parent_id}
+            return identity, {"root_intention_id": "", "parent_intention_id": ""}
         parent = current_intention.get()
         if not isinstance(parent, dict):
             raise RuntimeError("delegated outbound call has no current parent intention")

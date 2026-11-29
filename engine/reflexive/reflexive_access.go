@@ -78,6 +78,16 @@ func reflexiveUIOpenExtractor(_ shared.ContextAddr, in circulation.Intention) ([
 }
 
 func reflexiveTraceInspectExtractor(destination shared.ContextAddr, intention circulation.Intention) ([]access.ResourceAccess, error) {
+	if scope, _ := intention.Params[circulation.KeyScope].(string); strings.EqualFold(strings.TrimSpace(scope), "instance") {
+		accesses := []access.ResourceAccess{
+			{Kind: circulation.ValueContext, Context: shared.ContextAddr(shared.RootContextID), Action: "read_recursive"},
+			{Kind: "trace", Context: shared.ContextAddr(shared.RootContextID), ID: "events", Action: "read"},
+		}
+		if wanted, _ := intention.Params[circulation.KeyIncludePayloads].(bool); wanted {
+			accesses = append(accesses, access.ResourceAccess{Kind: "trace", Context: shared.ContextAddr(shared.RootContextID), ID: "events", Action: "payloads"})
+		}
+		return accesses, nil
+	}
 	accesses := []access.ResourceAccess{{Kind: "trace", Context: destination, ID: "events", Action: "read"}}
 	// Message content is a separate right: asking for it adds the payloads access.
 	if wanted, _ := intention.Params[circulation.KeyIncludePayloads].(bool); wanted {

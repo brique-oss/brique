@@ -33,6 +33,7 @@ type Params struct {
 	mu         sync.Mutex
 	resolved   map[string]any
 	consumed   map[string]bool
+	held       []*Params // results of the calls made by this call, released with it
 }
 
 func newParams(values map[string]any, runtime *Runtime, origin *IntentionMsg, delegation ...string) *Params {

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -44,9 +45,7 @@ func (r *Router) Route(raw []byte) {
 	work := func() { r.handleIntention(msg, delegation) }
 	if !r.runtime.scheduler.SubmitFor(msg, key, r.ordered(msg), work) {
 		r.runtime.log("event=scheduler_overloaded queued=%d key=%s", r.runtime.scheduler.Queued(), key)
-		if msg.AwaitResponse {
-			r.sendFailure(msg, delegation, newPublicError("refused", "wrapper pending-work queue is full", "busy"))
-		}
+		r.sendFailure(msg, delegation, newPublicError("refused", "wrapper pending-work queue is full", "busy"))
 	}
 }
 
@@ -230,10 +229,9 @@ func (r *Router) unsubscribe(msg *IntentionMsg, delegation, matterID string) {
 	r.sendResponse(msg, delegation, map[string]any{"ok": true, "matter_id": matterID, "sub_id": id, "removed": removed, "substance_mode": ModeWrapper}, nil)
 }
 
+// sendResponse answers every capacity and Matter call, as every wrapper runtime does (Wrapper.md §14, "Answers"): the engine
+// correlates the answer of a call it delivered even when the intention does not ask for one.
 func (r *Router) sendResponse(msg *IntentionMsg, delegation string, payload map[string]any, err error) {
-	if !msg.AwaitResponse {
-		return
-	}
 	if err != nil {
 		r.sendFailure(msg, delegation, err)
 		return
@@ -251,21 +249,38 @@ func (r *Router) sendResponse(msg *IntentionMsg, delegation string, payload map[
 	}
 }
 
+// sendFailure answers a failure as every runtime does: a *CallError (the typed error of a call the capacity made, or one it
+// returned on purpose) travels up unchanged; a *PublicError and a *TransitError give their code and reason; any other error is a
+// generic internal failure carrying an error_id, its text kept in the log only.
 func (r *Router) sendFailure(msg *IntentionMsg, delegation string, err error) {
-	if !msg.AwaitResponse {
-		return
-	}
-	public, ok := err.(*PublicError)
-	if !ok {
+	var resp *ResponseMsg
+	var typed *CallError
+	var transit *TransitError
+	if public, ok := err.(*PublicError); ok {
+		resp = r.errorResponse(msg, delegation, public)
+	} else if errors.As(err, &typed) {
+		resp = r.errorResponse(msg, delegation, newPublicError(typed.Code, typed.Message, ""))
+		resp.Error.Details = map[string]any{}
+		for key, value := range typed.Details {
+			resp.Error.Details[key] = value
+		}
+	} else if errors.As(err, &transit) {
+		code := "invalid"
+		if transit.Reason == "not_found" {
+			code = "not_found"
+		}
+		resp = r.errorResponse(msg, delegation, newPublicError(code, transit.Message, transit.Reason))
+	} else {
 		errorID := newID()
 		r.runtime.log("event=work_failed error_id=%s error=%v", errorID, err)
-		public = newPublicError("internal", "wrapper operation failed", "wrapper_operation_failed")
-		resp := r.errorResponse(msg, delegation, public)
+		generic := newPublicError("internal", "wrapper capacity failed", "wrapper_capacity_failed")
+		if msg.To.Type == TypeMatter {
+			generic = newPublicError("internal", "wrapper matter operation failed", "wrapper_matter_failed")
+		}
+		resp = r.errorResponse(msg, delegation, generic)
 		resp.Error.Details["error_id"] = errorID
-		_ = r.runtime.transport.SendWithDelegation(Envelope{Kind: KindResponse, Ts: utcNow(), Response: resp}, delegation)
-		return
 	}
-	if sendErr := r.runtime.transport.SendWithDelegation(Envelope{Kind: KindResponse, Ts: utcNow(), Response: r.errorResponse(msg, delegation, public)}, delegation); sendErr != nil {
+	if sendErr := r.runtime.transport.SendWithDelegation(Envelope{Kind: KindResponse, Ts: utcNow(), Response: resp}, delegation); sendErr != nil {
 		r.runtime.log("event=response_send_failed error=%v", sendErr)
 	}
 }

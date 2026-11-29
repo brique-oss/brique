@@ -8,10 +8,12 @@ package launcher
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -73,6 +75,25 @@ type WebUI struct {
 	publisher  *publisher
 }
 
+// webUIPage is the page with its icon addressed by content ("favicon.svg?v=<hash>"): a browser keeps icons in a
+// cache of its own, keyed by address and blind to Cache-Control, so a changed icon must get a new address to show.
+func webUIPage(static fs.FS) ([]byte, error) {
+	page, err := fs.ReadFile(static, "index.html")
+	if err != nil {
+		return nil, err
+	}
+	icon, err := fs.ReadFile(static, "favicon.svg")
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(icon)
+	const link = `href="favicon.svg"`
+	if !strings.Contains(string(page), link) {
+		return nil, errors.New("the launcher page does not link favicon.svg")
+	}
+	return []byte(strings.Replace(string(page), link, `href="favicon.svg?v=`+hex.EncodeToString(sum[:6])+`"`, 1)), nil
+}
+
 // StartWebUI binds a loopback listener and starts serving.
 func StartWebUI(options WebUIOptions) (*WebUI, error) {
 	if options.DataDirectory == "" {
@@ -113,7 +134,16 @@ func StartWebUI(options WebUIOptions) (*WebUI, error) {
 		_ = listener.Close()
 		return nil, err
 	}
+	page, err := webUIPage(static)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(page)
+	})
 	mux.Handle("GET /", http.FileServerFS(static))
 	mux.HandleFunc("GET /api/instances", ui.api(ui.listInstances))
 	mux.HandleFunc("POST /api/instances", ui.api(ui.addInstance))

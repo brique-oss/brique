@@ -214,7 +214,7 @@ export type StateContextDescriptor = {
 export type TraceEvent = {
   ts_ns: number;
   ts_rfc3339?: string;
-  event_id?: string;
+  event_id?: string | number;
   context_id?: string;
   intention_id?: string;
   root_intention_id?: string;
@@ -222,6 +222,12 @@ export type TraceEvent = {
   trace_kind: string;
   family?: string;
   msg_kind?: string;
+  from_context?: string;
+  to_context?: string;
+  cap?: string;
+  type?: string;
+  status?: string;
+  error_code?: string;
   reason_code?: string;
   user_text?: string;
   intention_json?: string;
@@ -255,6 +261,20 @@ export type TraceFilters = {
   trace_kind?: string;
   reason_code?: string;
   msg_kind?: string;
+  cap?: string;
+  type?: string;
+};
+
+export type TraceCapacityStatistics = {
+  capacity: string;
+  type?: string;
+  calls: number;
+  completed: number;
+  successes: number;
+  errors: number;
+  unanswered: number;
+  execution_ms?: { average: number; minimum: number; maximum: number };
+  recurrence_ms?: number;
 };
 
 // vocabulary.query
@@ -333,6 +353,17 @@ export type ReadDocumentPayload = {
 export type ReadMeaningParams = { input: ReadMeaningInputItem[] };
 export type ReadMeaningPayload = { result: ReadMeaningResultItem[] };
 
+export type ReadCapacityParams = {
+  cap_name: string;
+  detail?: "invoke" | "full";
+  include_raw?: boolean;
+};
+export type ReadCapacityPayload = {
+  cap_name: string;
+  descriptor: MeaningDescriptor;
+  descriptor_json?: string;
+};
+
 export type ReadStateParams = {
   include?: Array<"context" | "trace" | "wrappers" | "families" | "interfaces">;
 };
@@ -380,6 +411,7 @@ export type ReadStatePayload = {
   trace?: {
     enabled: boolean;
     level: string;
+    payloads?: boolean;
   };
   wrappers?: WrapperSnapshot[];
   families?: Record<string, string>;
@@ -412,7 +444,8 @@ export type TraceInspectParams = {
   limit?: number;
   offset?: number;
   order_by?: "ts_ns ASC" | "ts_ns DESC";
-  mode?: "events" | "facets";
+  mode?: "events" | "facets" | "statistics";
+  scope?: "context" | "instance";
   include_payloads?: boolean;
   filters?: TraceFilters;
   time_range?: TraceTimeRange;
@@ -420,6 +453,7 @@ export type TraceInspectParams = {
 export type TraceInspectPayload = {
   events?: TraceEvent[];
   facets?: TraceFacets;
+  statistics?: TraceCapacityStatistics;
   duration_ms?: number;
   window_applied?: TraceWindowApplied;
   diagnostics?: unknown;
@@ -597,6 +631,7 @@ export type CapabilityClient = {
     update(context: string, params: MeaningUpdateParams): Promise<CapabilityResult<MeaningUpdatePayload>>;
   };
   read: {
+    capacity(context: string, params: ReadCapacityParams): Promise<CapabilityResult<ReadCapacityPayload>>;
     document(context: string, params: ReadDocumentParams): Promise<CapabilityResult<ReadDocumentPayload>>;
     meaning(context: string, params: ReadMeaningParams): Promise<CapabilityResult<ReadMeaningPayload>>;
     state(context: string, params?: ReadStateParams): Promise<CapabilityResult<ReadStatePayload>>;
@@ -698,6 +733,7 @@ export function createCapabilityClient(substrate: BriqueSubstrate): CapabilityCl
       update: (ctx, p) => call(ctx, "meaning.update", p as Record<string, unknown>),
     },
     read: {
+      capacity: (ctx, p) => call(ctx, "read.capacity", p as Record<string, unknown>),
       document: (ctx, p) => call(ctx, "read.document", p as Record<string, unknown>),
       meaning: (ctx, p) => call(ctx, "read.meaning", p as Record<string, unknown>),
       state: (ctx, p) => call(ctx, "read.state", p as Record<string, unknown>),

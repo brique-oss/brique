@@ -40,6 +40,9 @@ import {
   extractWindowSpecsFromSchema,
   schemaGabaritFromFunctional,
 } from "../../spaces/Projection/Semantic/SchemaImport/schemaImport.ts";
+import { NATIVE_CAPACITIES } from "../capability/nativeCapacityCatalog.generated.ts";
+import { ENGINE_CAPACITY_ITEMS, extractElementGroups } from "../../spaces/Projection/Structure/FocusView/contracts.ts";
+import { objectiveNameContainsPattern } from "../../spaces/Inspection/contracts.ts";
 
 const key: CanonicalKey = {
   context: "/root",
@@ -327,9 +330,18 @@ test("projection dispatch exposes the three derived transform families", () => {
     () => transformProjection({ ...input, kind: "semantic" }),
     /Semantic projection transform is not implemented/
   );
-  assert.throws(
-    () => transformProjection({ ...input, kind: "trace" }),
-    /Trace projection transform is not implemented/
+  assert.deepEqual(
+    transformProjection({
+      ...input,
+      kind: "trace",
+      raw: {
+        events: [
+          { event_id: 1, ts_ns: 1, trace_kind: "CommEgress", msg_kind: "intention", intention_id: "i-1", cap: "matter.read" },
+          { event_id: 2, ts_ns: 2, trace_kind: "CommIngress", msg_kind: "response", intention_id: "i-1", status: "ok" },
+        ],
+      },
+    }).edges.length,
+    1
   );
   assert.doesNotThrow(() =>
     transformProjection({
@@ -338,6 +350,26 @@ test("projection dispatch exposes the three derived transform families", () => {
       raw: { functional: { "#root": {} } },
     })
   );
+});
+
+test("trace projection orders events and links the same intention", () => {
+  const model = transformProjection({
+    key: { context: "/root/workspace", kind: "trace.inspect", id: "events" },
+    kind: "trace",
+    raw: {
+      events: [
+        { event_id: 2, ts_ns: 20, trace_kind: "CommIngress", msg_kind: "response", intention_id: "i-1", status: "ok" },
+        { event_id: 1, ts_ns: 10, trace_kind: "CommEgress", msg_kind: "intention", intention_id: "i-1", cap: "matter.read" },
+        { bad: true },
+      ],
+    },
+  });
+
+  assert.equal(model.nodes.length, 2);
+  assert.equal(model.edges.length, 1);
+  assert.match(model.nodes[0].label ?? "", /egress intention · matter\.read/);
+  assert.match(model.nodes[1].label ?? "", /ingress response · ok/);
+  assert.equal(model.metadata?.warnings?.length, 1);
 });
 
 test("flow projection keeps real resolutions and omits phantom ones", () => {
@@ -544,6 +576,35 @@ test("targeted read.meaning resolves the requested element descriptor", () => {
       },
     }
   );
+});
+
+test("native capacity catalog stays separate from Structure and is read through read.capacity", () => {
+  assert.equal(NATIVE_CAPACITIES.length, 50);
+  assert.ok(NATIVE_CAPACITIES.some((capacity) => capacity.name === "matter.read" && capacity.family === "matter"));
+  assert.ok(NATIVE_CAPACITIES.some((capacity) => capacity.name === "trace.inspect" && capacity.family === "reflexive"));
+
+  const groups = extractElementGroups({ kind: "context", context: "/root", children: [] });
+  assert.equal(groups.filter((group) => group.kind === "capacity").length, 1);
+  assert.equal(groups.find((group) => group.kind === "capacity")?.items.length, 0);
+  assert.equal(ENGINE_CAPACITY_ITEMS.find((item) => item.name === "matter.read")?.capacitySource, "native");
+
+  const resolution = resolveDefaultRawReadResolution({ context: "/root/agentic", kind: "read.capacity", id: "matter.read" });
+  assert.ok(resolution && "input" in resolution);
+  assert.deepEqual(resolution.input, {
+    context: "/root/agentic",
+    capability: "read.capacity",
+    params: { cap_name: "matter.read", detail: "full" },
+  });
+  assert.deepEqual(resolution.parse?.({
+    intention_id: "i-native",
+    status: "ok",
+    payload: { cap_name: "matter.read", descriptor: { functional: { "#root": { role: "Read Matter" } } } },
+  }), { functional: { "#root": { role: "Read Matter" } } });
+});
+
+test("inspection name search matches a fragment anywhere in objective.name", () => {
+  assert.equal(objectiveNameContainsPattern("  mailbox  "), "%mailbox%");
+  assert.equal(objectiveNameContainsPattern("send"), "%send%");
 });
 
 test("default resolver maps Matter and Structure identifiers", () => {

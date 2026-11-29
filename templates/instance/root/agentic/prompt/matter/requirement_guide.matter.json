@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "objective": {
+    "name": "requirement_guide",
+    "description": "Prompt fragment, to assemble into a pilot prompt: how a pilot tells a missing resource from an insufficient search, with the cognitive vocabulary and the semantic field, and records it voluntarily through requirement.prepare then requirement.emit."
+  },
+  "subjective": {}
+}

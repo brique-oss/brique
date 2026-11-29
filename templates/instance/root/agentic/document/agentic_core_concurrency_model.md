@@ -33,7 +33,7 @@ The vocabulary of the contracts therefore distinguishes:
 
 ## What the wrapper library provides
 
-Several mechanisms that `agentic_core` built first, and that turned out to be generic, now live once in the wrapper library (`wrapper/`, Python, Go and C++, same behavior, shared vectors in `wrapper/vectors/`; see `Wrapper.md` §14.1). `agentic_core` uses them and no longer carries its own copy:
+Several mechanisms that `agentic_core` built first, and that turned out to be generic, now live once in the wrapper library (`wrapper/`, Python, Go, C++ and Rust, same behavior, shared vectors in `wrapper/vectors/`; see `Wrapper.md` §14.1). `agentic_core` uses them and no longer carries its own copy:
 
 | Mechanism | Where in `agentic_core` |
 |---|---|

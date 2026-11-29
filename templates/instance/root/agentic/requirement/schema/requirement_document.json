@@ -1,0 +1,70 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "requirement_document",
+    "description": "Defines the descriptor of a Requirement Document: a Document situated in the Context responsible for the need, whose JSON substance holds the need as it was expressed and whose objective.requirement branch makes it discoverable by Context, association, meaning and status, and records its resolution."
+  },
+  "functional": {
+    "brique": {
+      "kind": [
+        "document"
+      ],
+      "file": [],
+      "_file_note": "Required. document/<name>.requirement: the substance file, JSON despite its extension (every .json file of document/ is read as a descriptor).",
+      "ref": [
+        ""
+      ]
+    },
+    "objective": {
+      "name": [],
+      "_name_note": "Required. The id of the candidate.",
+      "description": [],
+      "_description_note": "Required. The evocation of the candidate: the Requirement is also found and recognised by the ordinary discovery.",
+      "requirement": {
+        "state": [
+          "pending",
+          "ready"
+        ],
+        "_state_note": "Required. Technical publication. pending: the Document exists but its substance is not yet written and validated, it is never perceived nor read; ready: substance written, validated and the descriptor indexed. Set by requirement.emit only.",
+        "status": [
+          "open",
+          "satisfied",
+          "obsolete"
+        ],
+        "_status_note": "Required. Satisfaction, independent of the publication: open until an authorised architect resolves it; satisfied or obsolete for good. Set to open by requirement.emit, to a terminal value by requirement.resolve only.",
+        "associated_element_id": [],
+        "_associated_element_id_note": "Required, possibly empty. List of the engine identities (ctx:<ctx_id>:<element_kind>:<name>, the form meaning.query returns) of the associated elements. The suffix _id keeps them out of the vocabulary; meaning.query finds them exactly. Built by requirement.emit from the element_ref of the candidate, never by the LLM.",
+        "candidate_hash": [],
+        "_candidate_hash_note": "Required. SHA-256 of the canonical candidate (JSON canonicalisation, associations sorted): recognises the repetition of the same emission. Not vocabulary (suffix _hash). Never changed by the resolution.",
+        "meaning": {},
+        "_meaning_note": "Required, possibly empty. The semantic of the candidate, unchanged: the free nested meanings of the need. Its paths and values form the requirement vocabulary (vocabulary.query, axis objective, path requirement.meaning). Never objective.cognition: a missing resource is never advertised as available.",
+        "resolution": {
+          "description": [],
+          "_description_note": "Required in a resolution. The assessment of the authorised architect: how the need was satisfied, or why it is obsolete. Not vocabulary (segment description).",
+          "resolved_element_id": [],
+          "_resolved_element_id_note": "Required in a resolution, possibly empty. The engine identities of the elements that satisfy the need. The suffix _id keeps them out of the vocabulary."
+        },
+        "_resolution_note": "Absent while open. Written with the terminal status, in the same patch, by requirement.resolve only; never under meaning."
+      }
+    },
+    "functional": {
+      "content_kind": [
+        "json"
+      ],
+      "source_kind": [
+        "local"
+      ],
+      "mime_type": [
+        "application/json"
+      ],
+      "substance": {
+        "schema_ref": "requirement_substance"
+      },
+      "_substance_note": "The shape of the file named by brique.file."
+    },
+    "subjective": {}
+  },
+  "subjective": {}
+}

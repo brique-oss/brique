@@ -1,0 +1,46 @@
+{
+  "brique": {
+    "ctx_name": "reasoning",
+    "engine_version": "0.0.0",
+    "ctx_version": "1",
+    "ctx_ext_name": "",
+    "children_list": [
+      "prolog",
+      "z3"
+    ],
+    "engine_config": {
+      "communication": {
+        "ingress_buffer": 4096,
+        "egress_buffer": 16,
+        "egress_wait_ms": 5000,
+        "external_call_silence_ms": 120000,
+        "interfaces": [],
+        "wrapper_boundary": []
+      },
+      "execution": {
+        "default_invoke_timeout_ms": 0,
+        "max_concurrent_jobs": 0,
+        "wrappers": []
+      },
+      "trace": {
+        "enabled": false,
+        "level": "normal",
+        "payloads": false,
+        "inchan_capacity": 1024,
+        "ring_capacity": 8192,
+        "flush_every_n": 256,
+        "flush_every_interval": 1000,
+        "segment_max_bytes": 16777216,
+        "max_segments": 0,
+        "max_total_bytes": 0
+      },
+      "reflexive": {}
+    }
+  },
+  "objective": {
+    "name": "reasoning",
+    "description": "Formal reasoning resources of the world: each child Context holds one form of problem, its deterministic validation and resolution, and the Capacity pilot that formalizes a problem into it."
+  },
+  "functional": {},
+  "subjective": {}
+}

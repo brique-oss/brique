@@ -1,0 +1,111 @@
+{
+  "brique": {
+    "cap_name": "logic.validate",
+    "kind": "interpreted",
+    "wrapper": "prolog_core_python",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "logic.validate",
+    "description": "Checks that a candidate deductive problem is a well-formed logical_deduction value that can be compiled for resolution, without resolving it.",
+    "cognition": {
+      "evaluation": {
+        "method": "formal_validation",
+        "representation": ["relational_facts", "inference_rules"]
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn a candidate logical_deduction value into a validation report: whether its structure and formal invariants hold and its terms can be constructed, with a diagnostic for each violation.",
+      "inputs": {
+        "params": {
+          "problem": {
+            "type": "object",
+            "_comment": "Required. The candidate, a logical_deduction value (/root/reasoning/prolog/schema/logical_deduction)."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "valid": {
+            "type": "boolean",
+            "_comment": "True when no diagnostic was raised."
+          },
+          "errors": {
+            "type": "array",
+            "_comment": "Diagnostics { code, path, message }: a stable machine code, a JSON Pointer into the candidate, a readable English sentence. Empty when valid."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A candidate deductive problem becomes a validation report.",
+        "invariants": [
+          "Validation never tests entailment: no query is run, nothing is derived or refuted.",
+          "The candidate is never changed, completed or repaired.",
+          "An invalid candidate is a normal result (valid false with its diagnostics), never a Brique error.",
+          "Every diagnostic names its rule by a stable code (variable_in_fact, invalid_arity, inconsistent_arity, invalid_argument, unbound_conclusion_variable, unknown_return_variable, duplicate_return_variable, undefined_relation, empty_conditions, unsupported_construct, invalid_structure, resource_limit, compilation_failed) and points at the place in the candidate.",
+          "Strings are data: no part of the candidate is ever read as source code.",
+          "No LLM, no Matter, nothing kept between calls."
+        ],
+        "success": [
+          "valid true: the candidate conforms to logical_deduction (L01-L10 of reasoning_prolog) and its terms were constructed by the engine without executing the query."
+        ],
+        "failure": [
+          "invalid: problem is absent.",
+          "A missing Prolog runtime or an infrastructure failure is a technical error, not a diagnostic."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#structure": {
+                "role": "Check the closed shape of the problem, its facts, rules, atoms, arguments and query, and the bounds of its size.",
+                "inputs": { "params": { "problem": { "type": "object" } } },
+                "outputs": { "payload": { "errors": { "type": "array" } } },
+                "transformation_contract": {
+                  "morphing": "A value becomes a well-shaped problem or the diagnostics of its shape.",
+                  "invariants": [
+                    "Unknown fields and missing fields are refused (invalid_structure); an object carrying source or code is unsupported_construct.",
+                    "A constant is a string or a JSON integer, never a boolean, a float or null (invalid_argument); a variable is exactly { variable: <nonempty string> }."
+                  ]
+                }
+              }
+            },
+            {
+              "#invariants": {
+                "role": "Check the formal invariants of the fragment: constants only in facts, one positive arity per relation, conclusion variables bound by the conditions, returned variables present and unique, nonempty conditions, every relation used in conditions defined.",
+                "inputs": { "params": { "problem": { "type": "object" } } },
+                "outputs": { "payload": { "errors": { "type": "array" } } },
+                "transformation_contract": {
+                  "morphing": "A well-shaped problem becomes a problem of the fragment or the diagnostics of its violations.",
+                  "invariants": [
+                    "Variables are scoped to their rule or to the query: the same name in two rules is two variables.",
+                    "A recursive rule without a base fact is valid (it may entail nothing); a relation used in conditions but defined nowhere is undefined_relation (no declaration of a known empty relation exists in this version)."
+                  ]
+                }
+              }
+            },
+            {
+              "#construct": {
+                "role": "Compile the problem into the data of the deductive engine and have the engine construct its terms, without asserting anything or running the query.",
+                "inputs": { "params": { "problem": { "type": "object" } } },
+                "outputs": { "payload": { "errors": { "type": "array" } } },
+                "transformation_contract": {
+                  "morphing": "A problem of the fragment becomes terms the engine accepts, or compilation_failed.",
+                  "invariants": [
+                    "Run only when #structure and #invariants raised nothing.",
+                    "Relations stay values of the engine, never predicate names; constants keep their type (an injective encoding)."
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

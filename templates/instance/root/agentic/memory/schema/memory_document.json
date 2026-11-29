@@ -1,0 +1,57 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_document",
+    "description": "Defines the descriptor of a memory Document: a Document situated in the Context where the experience takes its meaning, whose JSON substance holds the three depths and whose objective.memory branch makes it discoverable by Context, association and meaning."
+  },
+  "functional": {
+    "brique": {
+      "kind": [
+        "document"
+      ],
+      "file": [],
+      "_file_note": "Required. document/<name>.memory: the substance file, JSON despite its extension (every .json file of document/ is read as a descriptor).",
+      "ref": [
+        ""
+      ]
+    },
+    "objective": {
+      "name": [],
+      "_name_note": "Required. The id of the candidate.",
+      "description": [],
+      "_description_note": "Required. The evocation of the candidate: the memory is also found and recognised by the ordinary discovery.",
+      "memory": {
+        "state": [
+          "pending",
+          "ready"
+        ],
+        "_state_note": "Required. pending: the Document exists but its substance is not yet written and validated, it is never perceived nor read; ready: substance written, validated and the descriptor indexed. Set by memory.memorize only.",
+        "associated_element_id": [],
+        "_associated_element_id_note": "Required, possibly empty. List of the engine identities (element_id, ctx:<ctx_id>:<element_kind>:<name>, the form meaning.query returns) of the associated elements. The suffix _id keeps them out of the vocabulary; meaning.query finds them exactly. Built by memory.memorize from the element_ref of the candidate, never by the LLM.",
+        "candidate_hash": [],
+        "_candidate_hash_note": "Required. SHA-256 of the canonical candidate (JSON canonicalisation, associations sorted): recognises the repetition of the same memorisation. Not vocabulary (suffix _hash).",
+        "meaning": {},
+        "_meaning_note": "Required, possibly empty. The semantic of the candidate, unchanged: the free nested meanings of the experience. Its paths and values form the memory vocabulary (vocabulary.query, axis objective, path memory.meaning)."
+      }
+    },
+    "functional": {
+      "content_kind": [
+        "json"
+      ],
+      "source_kind": [
+        "local"
+      ],
+      "mime_type": [
+        "application/json"
+      ],
+      "substance": {
+        "schema_ref": "memory_substance"
+      },
+      "_substance_note": "The shape of the file named by brique.file."
+    },
+    "subjective": {}
+  },
+  "subjective": {}
+}

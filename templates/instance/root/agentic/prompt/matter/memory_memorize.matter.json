@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "objective": {
+    "name": "memory_memorize",
+    "description": "Disposition of memorisation, given by memory.prepare: how a pilot turns an experience into one memory situated, associated and qualified at three depths relative to the existing memory."
+  },
+  "subjective": {}
+}

@@ -190,16 +190,18 @@ class MatterClient:
     without it the capacity is the one being served, found from the running intention.
     """
 
-    def __init__(self, runtime: Any, context: str | None = None, *, from_cap: str | None = None, timeout_s: float | None = None) -> None:
+    def __init__(self, runtime: Any, context: str | None = None, *, from_cap: str | None = None, from_context: str = "",
+                 timeout_s: float | None = None) -> None:
         self.runtime = runtime
         self.context = context
         self.from_cap = from_cap
+        self.from_context = from_context  # the calling capacity's own context, relative to the wrapper root (Wrapper.md §11.1)
         self.timeout_s = timeout_s       # inactivity budget of a call, renewed by each `running` of the callee; None for the runtime's own
 
     # -- the call --------------------------------------------------------------
     def _origin(self) -> tuple[str, str, dict[str, str] | None]:
         if self.from_cap is not None:
-            return "", self.from_cap, None
+            return self.from_context, self.from_cap, None
         intention = current_intention.get()
         if intention is None:
             raise RuntimeError("Matter operations need a running capacity")

@@ -108,6 +108,9 @@ func Validate(src *Source) error {
 	if err := validatePeers(src); err != nil {
 		return err
 	}
+	if err := validateSend(src); err != nil {
+		return err
+	}
 	if err := validateSecrets(src); err != nil {
 		return err
 	}
@@ -330,7 +333,10 @@ func validatePrincipal(id string, p *Principal, seenKeys map[string]string) erro
 func validateGrant(where string, g Grant) error {
 	verb, targets, ok := g.verbAndTargets()
 	if !ok {
-		return fmt.Errorf("%s: exactly one of read, write, create, call, define, control is required", where)
+		return fmt.Errorf("%s: exactly one of read, write, create, call, define, control, send is required", where)
+	}
+	if verb == VerbSend {
+		return validateSendGrant(where, g, targets)
 	}
 	if g.AsOwner != "" && verb != VerbCall {
 		return fmt.Errorf("%s: as_owner applies to call grants only", where)
@@ -357,6 +363,65 @@ func validateGrant(where string, g Grant) error {
 		}
 		if err := checkTargetForVerb(where+" except", verb, t); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateSendGrant checks the shape of a send grant: peers named @ext_<principal>, once each, with nothing
+// else. Who may hold it and what it names are checked against the whole source (validateSend).
+func validateSendGrant(where string, g Grant, targets TargetList) error {
+	if g.AsOwner != "" || len(g.Except) > 0 {
+		return fmt.Errorf("%s: send takes neither as_owner nor except", where)
+	}
+	if len(targets) == 0 || len(targets) > maxTargetsPerGrant {
+		return fmt.Errorf("%s: send needs between 1 and %d peers", where, maxTargetsPerGrant)
+	}
+	seen := map[string]bool{}
+	for _, raw := range targets {
+		peer, ok := SendPeer(raw)
+		if !ok {
+			return fmt.Errorf("%s: send target %q must be @ext_<principal> (a peer by name, no machine, no path)", where, raw)
+		}
+		if seen[peer] {
+			return fmt.Errorf("%s: send names %q twice", where, raw)
+		}
+		seen[peer] = true
+	}
+	return nil
+}
+
+// SendPeer is the principal a send target names: "@ext_alice" -> "alice".
+func SendPeer(raw string) (string, bool) {
+	peer, found := strings.CutPrefix(raw, "@ext_")
+	return peer, found && identifierPattern.MatchString(peer)
+}
+
+// validateSend checks who holds send and what it names: a local principal, never an actor, and peers that
+// are principals of kind instance of this source.
+func validateSend(src *Source) error {
+	for _, id := range sortedPrincipalIDs(src) {
+		p := src.Principals[id]
+		for actorID, actor := range p.Actors {
+			for i, g := range actor.Grants {
+				if g.Send != nil {
+					return fmt.Errorf("access source: principal %q actors[%s] grants[%d]: send is a right of the principal, not of an actor", id, actorID, i)
+				}
+			}
+		}
+		for i, g := range p.Grants {
+			if g.Send == nil {
+				continue
+			}
+			if p.Kind != trust.PrincipalKindLocal {
+				return fmt.Errorf("access source: principal %q grants[%d]: only a local principal holds send", id, i)
+			}
+			for _, raw := range g.Send {
+				peer, _ := SendPeer(raw)
+				if other := src.Principals[peer]; other == nil || other.Kind != "instance" {
+					return fmt.Errorf("access source: principal %q grants[%d]: send %q must name a principal of kind instance", id, i, raw)
+				}
+			}
 		}
 	}
 	return nil

@@ -24,8 +24,9 @@ import (
 
 func TestParseReflexiveCfg_N0_RCFG_01_NilConfig(t *testing.T) {
 	cfg := ParseReflexiveCfg(nil)
-	if cfg != (ReflexiveCfg{}) {
-		t.Fatalf("nil config should return zero-value cfg, got %#v", cfg)
+	want := ReflexiveCfg{ProjectionSyncInterval: DefaultProjectionSyncInterval, ProjectionVerifyInterval: DefaultProjectionVerifyInterval, ProjectionSyncOnEdit: true}
+	if cfg != want {
+		t.Fatalf("nil config should return the defaults (projection kept current), got %#v", cfg)
 	}
 }
 
@@ -43,8 +44,8 @@ func TestParseReflexiveCfg_N0_RCFG_03_InvalidTypesAndUnknownKeys(t *testing.T) {
 		configuration.KeyProjectionSyncOnEdit: "true",
 		"root_repo":                           true, // a key the engine no longer knows is ignored
 	})
-	if cfg != (ReflexiveCfg{}) {
-		t.Fatalf("invalid types and unknown keys should be ignored, got %#v", cfg)
+	if cfg != ParseReflexiveCfg(nil) {
+		t.Fatalf("invalid types and unknown keys should be ignored (the defaults stay), got %#v", cfg)
 	}
 }
 

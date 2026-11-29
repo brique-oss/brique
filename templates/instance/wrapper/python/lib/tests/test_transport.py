@@ -81,6 +81,37 @@ class TransportLimitTests(unittest.IsolatedAsyncioTestCase):
             {"root_intention_id": "root-id", "parent_intention_id": "parent-id"},
         )
 
+    async def test_local_child_inherits_active_trace_chain_without_delegation(self) -> None:
+        sent = []
+
+        async def send_message(message):
+            sent.append(message)
+
+        runtime = SimpleNamespace(
+            wrapper_identity=lambda: {"id": "wrapper", "kind": "wrapper"},
+            send_message=send_message,
+        )
+        intention_token = current_intention.set(
+            {
+                "intention_id": "parent-id",
+                "correlation": {"root_intention_id": "root-id", "parent_intention_id": "older"},
+            }
+        )
+        try:
+            await OutboundIntentionAPI(runtime).emit_intention(
+                to_context="/root/target",
+                to_cap="target.cap",
+                to_type="matter",
+            )
+        finally:
+            current_intention.reset(intention_token)
+        body = sent[0]["intention"]
+        self.assertEqual(body["identity"], {"id": "wrapper", "kind": "wrapper"})
+        self.assertEqual(
+            body["correlation"],
+            {"root_intention_id": "root-id", "parent_intention_id": "parent-id"},
+        )
+
     def test_wrapper_frame_decoder_is_strict_and_raw_remains_compatible(self) -> None:
         raw = '{"kind":"response","response":{}}'
         self.assertEqual(MessageRouter.decode_frame(raw), ({"kind": "response", "response": {}}, ""))

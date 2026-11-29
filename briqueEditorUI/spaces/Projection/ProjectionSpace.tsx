@@ -104,13 +104,18 @@ export function ProjectionSpace({
               context: t.context,
               elementKind: "capacity",
               elementName: t.capacityName,
+              capacitySource: t.capacitySource,
             })
           }
           briqueRefCallbacks={flowBriqueRefCallbacks}
         />
       </ProjectionLayer>
       <ProjectionLayer active={activeProjection === "trace"}>
-        <ProjectionTraceSpace />
+        <ProjectionTraceSpace
+          active={activeProjection === "trace"}
+          context={selectedElement?.context ?? initialStructureContext}
+          onSelectedElementChange={onSelectedElementChange}
+        />
       </ProjectionLayer>
     </section>
   );

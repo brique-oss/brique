@@ -345,6 +345,10 @@ func TestEngine_N6_REF_28_TraceInspectExactFiltersOnProjectedFields(t *testing.T
 			circulation.KeyIntentionId:       "trace-filter-target",
 			circulation.KeyRootIntentionId:   "root-trace-1",
 			circulation.KeyParentIntentionId: "parent-trace-1",
+			circulation.KeyFromContext:       "/root/source",
+			circulation.KeyToContext:         n6WorkspaceID,
+			circulation.KeyCap:               "read.meaning",
+			circulation.KeyType:              circulation.ValueTypeReflexive,
 		},
 		{
 			circulation.KeyTS:                base.Add(200 * time.Millisecond).Format(time.RFC3339Nano),
@@ -369,6 +373,7 @@ func TestEngine_N6_REF_28_TraceInspectExactFiltersOnProjectedFields(t *testing.T
 			circulation.KeyTraceKind:         circulation.ValueTraceFamilyEnter,
 			circulation.KeyFamily:            circulation.ValueOriginReflexive,
 			circulation.KeyMsgKind:           circulation.ValueKindIntention,
+			circulation.KeyCap:               "read.meaning",
 		},
 	})
 	events := traceEventsFromResp(t, resp)
@@ -378,6 +383,10 @@ func TestEngine_N6_REF_28_TraceInspectExactFiltersOnProjectedFields(t *testing.T
 	ev := events[0].(map[string]any)
 	if ev[circulation.KeyIntentionId] != "trace-filter-target" {
 		t.Fatalf("exact filters should isolate target event: %#v", ev)
+	}
+	if ev[circulation.KeyFromContext] != "/root/source" || ev[circulation.KeyToContext] != n6WorkspaceID ||
+		ev[circulation.KeyCap] != "read.meaning" || ev[circulation.KeyType] != circulation.ValueTypeReflexive {
+		t.Fatalf("structural message metadata was not projected: %#v", ev)
 	}
 }
 
@@ -643,6 +652,59 @@ func TestEngine_N6_REF_39_TraceInspectFacetCountsAboveZero(t *testing.T) {
 	}
 	if !hasNonZeroKind {
 		t.Fatalf("at least one trace_kind facet should have count > 0, got trace_kinds=%#v", traceKinds)
+	}
+}
+
+func TestEngine_N6_REF_40_TraceInspectCapacityStatistics(t *testing.T) {
+	h := newEngineN6Harness(t)
+	traceDir := filepath.Join(h.rootDir, "workspace", "trace")
+	base := time.Now().UTC().Add(-3 * time.Second)
+	writeN6TraceSegment(t, traceDir, base, []map[string]any{
+		{
+			circulation.KeyTS:          base.Format(time.RFC3339Nano),
+			circulation.KeyContextId:   n6WorkspaceID,
+			circulation.KeyTraceKind:   circulation.ValueTraceCommIngress,
+			circulation.KeyFamily:      circulation.ValueOriginCommunication,
+			circulation.KeyMsgKind:     circulation.ValueKindIntention,
+			circulation.KeyIntentionId: "statistics-i-1",
+			circulation.KeyCap:         "read.meaning",
+			circulation.KeyType:        circulation.ValueTypeReflexive,
+		},
+		{
+			circulation.KeyTS:          base.Add(250 * time.Millisecond).Format(time.RFC3339Nano),
+			circulation.KeyContextId:   n6WorkspaceID,
+			circulation.KeyTraceKind:   circulation.ValueTraceCommEgress,
+			circulation.KeyFamily:      circulation.ValueOriginCommunication,
+			circulation.KeyMsgKind:     circulation.ValueKindResponse,
+			circulation.KeyIntentionId: "statistics-i-1",
+			circulation.KeyCap:         "read.meaning",
+			circulation.KeyType:        circulation.ValueTypeReflexive,
+			circulation.KeyStatus:      circulation.ValueStatusOK,
+		},
+	})
+
+	resp := callN6TraceInspect(t, h, n6WorkspaceID, "n6-trace-statistics", map[string]any{
+		circulation.KeyMode: circulation.ValueModeStatistics,
+		circulation.KeyFilters: map[string]any{
+			circulation.KeyCap:  "read.meaning",
+			circulation.KeyType: circulation.ValueTypeReflexive,
+		},
+		circulation.KeyTimeRange: map[string]any{
+			circulation.KeyFromTsNs: base.Add(-time.Second).UnixNano(),
+			circulation.KeyToTsNs:   base.Add(time.Second).UnixNano(),
+		},
+	})
+	if resp.Status != circulation.ValueStatusOK {
+		t.Fatalf("statistics response: %#v", resp)
+	}
+	payload := mustPayloadMap(t, resp.Payload)
+	statistics := mustPayloadMap(t, payload[circulation.KeyStatistics])
+	if calls, ok := anyToFloat(statistics["calls"]); !ok || calls != 1 {
+		t.Fatalf("statistics calls: %#v", statistics)
+	}
+	execution := mustPayloadMap(t, statistics["execution_ms"])
+	if average, ok := anyToFloat(execution["average"]); !ok || average != 250 {
+		t.Fatalf("statistics execution: %#v", execution)
 	}
 }
 

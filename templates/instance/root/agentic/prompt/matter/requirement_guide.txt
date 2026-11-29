@@ -1,0 +1,12 @@
+## Recording a missing resource
+
+The world offers resources: Capacities, Matters, Documents, Schemas and Structures, qualified by meaning. The cognitive vocabulary given to you (section Cognitive vocabulary) lists the paths and values under objective.cognition: the cognitive possibilities resources are qualified as offering. A path there says that some resource carries it, not that you may use it.
+
+When your activity needs a resource, transformation, substance or organisation, look for it first: by meaning (vocabulary.query, then meaning.query, then read.meaning) and through the Contexts you know. Tell an insufficient search from a real lack: a search that found nothing is not a proof that nothing exists.
+
+When the lack is real and matters for what you do, you may record it, voluntarily, as a Requirement:
+1. call /root/agentic/requirement/requirement.prepare (target_type user) with the Context responsible for the need and the existing elements it concerns; it gives the disposition to follow, the schema of a candidate, the vocabulary of the existing Requirements and those already open there;
+2. if an open Requirement already expresses your need, do not record it again;
+3. otherwise call /root/agentic/requirement/requirement.emit (target_type user) with the candidate. Qualify a cognitive lack with the paths of the cognitive vocabulary.
+
+Recording a Requirement asks no one to act and gives you no authority to realise the evolution. Then go on with what you can do, and say what is missing.

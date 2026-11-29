@@ -194,6 +194,26 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("sub-1", self.runtime.subscriptions)
 
+    async def test_every_call_is_answered_even_unawaited(self) -> None:
+        subscribe = dict(self.intention(CAP_MATTER_SUBSCRIBE), await_response=False)
+        await self.router.route_matter(subscribe, CAP_MATTER_SUBSCRIBE)
+        self.assertEqual(self.sent[-1]["response"]["status"], "ok")
+
+        refused = dict(self.intention(CAP_MATTER_SUBSCRIBE), await_response=False, intention_id="full")
+        await self.router.reject_overloaded(refused)
+        response = self.sent[-1]["response"]
+        self.assertEqual((response["intention_id"], response["error"]["details"]["reason"]), ("full", "busy"))
+
+    async def test_an_intention_the_wrapper_does_not_route_is_answered(self) -> None:
+        # as in every runtime: an unknown type, an execution intention other than wrapper.stop, an unknown Matter operation
+        for to_type, cap, message, reason in (("weird", "x", "unsupported wrapper intention", "unsupported_type"),
+                                              ("execution", "wrapper.ping", "unsupported wrapper intention", "unsupported_type"),
+                                              ("matter", "matter.frobnicate", "unsupported wrapper matter operation", "unsupported_matter_cap")):
+            intention = dict(self.intention(cap), to={"type": to_type, "cap": cap, "context": "child"})
+            await self.router.route_intention(intention)
+            error = self.sent[-1]["response"]["error"]
+            self.assertEqual((error["code"], error["message"], error["details"]["reason"]), ("invalid", message, reason))
+
     async def test_notification_origin_stays_relative_to_wrapper_root(self) -> None:
         emitted = []
 

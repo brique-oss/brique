@@ -41,6 +41,9 @@ const (
 	VerbCall    = "call"
 	VerbDefine  = "define"
 	VerbControl = "control"
+	// VerbSend names the peers a local principal may call (SECURITY.md §3.11): its
+	// targets are @ext_<principal>, never paths of this instance.
+	VerbSend = "send"
 )
 
 // Source is the whole document.
@@ -128,6 +131,7 @@ type Grant struct {
 	Call    TargetList `json:"call,omitempty"`
 	Define  TargetList `json:"define,omitempty"`
 	Control TargetList `json:"control,omitempty"`
+	Send    TargetList `json:"send,omitempty"`
 	Except  []string   `json:"except,omitempty"`
 	AsOwner string     `json:"as_owner,omitempty"`
 }
@@ -170,7 +174,7 @@ func (g Grant) verbAndTargets() (verb string, targets TargetList, ok bool) {
 	for _, candidate := range []struct {
 		verb    string
 		targets TargetList
-	}{{VerbRead, g.Read}, {VerbWrite, g.Write}, {VerbCreate, g.Create}, {VerbCall, g.Call}, {VerbDefine, g.Define}, {VerbControl, g.Control}} {
+	}{{VerbRead, g.Read}, {VerbWrite, g.Write}, {VerbCreate, g.Create}, {VerbCall, g.Call}, {VerbDefine, g.Define}, {VerbControl, g.Control}, {VerbSend, g.Send}} {
 		if candidate.targets != nil {
 			count++
 			verb, targets = candidate.verb, candidate.targets

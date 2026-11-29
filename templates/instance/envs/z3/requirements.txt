@@ -1,0 +1,2 @@
+websockets>=12,<16
+z3-solver>=4.13,<6

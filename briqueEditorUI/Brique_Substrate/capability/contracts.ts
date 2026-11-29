@@ -25,6 +25,7 @@ import type {
   MeaningRebuildPayload,
   MeaningUpdatePayload,
   ReadDocumentPayload,
+  ReadCapacityPayload,
   ReadMeaningPayload,
   ReadStatePayload,
   ReadStructurePayload,
@@ -64,6 +65,7 @@ export type CapabilityPayloadMap = {
   "meaning.query": MeaningQueryPayload;
   "meaning.rebuild": MeaningRebuildPayload;
   "meaning.update": MeaningUpdatePayload;
+  "read.capacity": ReadCapacityPayload;
   "read.document": ReadDocumentPayload;
   "read.meaning": ReadMeaningPayload;
   "read.state": ReadStatePayload;
@@ -152,13 +154,14 @@ const CONTRACTS: CapabilityContract[] = [
     ["updated_elements_count", "affected_vocab_paths", "duration_ms"]
   ),
   contract("read.document", ["items"], ["total", "result"]),
+  contract("read.capacity", ["cap_name", "detail", "include_raw"], ["cap_name", "descriptor", "descriptor_json"]),
   contract("read.meaning", ["input"], ["result"]),
   contract("read.state", ["include"], ["context", "trace", "wrappers", "families", "interfaces"]),
   contract("read.structure", ["scope", "depth", "max_per_path", "max_nodes", "format"], ["root", "params", "nodes_total", "nodes_returned", "truncated"]),
   contract(
     "trace.inspect",
-    ["limit", "offset", "order_by", "mode", "include_payloads", "filters", "time_range"],
-    ["facets", "events", "duration_ms", "window_applied", "diagnostics"]
+    ["limit", "offset", "order_by", "mode", "scope", "include_payloads", "filters", "time_range"],
+    ["facets", "events", "statistics", "duration_ms", "window_applied", "diagnostics"]
   ),
   contract("vocabulary.delete", ["path"], ["deleted_path", "duration_ms"]),
   contract("vocabulary.get", [], ["vocabulary"]),

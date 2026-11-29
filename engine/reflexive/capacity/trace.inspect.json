@@ -8,16 +8,20 @@
   },
   "objective": {
     "name": "trace.inspect",
-    "description": "Inspect the local trace history through a request-scoped temporary projection."
+    "description": "Inspect trace history directly from JSONL events, compute Capacity statistics, or obtain local facets through a request-scoped projection."
   },
   "functional": {
     "#root": {
-      "role": "Build a temporary trace projection from local JSONL trace segments, query it in events or facets mode, and return the matching inspection payload.",
+      "role": "Read ordered trace events or Capacity statistics directly from JSONL segments, or build a temporary local projection for facets mode, and return the matching inspection payload.",
       "inputs": {
         "params": {
           "mode": {
             "type": "string",
-            "_comment": "Required. Accepted values: 'events' (returns ordered list of trace events), 'facets' (returns aggregated counts grouped by kind, cap, and ctx)."
+            "_comment": "Required. Accepted values: 'events' (ordered trace events), 'statistics' (one Capacity summary), or 'facets' (aggregated counts)."
+          },
+          "scope": {
+            "type": "string",
+            "_comment": "Optional. 'context' (default) reads the addressed Context only. 'instance' is available for events mode on /root and searches every Context JSONL trace folder with global ordering and pagination."
           },
           "limit": {
             "type": "integer",
@@ -37,11 +41,11 @@
           },
           "filters": {
             "type": "object",
-            "_comment": "Optional. Each key narrows the result set. Accepted keys: ctx_id (string — restrict to one context path), kind (string — restrict to one trace event kind), cap (string — restrict to one capacity name), intention_id (string — restrict to one intention chain)."
+            "_comment": "Optional filters: intention_id, root_intention_id, parent_intention_id, principal, family, trace_kind, reason_code and msg_kind use exact matching; cap uses case-insensitive substring matching in events/facets mode. Statistics mode requires cap and matches it exactly; its optional type filter distinguishes Capacity types. root_intention_id returns every event belonging to the locally recorded chain, including Responses."
           },
           "time_range": {
             "type": "object",
-            "_comment": "Optional. Time window to restrict scanned trace segments. Fields: from (string — RFC3339, required when time_range is present), to (string — RFC3339, required when time_range is present). Both fields are required together; providing only one is invalid."
+            "_comment": "Optional inclusive window {from_ts_ns, to_ts_ns}. Both Unix-nanosecond integer fields are required together."
           }
         }
       },
@@ -49,15 +53,19 @@
         "payload": {
           "events": {
             "type": "array",
-            "_comment": "Present in events mode. Ordered trace events. When include_payloads=true, small communication messages expose intention_json or response_json. Messages above 256 KiB are never retained in full; the event instead reports message_truncated=true, message_bytes, message_sha256, payload_keys, and a routing-only intention/response projection."
+            "_comment": "Present in events mode. Ordered trace events. Communication events expose structural metadata when available: msg_kind, from_context, to_context, cap, type, status and error_code. When include_payloads=true, messages recorded by a context configured with trace.payloads=true may additionally expose intention_json or response_json. Messages above 256 KiB are never retained in full; the event instead reports message_truncated=true, message_bytes, message_sha256, payload_keys, and a routing-only intention/response projection."
           },
           "facets": {
             "type": "object",
-            "_comment": "Present in facets mode. Aggregated occurrence counts. Keys: by_kind (object — maps trace kind to count), by_cap (object — maps capacity name to count), by_ctx (object — maps context path to count)."
+            "_comment": "Present in facets mode. Aggregated occurrence counts by trace_kind, family, reason_code, msg_kind, principal and cap."
+          },
+          "statistics": {
+            "type": "object",
+            "_comment": "Present in statistics mode. For the exact filters.cap (and optional filters.type), returns unique calls, completed/unanswered counts, successes/errors, average/minimum/maximum execution_ms and average recurrence_ms. An optional filters.intention_id restricts the result to one Intention. Boundary duplicates are collapsed by intention_id."
           },
           "window_applied": {
             "type": "object",
-            "_comment": "Present when a time_range was resolved. Echoes the effective bounds: { from (string — RFC3339), to (string — RFC3339) }."
+            "_comment": "Present when a time_range was resolved. Echoes {from_ts_ns, to_ts_ns}."
           },
           "duration_ms": {
             "type": "integer",
@@ -70,21 +78,22 @@
         }
       },
       "effects": {
-        "trace_projection": "A request-scoped temporary SQLite projection is created in memory and discarded after the response.",
-        "trace_segments": "Local JSONL trace segment files are read from the current context trace folder."
+        "trace_projection": "Events and statistics modes read JSONL directly. Facets mode creates a request-scoped temporary SQLite projection and discards it after the response.",
+        "trace_segments": "JSONL trace segments are read from the addressed Context or, with events scope=instance on /root, from every Context in the instance."
       },
       "transformation_contract": {
-        "morphing": "A local trace inspection request becomes either an ordered events list or aggregated facets counts over the selected local trace history, with timing and diagnostics.",
+        "morphing": "A local trace inspection request becomes an ordered events list, a Capacity statistics summary, or aggregated facets counts over the selected local trace history, with timing and diagnostics.",
         "invariants": [
-          "trace.inspect is context-scoped: it reads only the local context trace folder, not parent or child contexts.",
+          "scope=context reads only the addressed Context; scope=instance in events mode on /root reads all Context trace folders and applies one global order and offset.",
           "Projection work is bounded by file count, total scanned bytes, line count and build duration. A partial bounded result reports diagnostics.resource_truncated=true.",
           "When time_range is absent, all available local trace segments are scanned.",
-          "When time_range is present, both 'from' and 'to' RFC3339 strings are required; providing only one is invalid.",
-          "Exactly one of events or facets is populated in the response, depending on the requested mode.",
+          "When time_range is present, both from_ts_ns and to_ts_ns are required; providing only one is invalid.",
+          "Statistics mode is Context-local and requires filters.cap; it matches that Capacity exactly and may additionally distinguish filters.type.",
+          "Exactly one of events, statistics or facets is populated in the response, depending on the requested mode.",
           "An empty trace folder is treated as a valid empty result, not as an error."
         ],
         "success": [
-          "On success, returns either events or facets, together with duration_ms and diagnostics.",
+          "On success, returns events, statistics or facets, together with duration_ms and diagnostics.",
           "window_applied is included when a time_range was resolved."
         ],
         "failure": [
@@ -94,7 +103,7 @@
           "The capacity fails when the local trace projection cannot be built or queried."
         ],
         "notes": [
-          "The temporary projection is request-scoped and is not part of authoritative trace state.",
+          "The facets projection is request-scoped and is not part of authoritative trace state; events are read directly from authoritative JSONL segments.",
           "include_payloads has no effect in facets mode."
         ]
       }

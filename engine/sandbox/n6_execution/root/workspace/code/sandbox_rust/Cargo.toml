@@ -1,0 +1,16 @@
+# The Rust wrapper of the Execution N6 sandbox. The path to the shared runtime is
+# relative to this directory in the repository; the engine tests rewrite it to an
+# absolute path once they copied the sandbox.
+
+[package]
+name = "sandbox_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "sandbox_rust"
+path = "main.rs"
+
+[dependencies]
+brique-wrapper = { path = "../../../../../../../templates/instance/wrapper/rust/lib" }

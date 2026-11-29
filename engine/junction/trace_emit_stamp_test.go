@@ -46,7 +46,7 @@ func TestTraceEmit_StampsAdmittedTraceLazily(t *testing.T) {
 	f := frameForTraceTest(true, configuration.ValueConfigTraceLevelNormal, ch)
 
 	before := time.Now().UTC().Add(-time.Second)
-	if !junction.TraceEmit(f, circulation.TraceWire{TraceKind: circulation.ValueTraceCommIngress}) {
+	if !junction.TraceEmit(f, circulation.TraceWire{TraceKind: circulation.ValueTraceCommIngress, MsgKind: circulation.ValueKindIntention}) {
 		t.Fatalf("trace should be admitted")
 	}
 	tw := recvTrace(t, ch)
@@ -63,7 +63,7 @@ func TestTraceEmit_StampsAdmittedTraceLazily(t *testing.T) {
 func TestTraceEmit_KeepsProvidedTimestamp(t *testing.T) {
 	ch := make(chan junction.Delivery, 1)
 	f := frameForTraceTest(true, configuration.ValueConfigTraceLevelNormal, ch)
-	junction.TraceEmit(f, circulation.TraceWire{Timestamp: "2026-03-07T12:00:00Z", TraceKind: circulation.ValueTraceCommIngress})
+	junction.TraceEmit(f, circulation.TraceWire{Timestamp: "2026-03-07T12:00:00Z", TraceKind: circulation.ValueTraceCommIngress, MsgKind: circulation.ValueKindIntention})
 	if got := recvTrace(t, ch).Timestamp; got != "2026-03-07T12:00:00Z" {
 		t.Fatalf("provided timestamp overwritten: %q", got)
 	}

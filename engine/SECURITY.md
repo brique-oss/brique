@@ -200,8 +200,9 @@ hash; the engine adopts one successor per reload.
 **Policy format.** `1` — capacities opened by name (kept for existing policies; its names are no
 longer checked against the instance). `2` — engine capacities by verb and class, user capacities
 by `capacity/execute`, local principals, actors. `3` — format 2 plus `as_owner`. `4` — format 3 plus
-the reserved keyless `public.web` subject. The compiler emits the lowest sufficient format: 2 by
-default, 3 for `as_owner`, and 4 only when public web rights are configured. An engine that does not
+the reserved keyless `public.web` subject. `5` — format 4 plus the `send` right of local principals
+(§3.11). The compiler emits the lowest sufficient format: 2 by default, 3 for `as_owner`, 4 only when
+public web rights are configured, and 5 only when a `send` right is granted. An engine that does not
 understand anonymous admission therefore refuses the policy instead of interpreting it loosely.
 
 ---
@@ -445,6 +446,30 @@ what it was before, and no format version changes), so `apply` signs it and `dif
 grant that reaches a protected capacity through a wildcard without an exception covering it; a grant that names the
 capacity is taken as deliberate. Remember that an exception beats every grant of the same principal (§2): a principal
 that must reach a protected capacity cannot carry an exception that covers it.
+
+### 3.11 `send`: a local principal that may call another instance
+
+A restricted local principal never sends to another instance unless it holds `send` on that peer
+(§8.5, D07):
+
+```json
+"local.agentic_core_rust": { "kind": "local", "grants": [ {"call": "/root/**"}, {"send": ["@ext_peer"]} ] }
+```
+
+* The target is `@ext_<principal>`: a principal of kind `instance` of this source. It covers every
+  machine of that principal (`@ext_<principal>~<machine>`) and every path over there: what the other
+  instance accepts is decided by the other instance (its grants for this instance). There is no
+  wildcard: each peer is opened by name.
+* Only a `local` principal holds `send`; on any other kind the source is invalid. `except`, `as_owner`
+  and actors do not apply to it.
+* It is checked at the egress door, like every right, against the admitting snapshot and the active one:
+  a `send` withdrawn by a reload refuses the next call.
+* It covers the principal's own calls and the calls derived from them (a DSL step, a call it delegates):
+  derived authority keeps the principal. A chain admitted **from** another instance still never leaves
+  (no relay), whatever the grants.
+* The message leaves signed by this instance, as every egress; the other instance sees this instance as
+  the caller, never the local principal. Its answer comes back to the principal as an ordinary local
+  response.
 
 ## 4. How a request is decided
 
@@ -1081,10 +1106,12 @@ A call may be emitted by any context of the instance and by an element of its us
 (`@ui_main:/panel`): the other instance is told the context that owns the interface as the origin, and the
 answer — or the error, at once — is delivered back to the element.
 
-A restricted local principal, and any chain admitted from another instance, **cannot send to another
-instance**: the call is answered at once with the canonical refusal and journaled as `egress_denied` under
-the principal's name. A policy that would grant such a route (decision D07) is not implemented (open item
-E1); an unrestricted local component is not subject to it.
+A chain admitted from another instance **never sends to another instance** (no relay). A restricted
+local principal sends to another instance **only to a peer it holds `send` on** (§3.11): any other call
+to an external address is answered at once with the canonical refusal and journaled as `egress_denied`
+under the principal's name. An unrestricted local component is not subject to it. A permitted call is
+sent as any egress of the instance: signed by the instance, through the peer directory, its answer
+delivered back to the local principal.
 
 ### 8.6 Secrets given to a wrapper
 
@@ -1311,7 +1338,7 @@ context directory; `--dir` (or `BRIQUE_SECURITY_DIR`) overrides the machine's di
 | `key show` | the public keys of this instance (message key, policy authority), and the `principal add` line to run on a peer |
 | `tls init\|trust\|show` | the HTTPS certificate of this machine and the interface that uses it; trust a peer's certificate; show what a peer needs |
 | `principal add\|encryption\|limits\|disable\|enable\|remove\|list` | edit the source; `--kind local` creates a keyless local principal (`local.<wrapper>` or the reserved `local.ui`); `principal add public.web --kind public` creates the keyless public subject with no grant; `--encryption required\|none` on `add`, or `principal encryption <id> required\|none\|default`, chooses how peer messages travel (§3.7); `principal limits <id> default\|unlimited\|<rate> [<burst>]` sets its request budget (§3.8) |
-| `grant add\|remove\|list [--actor a] [--except t] [--as-owner local.x]` | edit grants; the rank is the position in `grant list` |
+| `grant add\|remove\|list [--actor a] [--except t] [--as-owner local.x]` | edit grants; the rank is the position in `grant list`; `grant add local.<x> send @ext_<peer>…` lets a local principal call these peers (§3.11) |
 | `peer add\|remove\|list` | where a principal is reached: `--audience`, `--interface`, `--target https://…`; part of the signed policy. With `--name <machine> --key <public key>…` (repeatable), `peer add` reaches the principal on one more machine, and `peer remove --name <machine>` stops (§7.4.1) |
 | `principal key add\|remove` | give a principal another public key, with `--not-before <RFC 3339 UTC date>`, or take one away (a key a machine still names stays) |
 | `compile [--out f]` | source to unsigned policy; prints warnings |
@@ -1460,6 +1487,19 @@ is given the key at its next launch; no restart of the context is needed after a
 values; `secret remove <name>` deletes a value and leaves the right. The last step is to take the key out of
 the engine's own environment and of any file that holds it, or every wrapper keeps inheriting it.
 
+**Let a wrapper of this instance call another instance.** The peer is set up as above (principal,
+peer, and on its side a grant for this instance). A restricted wrapper (`local.<wrapper>`) also needs
+`send` on it, and nothing else on this side:
+
+```sh
+brique-sec --root $ROOT grant add local.agentic_core_rust send @ext_alice
+brique-sec --root $ROOT simulate local.agentic_core_rust send @ext_alice
+brique-sec --root $ROOT apply --reload
+```
+
+Without it the call is refused at once and journaled `egress_denied`. With it, what the wrapper may do
+over there is what Alice grants this instance.
+
 ### 11.4 Runbook
 
 | Situation | What happens | What to do |
@@ -1575,7 +1615,7 @@ Apple M4, APFS, single runs.
 | V6 | Low | A published corpus of signed-envelope vectors (only the wrapper frame has one) |
 | V7 | Low | Provenance is best effort (a bounded book): an evicted root leaves its events without a principal |
 | V8 | Info | The operator runbook (§11.4) has not been exercised by someone other than its author |
-| E1 | Medium | Egress control (D07): no grant lets a restricted local principal (or an admitted chain) send to an external peer; they are refused (`egress_denied`) |
+| E1 | Closed | Egress control (D07): a restricted local principal sends only to the peers it holds `send` on (§3.11); an admitted chain never sends |
 | R1 | — | An **independent review** that traces every externally reachable side effect from envelope to durable replay has not been done; §4.1 and the denial journal are written to make it possible |
 
 ---
@@ -1592,7 +1632,7 @@ The model was settled decision by decision; this is the surviving list.
 | D04 | The right to data is independent of the channel (direct call, subscription, HTTP access to the substance) |
 | D05 | Cross-tree discovery is filtered by the caller's rights |
 | D06 | A refused element is indistinguishable from a missing one |
-| D07 | Egress to an external instance is controlled: refused by default for restricted principals and admitted chains; a grant that opens a route is **not implemented** (open item E1) |
+| D07 | Egress to an external instance is controlled: an admitted chain never sends (no relay); a restricted local principal sends only to the peers it holds `send` on, by name, checked at the egress door against both snapshots; the other instance sees this instance as the caller and decides (§3.11) |
 | D08 | No time windows on rights. Rates are not limited; a **share of the replay ledger** per principal is (added later) |
 | D09 | Creating gives no right on the result |
 | D10 | Elements created later in a granted subtree are covered; the compiler needs no capacity catalog |

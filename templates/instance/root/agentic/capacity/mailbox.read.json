@@ -2,7 +2,7 @@
   "brique": {
     "cap_name": "mailbox.read",
     "kind": "interpreted",
-    "wrapper": "agentic_core",
+    "wrapper": "agentic_core_python",
     "rel_ctx": "",
     "lang": "python"
   },

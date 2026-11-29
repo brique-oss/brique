@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "kind": "document",
+    "ref": "",
+    "file": "document/reasoning_prolog.md"
+  },
+  "objective": {
+    "name": "reasoning_prolog",
+    "description": "Specification of the formal deduction resource: the form of problem logical_deduction, its deterministic validation and resolution by SWI-Prolog, and the Capacity pilot logic.prepare that formalizes a problem into it."
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "source_kind": "local",
+    "mime_type": "text/markdown"
+  },
+  "subjective": {}
+}

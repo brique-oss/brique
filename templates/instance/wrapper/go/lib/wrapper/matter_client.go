@@ -488,7 +488,9 @@ func (c *MatterClient) AppendLines(matterID string, lines []map[string]any, expe
 	return expectedLineCount + len(lines), nil
 }
 
-// ErrConcurrencyExhausted: a guarded update lost the race on every attempt.
+// ErrConcurrencyExhausted: a guarded update lost the race on every attempt. The error Update returns is a *CallError (code conflict, reason
+// concurrency_failure, details what and attempts), as in every runtime: a handler that returns it answers its caller with that typed error;
+// errors.Is(err, ErrConcurrencyExhausted) recognizes it.
 var ErrConcurrencyExhausted = errors.New("revision conflicts exhausted the attempts")
 
 // Update reads, recomputes and writes guarded by expected_revision, and starts again after a short random pause when another writer got there
@@ -518,5 +520,6 @@ func (c *MatterClient) Update(matterID string, compute func(content map[string]a
 		}
 		return result, nil
 	}
-	return nil, fmt.Errorf("%w: %s after %d attempts", ErrConcurrencyExhausted, matterID, attempts)
+	return nil, &CallError{Code: "conflict", Message: fmt.Sprintf("revision conflicts on %s exhausted %d attempts", matterID, attempts),
+		Details: map[string]any{"reason": "concurrency_failure", "what": matterID, "attempts": attempts}}
 }

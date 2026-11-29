@@ -1,0 +1,136 @@
+{
+  "brique": {
+    "cap_name": "logic.solve",
+    "kind": "interpreted",
+    "wrapper": "prolog_core_python",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "logic.solve",
+    "description": "Determines what a logical_deduction problem entails: the distinct answers of its query derivable from its facts and rules, and whether the search was complete.",
+    "cognition": {
+      "reasoning": {
+        "method": "deduction",
+        "nature": "formal",
+        "representation": ["relational_facts", "inference_rules"],
+        "properties": ["recursive", "transitive", "multiple_solutions"]
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn a logical_deduction problem into a logical_deduction_result: the distinct projected answers of its query entailed by its facts and rules, within the bounds of the call.",
+      "inputs": {
+        "params": {
+          "problem": {
+            "type": "object",
+            "_comment": "Required. A logical_deduction value (/root/reasoning/prolog/schema/logical_deduction), validated again here even when it comes from a preparation."
+          },
+          "max_solutions": {
+            "type": "integer",
+            "_comment": "Optional. At most this many distinct tuples are returned; default 100, at most 10000."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "_comment": "Optional. Deadline of the search, enforced during the search itself; default 5000, at most 60000."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "status": { "type": "string", "_comment": "completed | partial | invalid_problem." },
+          "entailed": { "type": "any", "_comment": "true, false or null (logical_deduction_result)." },
+          "solutions": { "type": "array", "_comment": "Distinct projected tuples: { <returned variable>: <exact constant> }." },
+          "complete": { "type": "boolean" },
+          "termination": { "type": "any", "_comment": "exhausted | solution_limit | timeout | resource_limit, or null for an invalid problem." },
+          "errors": { "type": "array", "_comment": "The validation diagnostics of an invalid problem; empty otherwise." }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A deductive problem becomes what its knowledge entails for its query (/root/reasoning/prolog/schema/logical_deduction_result).",
+        "invariants": [
+          "The problem is validated independently (logic.validate's rules); an invalid one is answered invalid_problem with its diagnostics, entailed null, no solution, complete false, termination null, and nothing is searched.",
+          "Answers are distinct projected tuples: duplicates of the projection are removed, not only duplicate derivations; at most max_solutions are returned, and reaching the limit is partial (solution_limit) unless the search establishes that no other tuple exists.",
+          "entailed is true once a witness is found, even in a partial result; false only after a complete search without witness; null otherwise. A false result means not derivable from the supplied knowledge, not false in the world.",
+          "An existential query (return empty) is answered by one witness: [{}], entailed true, complete true, termination exhausted; no witness after a complete search is [], entailed false.",
+          "The deadline holds during the search itself, recursive and tabled computation included; an interrupted search returns only what it soundly found, partial, with termination timeout or resource_limit, and is never presented as complete.",
+          "Rules are evaluated with tabling: cycles, mutual recursion and a rule without a base fact terminate; the domain is finite (no function symbols).",
+          "The problem never becomes source code: relations are values of a fixed engine, constants are typed (an injective encoding), strings are inert data.",
+          "No order of the solutions is guaranteed or meaningful.",
+          "Each call starts from an empty knowledge base and leaves nothing behind (clauses, tables, answers), on every path; concurrent calls never share a knowledge base. No LLM, no Matter."
+        ],
+        "success": [
+          "completed: the search was exhausted and solutions are all the distinct answers; partial: what was found is sound and the cause is said."
+        ],
+        "failure": [
+          "invalid: problem is absent, or max_solutions / timeout_ms is not a positive integer within its bound.",
+          "A missing Prolog runtime or an infrastructure failure is a technical error, never an unknown or a false result."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Validate the problem as logic.validate does; an invalid problem ends here as invalid_problem.",
+                "inputs": { "params": { "problem": { "type": "object" } } },
+                "outputs": { "payload": { "valid": { "type": "boolean" }, "errors": { "type": "array" } } },
+                "transformation_contract": {
+                  "morphing": "A received problem becomes a problem that may be searched, or invalid_problem."
+                }
+              }
+            },
+            {
+              "#load": {
+                "role": "Load the facts and rules of the problem into an empty knowledge base of the engine, each rule with its own fresh variables.",
+                "inputs": { "params": { "problem": { "type": "object" } } },
+                "outputs": { "payload": {} },
+                "transformation_contract": {
+                  "morphing": "A valid problem becomes the knowledge of this call.",
+                  "invariants": [
+                    "The knowledge base holds this call's knowledge only; calls are serialized on the engine rather than sharing it."
+                  ]
+                }
+              }
+            },
+            {
+              "#search": {
+                "role": "Enumerate the distinct projections of the query on its returned variables, at most max_solutions + 1 of them, under the deadline.",
+                "inputs": { "params": { "conditions": { "type": "array" }, "return": { "type": "array" }, "max_solutions": { "type": "integer" }, "timeout_ms": { "type": "integer" } } },
+                "outputs": { "payload": { "tuples": { "type": "array" }, "stopped": { "type": "string", "_comment": "done | timeout | resource." } } },
+                "transformation_contract": {
+                  "morphing": "A query over loaded knowledge becomes its distinct answers, or the sound part of them found before a bound.",
+                  "invariants": [
+                    "The one tuple beyond max_solutions only tells whether the limit cut the answers: it is never returned."
+                  ]
+                }
+              }
+            },
+            {
+              "#classify": {
+                "role": "Turn the tuples and why the search stopped into the result: status, entailed, complete, termination, and the solutions as exact constants keyed by the returned variable labels.",
+                "inputs": { "params": { "tuples": { "type": "array" }, "stopped": { "type": "string" } } },
+                "outputs": { "payload": { "result": { "type": "object", "_comment": "A logical_deduction_result." } } },
+                "transformation_contract": {
+                  "morphing": "Raw answers of the engine become a logical_deduction_result."
+                }
+              }
+            },
+            {
+              "#release": {
+                "role": "Remove the knowledge, the tables and the answers of the call, whatever happened before.",
+                "inputs": { "params": {} },
+                "outputs": { "payload": {} },
+                "transformation_contract": {
+                  "morphing": "The engine returns to an empty knowledge base."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

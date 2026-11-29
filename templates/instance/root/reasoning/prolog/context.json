@@ -1,0 +1,81 @@
+{
+  "brique": {
+    "ctx_name": "prolog",
+    "engine_version": "0.0.0",
+    "ctx_version": "1",
+    "ctx_ext_name": "",
+    "children_list": [],
+    "engine_config": {
+      "communication": {
+        "ingress_buffer": 4096,
+        "egress_buffer": 16,
+        "egress_wait_ms": 5000,
+        "external_call_silence_ms": 120000,
+        "interfaces": [
+          {
+            "driver": "ws",
+            "name": "prolog_core_python",
+            "type": "wrapper",
+            "config": {
+              "path": "/wrapper/prolog_core_python",
+              "egress_enabled": true,
+              "ingress_enabled": true
+            }
+          }
+        ],
+        "wrapper_boundary": [
+          "prolog_core_python"
+        ]
+      },
+      "execution": {
+        "default_invoke_timeout_ms": 0,
+        "max_concurrent_jobs": 0,
+        "wrappers": [
+          {
+            "wrapper_name": "prolog_core_python",
+            "mode": "interpreted",
+            "ready_timeout_ms": 5000,
+            "stop_timeout_ms": 1000,
+            "watch": [
+              "../../../../../wrapper/python/lib"
+            ],
+            "run": {
+              "cmd": [
+                "python3",
+                "main.py"
+              ],
+              "env_name": "prolog",
+              "shell": false,
+              "env": {
+                "BRIQUE_WRAPPER_NAME": "prolog_core_python",
+                "BRIQUE_MAX_CONCURRENCY": "16",
+                "BRIQUE_QUEUE_LIMIT": "256",
+                "BRIQUE_TRANSIT_MAX_BYTES": "67108864",
+                "BRIQUE_TRANSIT_TTL_SECONDS": "3600"
+              }
+            }
+          }
+        ]
+      },
+      "trace": {
+        "enabled": false,
+        "level": "normal",
+        "payloads": false,
+        "inchan_capacity": 1024,
+        "ring_capacity": 8192,
+        "flush_every_n": 256,
+        "flush_every_interval": 1000,
+        "segment_max_bytes": 16777216,
+        "max_segments": 0,
+        "max_total_bytes": 0
+      },
+      "reflexive": {}
+    }
+  },
+  "objective": {
+    "name": "prolog",
+    "description": "Formal deduction: the form of problem logical_deduction (facts, positive inference rules, a query), its deterministic validation and resolution, and the Capacity pilot that formalizes a deductive problem into it."
+  },
+  "functional": {},
+  "subjective": {}
+}

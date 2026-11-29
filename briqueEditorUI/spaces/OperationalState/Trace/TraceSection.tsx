@@ -20,7 +20,7 @@ import { useHostBridge } from "../../../HostBridge/context.js";
 import { createCapabilityClient } from "../../../Brique_Substrate/capability/index.js";
 import type { CapabilityClient } from "../../../Brique_Substrate/capability/index.js";
 
-const TRACE_LEVELS = ["minimal", "normal", "debug"] as const;
+const TRACE_LEVELS = ["intentions", "exchanges", "normal", "debug"] as const;
 type TraceLevel = (typeof TRACE_LEVELS)[number];
 
 type MutationState =
@@ -30,14 +30,15 @@ type MutationState =
 
 export type TraceSectionProps = {
   selectedContext: string | undefined;
-  trace: { enabled: boolean; level: string } | undefined;
+  trace: { enabled: boolean; level: string; payloads?: boolean } | undefined;
 };
 
 export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
   const { hostBridge } = useHostBridge();
   const substrate = useBriqueSubstrate();
   const capabilityClient = useMemo(() => createCapabilityClient(substrate), [substrate]);
-  const [level, setLevel] = useState<TraceLevel | undefined>(parseTraceLevel(trace?.level));
+  const [level, setLevel] = useState<TraceLevel>(toTraceLevel(trace?.level));
+  const [payloads, setPayloads] = useState(trace?.payloads === true);
   const [mutation, setMutation] = useState<MutationState>({ kind: "idle" });
   const [pressed, setPressed] = useState<"enable" | "disable" | "enable-subtree" | "disable-subtree" | "clear" | "clear-subtree" | undefined>();
   const requestRef = useRef(0);
@@ -46,10 +47,11 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
     requestRef.current += 1;
     setMutation({ kind: "idle" });
     setPressed(undefined);
-    setLevel(parseTraceLevel(trace?.level));
-  }, [selectedContext, trace?.level]);
+    setLevel(toTraceLevel(trace?.level));
+    setPayloads(trace?.payloads === true);
+  }, [selectedContext, trace?.level, trace?.payloads]);
 
-  const patchTraceConfig = useCallback(async (updates: { enabled?: boolean; level?: TraceLevel }): Promise<boolean | undefined> => {
+  const patchTraceConfig = useCallback(async (updates: { enabled?: boolean; level?: TraceLevel; payloads?: boolean }): Promise<boolean | undefined> => {
     if (!selectedContext || mutation.kind === "saving") return false;
     const request = ++requestRef.current;
     setMutation({ kind: "saving" });
@@ -70,7 +72,7 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
   }, [capabilityClient, mutation.kind, selectedContext]);
 
   const patchTraceSubtree = useCallback(async (enabled: boolean) => {
-    if (!selectedContext || !level || mutation.kind === "saving") return;
+    if (!selectedContext || mutation.kind === "saving") return;
     const request = ++requestRef.current;
     setMutation({ kind: "saving" });
 
@@ -90,7 +92,7 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
           for (const child of childContextNames(brique)) {
             pending.push(`${context}/${child}`);
           }
-          await writeTraceConfig(capabilityClient, context, { enabled, level }, brique);
+          await writeTraceConfig(capabilityClient, context, { enabled, level, payloads }, brique);
         } catch (error) {
           failures.push({
             context,
@@ -116,7 +118,7 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
         message: error instanceof Error ? error.message : "Unable to update trace subtree",
       });
     }
-  }, [capabilityClient, level, mutation.kind, selectedContext]);
+  }, [capabilityClient, level, mutation.kind, payloads, selectedContext]);
 
   const clearTrace = useCallback(async (subtree: boolean) => {
     if (!selectedContext || mutation.kind === "saving") return;
@@ -150,7 +152,7 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
   }, [capabilityClient, hostBridge, mutation.kind, selectedContext]);
 
   const canAct = !!selectedContext;
-  const canActOnSubtree = canAct && !!level;
+  const canActOnSubtree = canAct;
   const canClear = canAct;
 
   return (
@@ -167,7 +169,11 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
           </div>
           <div style={styles.infoRow}>
             <span style={styles.infoLabel}>Level</span>
-            <span style={styles.infoValue}>{trace.level}</span>
+            <span style={styles.infoValue}>{toTraceLevel(trace.level)}</span>
+          </div>
+          <div style={styles.infoRow}>
+            <span style={styles.infoLabel}>Payloads</span>
+            <span style={styles.infoValue}>{String(trace.payloads === true)}</span>
           </div>
         </div>
       )}
@@ -185,11 +191,29 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
             });
           }}
           style={{ ...styles.select, ...(!canAct ? styles.controlDisabled : undefined) }}
-          value={level ?? ""}
+          value={level}
         >
-          <option disabled value="">Unknown</option>
           {TRACE_LEVELS.map((candidate) => <option key={candidate} value={candidate}>{candidate}</option>)}
         </select>
+      </label>
+
+      <label style={styles.payloadControl}>
+        <input
+          checked={payloads}
+          disabled={!canAct}
+          onChange={(event) => {
+            const previous = payloads;
+            const next = event.target.checked;
+            setPayloads(next);
+            void patchTraceConfig({ payloads: next }).then((saved) => {
+              if (saved === false) setPayloads(previous);
+            });
+          }}
+          type="checkbox"
+        />
+        <span>
+          Persist payloads
+        </span>
       </label>
 
       <div style={styles.actions}>
@@ -257,9 +281,9 @@ export function TraceSection({ selectedContext, trace }: TraceSectionProps) {
 async function writeTraceConfig(
   capabilityClient: CapabilityClient,
   context: string,
-  updates: { enabled?: boolean; level?: TraceLevel },
+  updates: { enabled?: boolean; level?: TraceLevel; payloads?: boolean },
   existingBrique?: Record<string, unknown>,
-): Promise<{ enabled: boolean; level: TraceLevel }> {
+): Promise<{ enabled: boolean; level: TraceLevel; payloads: boolean }> {
   const brique = existingBrique ?? await readContextBrique(capabilityClient, context);
   const engineConfig = asRecord(brique.engine_config);
   const currentTrace = asRecord(engineConfig.trace);
@@ -315,21 +339,20 @@ function childContextNames(brique: Record<string, unknown>): string[] {
   );
 }
 
-function traceConfigFromBrique(brique: Record<string, unknown> | undefined): { enabled: boolean; level: TraceLevel } {
+function traceConfigFromBrique(brique: Record<string, unknown> | undefined): { enabled: boolean; level: TraceLevel; payloads: boolean } {
   const engineConfig = asRecord(brique?.engine_config);
   const traceConfig = asRecord(engineConfig.trace);
   return {
     enabled: traceConfig.enabled === true,
     level: toTraceLevel(typeof traceConfig.level === "string" ? traceConfig.level : undefined),
+    payloads: traceConfig.payloads === true,
   };
 }
 
-function toTraceLevel(value: string | undefined): TraceLevel {
-  return parseTraceLevel(value) ?? "normal";
-}
-
-function parseTraceLevel(value: string | undefined): TraceLevel | undefined {
-  return TRACE_LEVELS.includes(value as TraceLevel) ? value as TraceLevel : undefined;
+export function toTraceLevel(value: string | undefined): TraceLevel {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === "minimal") return "intentions";
+  return TRACE_LEVELS.includes(normalized as TraceLevel) ? normalized as TraceLevel : "normal";
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -353,6 +376,7 @@ const styles: Record<string, React.CSSProperties> = {
   empty: { margin: 0, fontSize: 10, opacity: 0.45 },
   levelControl: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3 },
   levelLabel: { fontSize: 10, opacity: 0.55 },
+  payloadControl: { display: "flex", alignItems: "flex-start", gap: 6, fontSize: 10, cursor: "pointer" },
   select: { border: "1px solid var(--syn-control-border)", borderRadius: 4, background: "var(--syn-control-bg)", color: "inherit", fontFamily: "inherit", fontSize: 11, padding: "3px 6px" },
   actions: { display: "flex", flexDirection: "column", gap: 4 },
   button: { alignSelf: "flex-start", border: "1px solid var(--syn-control-border)", borderRadius: 4, background: "var(--syn-control-bg)", color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 11, padding: "3px 8px" },

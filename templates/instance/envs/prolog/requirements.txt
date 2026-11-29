@@ -1,0 +1,2 @@
+websockets>=12,<16
+janus-swi>=1.5,<2

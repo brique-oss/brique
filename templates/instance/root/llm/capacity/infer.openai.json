@@ -4,7 +4,7 @@
     "kind": "interpreted",
     "lang": "python",
     "rel_ctx": "",
-    "wrapper": "llm_llm"
+    "wrapper": "llm_core_python"
   },
   "functional": {
     "#root": {

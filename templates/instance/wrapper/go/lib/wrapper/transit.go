@@ -433,16 +433,46 @@ func (p *Params) Call(target Address, values map[string]any) (*Params, error) {
 			return nil, err
 		}
 		emitted[key] = out
-		if isTransitRef(out) {
-			posted = append(posted, out)
-		}
+		posted = append(posted, postedBy(value, out)...)
 	}
 	origin := originFrom(p.runtime, p.origin, p.delegation)
 	payload, err := p.Outbound().EmitAndWait(OutboundParams{ToContext: target.Context, ToCap: target.Cap, ToType: target.Type, FromContext: origin.From.Context, FromCap: origin.From.Cap, Params: emitted, Matters: matters, Correlation: origin.Correlation})
 	if err != nil {
+		// Not found, refused, failed: whatever the callee consumed is gone, the rest is released here. After a timeout the
+		// callee may still be running and about to take it: nothing is released (Wrapper.md §17.3).
+		if !IsTimeout(err) {
+			p.runtime.transit.releaseAll(posted, p.origin, p.delegation)
+		}
 		return nil, err
 	}
-	return newParams(payload, p.runtime, p.origin, p.delegation), nil
+	result := newParams(payload, p.runtime, p.origin, p.delegation)
+	p.mu.Lock()
+	p.held = append(p.held, result) // its unconsumed references are released when this call ends
+	p.mu.Unlock()
+	return result, nil
+}
+
+// postedBy lists the references the emission of value produced: out itself, or the elements of a list it walked. A
+// reference the caller gave is not the caller's to release.
+func postedBy(value, out any) []any {
+	if isTransitRef(value) {
+		return nil
+	}
+	if isTransitRef(out) {
+		return []any{out}
+	}
+	given, _ := asList(value)
+	items, isList := out.([]any)
+	if !isList {
+		return nil
+	}
+	var posted []any
+	for i, item := range items {
+		if isTransitRef(item) && (i >= len(given) || !isTransitRef(given[i])) {
+			posted = append(posted, item)
+		}
+	}
+	return posted
 }
 
 // matterEntries turns a parameter that is a MatterRef, or a list of them, into the entries of intention.matters: the parameter
@@ -523,13 +553,21 @@ func (p *Params) releaseUnconsumed() error {
 			pending = append(pending, value)
 		}
 	}
+	held := p.held
+	p.held = nil
 	p.mu.Unlock()
-	for _, value := range pending {
-		if err := p.runtime.transit.release(value, p.origin, true, p.delegation); err != nil {
-			return err
+	var first error
+	for _, result := range held {
+		if err := result.releaseUnconsumed(); err != nil && first == nil {
+			first = err
 		}
 	}
-	return nil
+	for _, value := range pending {
+		if err := p.runtime.transit.release(value, p.origin, true, p.delegation); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 func (s *TransitService) resolve(raw any, origin *IntentionMsg, delegation ...string) (any, error) {

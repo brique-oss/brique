@@ -141,7 +141,7 @@ Run validation with `go test -race ./...` from `lib/`.
 Wrapper.md §14.1 describes the mechanisms the three runtimes share; in Go:
 
 - `params.Critical(keys...)` returns the release function of a critical section on those keys (sorted, a wait gives the execution slot back); `defer release()`
-- `params.Store(context)` returns the `*MatterClient` of a context: `Read`, `ReadText`, `ReadMany`, `ReadLines`, `Stat`, `Exists`, `Objective`, `Create`, `Write(id, content, &revision)`, `AppendLines`, `Delete`, `Update(id, compute)`, with the typed errors above (`ErrConcurrencyExhausted` after `BRIQUE_CAS_ATTEMPTS` lost races)
+- `params.Store(context)` returns the `*MatterClient` of a context: `Read`, `ReadText`, `ReadMany`, `ReadLines`, `Stat`, `Exists`, `Objective`, `Create`, `Write(id, content, &revision)`, `AppendLines`, `Delete`, `Update(id, compute)`, with the typed errors above (after `BRIQUE_CAS_ATTEMPTS` lost races, the typed conflict `concurrency_failure`, as in every runtime: `errors.Is(err, ErrConcurrencyExhausted)`)
 - `Runtime.Scheduler().Stats()` is a snapshot of the execution slots
 
 ## Placement and transit

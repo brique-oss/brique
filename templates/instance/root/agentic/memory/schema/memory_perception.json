@@ -1,0 +1,31 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_perception",
+    "description": "Defines the content of a memory_evocation line: the memories evoked by the encounters of a pilot since the previous perception, and how far the journal was perceived."
+  },
+  "functional": {
+    "memories": {
+      "schema_ref": "memory_evocation",
+      "cardinality": "many"
+    },
+    "_memories_note": "Required, non-empty. The memories evoked, as memory.perceive returned them.",
+    "encounters": {
+      "schema_ref": "element_ref",
+      "cardinality": "many"
+    },
+    "_encounters_note": "Required. The Capacities and Matters encountered that the perception looked at.",
+    "contexts": [],
+    "_contexts_note": "Required, possibly empty. The Contexts encountered that the perception looked at.",
+    "through_seq": [],
+    "_through_seq_note": "Required. The last journal line whose encounters this perception took into account: the next perception starts after it.",
+    "truncated": [
+      true,
+      false
+    ],
+    "_truncated_note": "Required. True when more memories matched than the budget let through."
+  },
+  "subjective": {}
+}

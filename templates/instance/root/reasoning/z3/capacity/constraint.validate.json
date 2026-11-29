@@ -1,0 +1,148 @@
+{
+  "brique": {
+    "cap_name": "constraint.validate",
+    "kind": "interpreted",
+    "wrapper": "z3_core_python",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "constraint.validate",
+    "description": "Checks that a candidate constraint problem is a well-formed, well-typed and linear constraint_problem value that can be compiled for resolution, without resolving it.",
+    "cognition": {
+      "evaluation": {
+        "method": "formal_validation",
+        "representation": [
+          "typed_variables",
+          "logical_constraints",
+          "numerical_constraints"
+        ]
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn a candidate constraint_problem value into a validation report: whether its shape, declarations, types, arities, linearity and bounds hold and its expressions compile, with a diagnostic for each violation.",
+      "inputs": {
+        "params": {
+          "problem": {
+            "type": "object",
+            "_comment": "Required. The candidate, a constraint_problem value (/root/reasoning/z3/schema/constraint_problem)."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "valid": {
+            "type": "boolean",
+            "_comment": "True when no diagnostic was raised."
+          },
+          "errors": {
+            "type": "array",
+            "_comment": "Diagnostics { code, path, message }: a stable code, a JSON Pointer into the candidate, a readable English sentence. Empty when valid."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A candidate constraint problem becomes a validation report.",
+        "invariants": [
+          "Validation never checks satisfiability: no solver check is run, and incompatible constraints are a valid candidate.",
+          "The candidate is never changed: no constraint is added, removed or changed to make it satisfiable.",
+          "An invalid candidate is a normal result (valid false with its diagnostics), never a Brique error.",
+          "Every diagnostic names its rule by a stable code (duplicate_variable, unsupported_type, undefined_variable, unsupported_operator, invalid_arity, type_mismatch, non_boolean_constraint, non_numeric_objective, non_boolean_property, duplicate_constraint_id, nonlinear_expression, conflicting_resolution_modes, invalid_numeric_constant, unsupported_construct, invalid_structure, resource_limit, compilation_failed) and points at the place in the candidate.",
+          "Types are checked before Z3 is reached: a Boolean is never a number, integers and reals mix only by explicit promotion.",
+          "Names are symbols: no part of the candidate is ever evaluated as code. No LLM, no Matter, nothing kept between calls."
+        ],
+        "success": [
+          "valid true: the candidate conforms to constraint_problem (Z01-Z14 of reasoning_z3) and its expressions were compiled to Z3 objects without a check."
+        ],
+        "failure": [
+          "invalid: problem is absent.",
+          "A missing Z3 runtime or an infrastructure failure is a technical error, not a diagnostic."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#structure": {
+                "role": "Check the closed shape of the problem, its declarations, constraints, objectives, property and expressions, and the bounds of its size and depth.",
+                "inputs": {
+                  "params": {
+                    "problem": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "errors": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A value becomes a well-shaped problem or the diagnostics of its shape.",
+                  "invariants": [
+                    "A numeric constant is a JSON integer or { rational: \"<n>/<d>\" } with a positive denominator; a float, a zero denominator or a malformed fraction is invalid_numeric_constant."
+                  ]
+                }
+              }
+            },
+            {
+              "#typing": {
+                "role": "Check declarations and references, operators and arities, the type of every expression, Boolean constraints and property, numeric objectives, linearity, and that objectives and a property are not both given.",
+                "inputs": {
+                  "params": {
+                    "problem": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "errors": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A well-shaped problem becomes a well-typed linear problem or the diagnostics of its violations.",
+                  "invariants": [
+                    "multiply is linear only: at least one of its two arguments is a numeric constant (nonlinear_expression otherwise)."
+                  ]
+                }
+              }
+            },
+            {
+              "#compile": {
+                "role": "Compile every expression into Z3 objects in a fresh context, with internal symbols mapped back to the original names, without any check.",
+                "inputs": {
+                  "params": {
+                    "problem": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "errors": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A well-typed problem becomes Z3 terms, or compilation_failed.",
+                  "invariants": [
+                    "Run only when #structure and #typing raised nothing. Exact constants: no float is ever built."
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

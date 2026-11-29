@@ -1,5 +1,5 @@
 {
-  "brique": {"cap_name": "tokens.count", "kind": "interpreted", "lang": "python", "rel_ctx": "", "wrapper": "llm_llm"},
+  "brique": {"cap_name": "tokens.count", "kind": "interpreted", "lang": "python", "rel_ctx": "", "wrapper": "llm_core_python"},
   "objective": {
     "name": "tokens.count",
     "description": "Count the input tokens of a canonical inference request through the provider, without running the inference."

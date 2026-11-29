@@ -232,7 +232,9 @@
         "enabled": false,
         "_enabled_note": "Whether this context records trace events at all. Default: false (tracing is off).",
         "level": "normal",
-        "_level_note": "'minimal', 'normal', or 'debug'. Default: 'normal'. Empty or absent keeps the default.",
+        "_level_note": "'intentions', 'exchanges', 'normal', or 'debug'. Default: 'normal'. Legacy 'minimal' is read as 'intentions'. Empty, absent, or unknown keeps the default.",
+        "payloads": false,
+        "_payloads_note": "Whether communication traces may persist full intention/response content and free-form trace text. Default: false. This is independent from level and must be enabled explicitly.",
         "inchan_capacity": 1024,
         "_inchan_note": "Number of places of the channel through which the other families hand their events to the trace loop. Default: 1024. A value that is not a positive integer is ignored.",
         "ring_capacity": 8192,
@@ -250,7 +252,7 @@
       },
 
       "reflexive": {},
-      "_reflexive_note": "Read by ReflexiveLoop. Key presence required (empty {} is enough to start). Optional, root only: 'projection_sync_interval_ms' (>0) keeps the meaning projection up to date by itself, applying new/changed/deleted descriptors found on disk (cost follows the change, not the instance size); 'projection_verify_interval_ms' (>0) adds a slower pass that also catches in-place edits; 'projection_sync_on_edit' (true) refreshes it right after any reflexive edit.* that changed a descriptor, in any context. All default to off; meaning.update {sync:true} does the same pass on demand. Limits (optional, any context that runs the family): 'max_handlers' (default 64) is how many reflexive requests run at once, past it the answer is 'busy'; 'inbox_capacity' (default 16) is the size of the family's input channel; 'projection_max_conns' (default 16) is the size of the pool of connections to the meaning projection (the SQLite file projection/meaning.sqlite) that concurrent searches share. A busy instance serving many users can raise all three."
+      "_reflexive_note": "Read by ReflexiveLoop. Key presence required (empty {} is enough to start). Optional, root only: 'projection_sync_interval_ms' (>0) keeps the meaning projection up to date by itself, applying new/changed/deleted descriptors found on disk (cost follows the change, not the instance size); 'projection_verify_interval_ms' (>0) adds a slower pass that also catches in-place edits; 'projection_sync_on_edit' (true) refreshes it right after any reflexive edit.* that changed a descriptor, in any context. Defaults when absent: projection_sync_interval_ms 5000, projection_verify_interval_ms 300000, projection_sync_on_edit true; an explicit 0 or false turns one off. meaning.update {sync:true} does the same pass on demand. Limits (optional, any context that runs the family): 'max_handlers' (default 64) is how many reflexive requests run at once, past it the answer is 'busy'; 'inbox_capacity' (default 16) is the size of the family's input channel; 'projection_max_conns' (default 16) is the size of the pool of connections to the meaning projection (the SQLite file projection/meaning.sqlite) that concurrent searches share. A busy instance serving many users can raise all three."
     }
   },
 

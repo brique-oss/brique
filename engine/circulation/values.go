@@ -166,6 +166,7 @@ const (
 	ValueKind           = "kind"
 	ValueModeEvents     = "events"
 	ValueModeFacets     = "facets"
+	ValueModeStatistics = "statistics"
 	ValueCtxModeStrict  = "strict"
 	ValueCtxModeSubtree = "subtree"
 

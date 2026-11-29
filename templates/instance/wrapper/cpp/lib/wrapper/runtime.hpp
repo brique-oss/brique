@@ -115,6 +115,14 @@ private:
 };
 
 // The CallError of the error object of an engine response (raw JSON); a missing field has its default.
+// An awaited call that got no final response within its inactivity budget. It is never asked again, and what it posted for its
+// callee is kept: the callee may still be running and about to take it (Wrapper.md §17.3).
+class TimeoutError : public std::runtime_error {
+public:
+    explicit TimeoutError(const std::string& intention_id)
+        : std::runtime_error("outbound intention inactivity timeout: " + intention_id) {}
+};
+
 inline CallError call_error_from(const std::string& error_raw) {
     const std::size_t first = error_raw.find_first_not_of(" \t\r\n");
     const bool object = first != std::string::npos && error_raw[first] == '{';
@@ -385,6 +393,8 @@ struct ExecutionContext {
     std::string from_raw;          // the caller, as the intention gave it
     std::string to_context_raw;    // the context the intention was addressed to
     std::string to_type;
+    // the transit references received in the results of the calls this capacity made, released when it ends unless resolved
+    std::shared_ptr<std::vector<std::string>> held_results{};
 };
 
 inline thread_local ExecutionContext current_execution;
@@ -609,7 +619,7 @@ public:
                 const bool woke = pending->cv.wait_for(lock, std::chrono::seconds(30), [&] {
                     return pending->done || pending->activity != observed_activity;
                 });
-                if (!woke) throw std::runtime_error("outbound intention inactivity timeout");
+                if (!woke) throw TimeoutError(id);
                 observed_activity = pending->activity;
             }
             if (json::string_field(pending->response, "status") != kStatusOk) {
@@ -638,7 +648,10 @@ public:
     std::string emit(const std::string& value_raw, const TransitTarget& target) { return emit_value(value_raw, target, false); }
 
     // The hosted-code-facing halves of get and of the end of a call: resolve a raw parameter, release one nobody consumed.
-    std::string resolve(const std::string& raw) { return resolve_transit(raw); }
+    std::string resolve(const std::string& raw) {
+        forget_held(raw);
+        return resolve_transit(raw);
+    }
     void release(const std::string& raw, bool received = true) { release_transit(raw, received); }
 
     // post_object posts a value for a capacity of this wrapper; post_file writes a JSON value as a transit file.
@@ -677,12 +690,82 @@ public:
     // of the list.
     std::string call(const TransitTarget& target, const std::unordered_map<std::string, std::string>& params,
                      const std::unordered_map<std::string, std::vector<MatterRef>>& matters) {
+        std::vector<std::string> posted;
+        const auto release_posted = [&] { for (const std::string& ref : posted) release_transit(ref, false); };
         std::string raw = "{"; bool first = true;
-        for (const auto& item : params) { if (!first) raw += ','; first = false; raw += json::quote(item.first) + ":" + emit(item.second, target); }
-        raw += "}";
-        OutboundParams outbound; outbound.to_context=target.context; outbound.to_cap=target.cap; outbound.to_type=target.type; outbound.params_raw=raw;
-        outbound.matters_raw = matters_array(matters);
-        return emit_and_wait(outbound);
+        OutboundParams outbound;
+        try {
+            for (const auto& item : params) {
+                const std::string out = emit(item.second, target);
+                for (std::string& ref : posted_by(item.second, out)) posted.push_back(std::move(ref));
+                if (!first) raw += ','; first = false; raw += json::quote(item.first) + ":" + out;
+            }
+            raw += "}";
+            outbound.to_context=target.context; outbound.to_cap=target.cap; outbound.to_type=target.type; outbound.params_raw=raw;
+            outbound.matters_raw = matters_array(matters);
+        } catch (...) {
+            release_posted();
+            throw;
+        }
+        std::string payload;
+        try {
+            payload = emit_and_wait(outbound);
+        } catch (const TimeoutError&) {
+            throw;   // the callee may still be running and about to take what was posted
+        } catch (...) {
+            release_posted();   // not found, refused, failed: whatever the callee consumed is gone, the rest goes here
+            throw;
+        }
+        hold_result(payload);
+        return payload;
+    }
+
+    // posted_by lists the references the emission of value produced: out itself, or the elements of a list it walked. A
+    // reference the caller gave is not the call's to release.
+    static std::vector<std::string> posted_by(const std::string& value, const std::string& out) {
+        if (is_transit_reference(value)) return {};
+        if (is_transit_reference(out)) return {out};
+        if (!is_json_array(out)) return {};
+        const std::vector<std::string> given = is_json_array(value) ? json::array_items(value) : std::vector<std::string>{};
+        const std::vector<std::string> items = json::array_items(out);
+        std::vector<std::string> posted;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (is_transit_reference(items[i]) && (i >= given.size() || !is_transit_reference(given[i]))) posted.push_back(items[i]);
+        }
+        return posted;
+    }
+
+    // hold_result keeps the references of a call result (its fields, and the elements of a list field) so that the ones the
+    // capacity does not resolve are released when it ends.
+    void hold_result(const std::string& payload) {
+        if (!current_execution.held_results) return;
+        for (const auto& field : json::object_entries(payload)) {
+            if (is_transit_reference(field.second)) current_execution.held_results->push_back(field.second);
+            else if (is_json_array(field.second)) {
+                for (const std::string& item : json::array_items(field.second)) {
+                    if (is_transit_reference(item)) current_execution.held_results->push_back(item);
+                }
+            }
+        }
+    }
+
+    static std::string reference_identity(const std::string& raw) {
+        if (is_file_reference(raw)) return "@file:" + json::string_field(raw, "@file");
+        if (is_object_reference(raw)) return "@object:" + json::string_field(raw, "@object");
+        if (is_matter_reference(raw)) return "@matter:" + json::string_field(raw, "@matter");
+        return "";
+    }
+
+    // forget_held drops from the held results what is about to be resolved (one reference, or the references of a list).
+    void forget_held(const std::string& raw) {
+        if (!current_execution.held_results) return;
+        std::vector<std::string> resolved = is_json_array(raw) ? json::array_items(raw) : std::vector<std::string>{raw};
+        auto& held = *current_execution.held_results;
+        for (const std::string& item : resolved) {
+            const std::string identity = reference_identity(item);
+            if (identity.empty()) continue;
+            held.erase(std::remove_if(held.begin(), held.end(), [&](const std::string& h) { return reference_identity(h) == identity; }), held.end());
+        }
     }
 
     static std::string matters_array(const std::unordered_map<std::string, MatterRef>& matters) {
@@ -938,6 +1021,12 @@ private:
             return;
         }
         if (to_type != kTypeUser) {
+            // every intention is answered, as in every runtime: one this wrapper does not route says so
+            ExecutionContext next = current_execution;
+            next.delegation = delegation;
+            const ExecutionContextGuard guard(std::move(next));
+            send_message(error_response(intention_id, from, to_cap, to_type, json::string_field(to, "context"), "invalid",
+                                        "unsupported wrapper intention", "{\"reason\":\"unsupported_type\"}"), delegation);
             return;
         }
 
@@ -948,7 +1037,7 @@ private:
 			next.delegation = delegation;
 			const ExecutionContextGuard guard(std::move(next));
 			send_message(error_response(intention_id, from, to_cap, to_type, json::string_field(to, "context"),
-                                                "not_found", "unknown wrapper capacity",
+                                                "not_found", "unknown wrapper capacity " + to_cap,
 												"{\"reason\":\"unknown_cap\"}"), delegation);
             return;
         }
@@ -968,7 +1057,19 @@ private:
 				from,
 				to_context,
 				to_type,
+				std::make_shared<std::vector<std::string>>(),
 			});
+            // the references received in the results of its calls and not resolved go when the capacity ends
+            struct ReleaseHeld {
+                Runtime* runtime;
+                ~ReleaseHeld() {
+                    if (!current_execution.held_results) return;
+                    for (const std::string& ref : *current_execution.held_results) {
+                        try { runtime->release_transit(ref, true); } catch (...) {}
+                    }
+                    current_execution.held_results->clear();
+                }
+            } release_held{this};
             try {
                 const std::string payload = callback(ParamsView(
                     params_raw,
@@ -977,6 +1078,13 @@ private:
                     matters_raw
                 ));
 				send_message(ok_response(intention_id, from, to_cap, to_type, to_context, payload));
+            } catch (const CallError& typed) {
+                // a typed error (of a call the capacity made, or raised on purpose) travels up unchanged, as in every runtime
+				send_message(error_response(intention_id, from, to_cap, to_type, to_context, typed.code(), typed.what(),
+                                            typed.details().empty() ? "{}" : typed.details()));
+            } catch (const TransitError& transit) {
+				send_message(error_response(intention_id, from, to_cap, to_type, to_context, transit.reason() == "not_found" ? "not_found" : "invalid",
+                                            transit.what(), "{\"reason\":" + json::quote(transit.reason()) + "}"));
             } catch (const std::exception& ex) {
                 const std::string error_id = new_id();
                 std::cerr << "cpp wrapper capacity error id=" << error_id << ": " << ex.what() << "\n";
@@ -1072,6 +1180,9 @@ private:
 			const ExecutionContextGuard guard(ExecutionContext{intention_id, root_id, rel_ctx, cap, delegation, from, context_raw, kTypeMatter});
             try {
                 handle_matter(intention_id, from, context_raw, rel_ctx, params_raw, cap, matter_id, sub_id);
+            } catch (const CallError& typed) {
+				send_message(error_response(intention_id, from, cap, kTypeMatter, context_raw, typed.code(), typed.what(),
+                                            typed.details().empty() ? "{}" : typed.details()));
             } catch (const std::exception& ex) {
                 const std::string error_id = new_id();
                 std::cerr << "cpp wrapper matter error id=" << error_id << ": " << ex.what() << "\n";
@@ -1112,7 +1223,7 @@ private:
         const auto it = matter_bindings_.find(make_key(rel_ctx, matter_id));
         if (it == matter_bindings_.end()) {
 			send_message(error_response(intention_id, from, cap, kTypeMatter, context_raw,
-                                                "not_found", "unknown wrapper matter",
+                                                "not_found", "unknown wrapper matter " + matter_id,
                                                 "{\"reason\":\"unknown_matter\"}"));
             return;
         }

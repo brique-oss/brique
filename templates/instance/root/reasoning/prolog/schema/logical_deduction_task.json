@@ -1,0 +1,26 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "logical_deduction_task",
+    "description": "Defines the task a caller gives to logic.prepare: a problem in its own words, what it wants to determine, the knowledge it holds, and how far the preparation may go."
+  },
+  "functional": {
+    "problem": [],
+    "_problem_note": "Required. Nonempty string: the situation, as the caller describes it.",
+    "objective": [],
+    "_objective_note": "Required. Nonempty string: what the caller wants to determine.",
+    "knowledge": {},
+    "_knowledge_note": "Optional, default {}. An object of structured evidence or additional text fields, preserved as given: never reinterpreted into prose.",
+    "evaluation": [
+      true,
+      false
+    ],
+    "_evaluation_note": "Optional, default false. Whether a separate inference judges the fidelity of each valid candidate. Off by default by decision of the architect (29 November 2026): on the measured corpus the evaluation introduced errors rather than catching them; a caller may still ask for it.",
+    "max_corrections": [],
+    "_max_corrections_note": "Optional, default 2. Integer from 0 to 5: the additional formalization attempts allowed, across validation and evaluation together.",
+    "_task_note": "The content of the first message of the launched continuity, as an object (or that object as JSON text). No other field: no prompt override, no solver source, no Schema."
+  },
+  "subjective": {}
+}

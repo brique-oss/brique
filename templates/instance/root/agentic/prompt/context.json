@@ -19,7 +19,8 @@
         "enabled": false,
         "flush_every_interval": 1000,
         "flush_every_n": 256,
-        "level": "minimal",
+        "level": "intentions",
+        "payloads": false,
         "ring_capacity": 8192,
         "segment_max_bytes": 16777216
       }

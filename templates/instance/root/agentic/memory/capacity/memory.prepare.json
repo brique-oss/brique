@@ -1,0 +1,326 @@
+{
+  "brique": {
+    "cap_name": "memory.prepare",
+    "kind": "interpreted",
+    "wrapper": "agentic_core_python",
+    "rel_ctx": "memory",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "memory.prepare",
+    "description": "Prepares a memorisation: gives the pilot what it needs to formulate an experience relative to the existing memory, the disposition to follow, the schema to fill, the memory vocabulary and the memories already present for the intended Context and elements."
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn an intended Context and the elements involved into the cognitive context needed to formulate a qualified memory: disposition, schemas, vocabulary, existing memories, and how to invoke memory.memorize.",
+      "inputs": {
+        "params": {
+          "context": {
+            "type": "string",
+            "_comment": "Required. Absolute path of the Context in which the pilot intends to locate the memory."
+          },
+          "elements": {
+            "type": "array",
+            "_comment": "Optional. element_ref (/root/agentic/memory/schema/element_ref) of kind capacity or matter: the elements the experience involves."
+          },
+          "limit": {
+            "type": "integer",
+            "_comment": "Optional. Maximum number of existing memories returned; default 20."
+          },
+          "vocabulary_bytes": {
+            "type": "integer",
+            "_comment": "Optional. Bound on the size of the vocabulary returned; default 8192."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "context": {
+            "type": "string"
+          },
+          "elements": {
+            "type": "array"
+          },
+          "prompt": {
+            "type": "string",
+            "_comment": "The disposition of memorisation (Matter memory_memorize of /root/agentic/prompt)."
+          },
+          "schema": {
+            "type": "object",
+            "_comment": "The gabarit of memory_candidate."
+          },
+          "referenced_schemas": {
+            "type": "object",
+            "_comment": "Gabarits referenced by the candidate, by name (element_ref)."
+          },
+          "vocabulary": {
+            "type": "object",
+            "_comment": "The memory vocabulary (axis objective, path memory.meaning); {} before the first memory."
+          },
+          "vocabulary_truncated": {
+            "type": "boolean",
+            "_comment": "True when the vocabulary was cut to its bound."
+          },
+          "memories": {
+            "type": "array",
+            "_comment": "Existing memories of the Context and of the elements, as memory_evocation (/root/agentic/memory/schema/memory_evocation)."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "unavailable": {
+            "type": "array"
+          },
+          "memorize": {
+            "type": "object",
+            "_comment": "{ ref: /root/agentic/memory/memory.memorize, target_type: user }: the capacity that crystallises the candidate."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A proposed memory situation becomes the cognitive context needed to formulate a qualified memory.",
+        "invariants": [
+          "No LLM inference is performed.",
+          "No persistent memory is created.",
+          "The intended Context and the proposed association elements are explicit.",
+          "Existing memories are returned as evocations, through memory.perceive: preparation and automatic evocation share one perception.",
+          "The existing memory vocabulary is advisory and extensible.",
+          "An empty memory is a normal situation: path_not_found on the memory vocabulary gives an empty vocabulary, not an error; any other error of the vocabulary is reported in unavailable.",
+          "A bounded vocabulary or list of memories is reported as truncated, never as exhaustive.",
+          "The returned information respects applicable access policies."
+        ],
+        "failure": [
+          "invalid: context missing or not an absolute canonical path, an element that is not an element_ref of kind capacity or matter.",
+          "not_found: the disposition Matter or the memory_candidate Schema is missing (configuration of the instance)."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#situation": {
+                "role": "Validate the intended Context and the elements, and express them as the situation of a perception.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "elements": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "contexts": {
+                      "type": "array",
+                      "_comment": "[context]"
+                    },
+                    "elements": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed situation becomes a valid one or invalid."
+                }
+              }
+            },
+            {
+              ">parallel": {
+                "items": [
+                  {
+                    "#perceive": {
+                      "role": "Perceive the memories of the intended Context and of the elements, through memory.perceive.",
+                      "inputs": {
+                        "params": {
+                          "context": {
+                            "type": "string"
+                          },
+                          "elements": {
+                            "type": "array"
+                          },
+                          "limit": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "outputs": {
+                        "payload": {
+                          "memories": {
+                            "type": "array"
+                          },
+                          "truncated": {
+                            "type": "boolean"
+                          },
+                          "unavailable": {
+                            "type": "array"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "A situation becomes the existing memories it concerns."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/agentic/memory/memory.perceive",
+                                "with": {
+                                  "contexts": "$situation.payload.contexts",
+                                  "elements": "$situation.payload.elements",
+                                  "limit": "$input.limit"
+                                },
+                                "as": "perceived"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "#disposition": {
+                      "role": "Read the disposition of memorisation (matter.read of memory_memorize in /root/agentic/prompt).",
+                      "inputs": {
+                        "params": {}
+                      },
+                      "outputs": {
+                        "payload": {
+                          "prompt": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "A prompt Matter becomes the disposition to follow."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/agentic/prompt/matter.read",
+                                "with": {
+                                  "matter_id": "memory_memorize",
+                                  "read_mode": "data"
+                                },
+                                "as": "disposition",
+                                "to_type": "matter"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "#schemas": {
+                      "role": "Read the gabarits of memory_candidate and element_ref (read.meaning of the two Schemas of /root/agentic/memory, functional section).",
+                      "inputs": {
+                        "params": {}
+                      },
+                      "outputs": {
+                        "payload": {
+                          "schema": {
+                            "type": "object"
+                          },
+                          "referenced_schemas": {
+                            "type": "object"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "Schema elements become the gabarits the pilot fills."
+                      }
+                    }
+                  },
+                  {
+                    "#vocabulary": {
+                      "role": "Read the memory vocabulary (vocabulary.query axis objective, path memory.meaning) and bound it.",
+                      "inputs": {
+                        "params": {
+                          "vocabulary_bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "outputs": {
+                        "payload": {
+                          "vocabulary": {
+                            "type": "object"
+                          },
+                          "vocabulary_truncated": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "The observed vocabulary of memory meanings becomes a bounded advisory vocabulary."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/vocabulary.query",
+                                "with": {
+                                  "axis": "objective",
+                                  "path": "memory.meaning"
+                                },
+                                "as": "vocabulary",
+                                "to_type": "reflexive"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "#assemble": {
+                "role": "Assemble the preparation and the reference of memory.memorize.",
+                "inputs": {
+                  "params": {}
+                },
+                "outputs": {
+                  "payload": {
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "type": "object"
+                    },
+                    "referenced_schemas": {
+                      "type": "object"
+                    },
+                    "vocabulary": {
+                      "type": "object"
+                    },
+                    "memories": {
+                      "type": "array"
+                    },
+                    "memorize": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The parts of a preparation become one cognitive context for the pilot."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

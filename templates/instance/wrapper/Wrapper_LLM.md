@@ -31,6 +31,9 @@ Condensed operational reference. Full rationale: `wrapper/Wrapper.md`. Read that
   correlation, logs, or capacity code. Python/C++ do this through execution
   context. Go capacity children must use `params.Call`, `params.Emit`, or
   `params.Outbound()`; `Runtime.Outbound()` is only for independent local work.
+  Rust likewise: `params.call`, `params.emit`, `params.outbound()` or
+  `params.store()`; `runtime.outbound()` is only for independent local work.
+- Every capacity and Matter call is answered, even one with `await_response:false`; every runtime does it.
 
 ## Setting up a new Python wrapper
 
@@ -41,6 +44,7 @@ Condensed operational reference. Full rationale: `wrapper/Wrapper.md`. Read that
    - **Never modify these files or the library.** They are the generic runtime, shared by every wrapper in this instance.
    - Go: copy `wrapper/go/code/{main.go,bindings.go,go.mod,go.sum}`; `go.mod` references the library with `replace brique/wrapper => <relative path to <instance>/wrapper/go/lib>` (one `../` per level between the wrapper and the instance root). List it in `build.watch` of the wrapper's `context.json` so a library change triggers a rebuild.
    - C++: copy `wrapper/cpp/code/{main.cpp,bindings.hpp}` and build with `-I<path to <instance>/wrapper/cpp/lib>`.
+   - Rust: copy `wrapper/rust/code/{main.rs,bindings.rs,Cargo.toml,Cargo.lock}`; `Cargo.toml` references the crate with `brique-wrapper = { path = "<relative path to <instance>/wrapper/rust/lib>" }` (one `../` per level). Mode `compiled`, build `cargo build --release --quiet --locked --target-dir "$BRIQUE_WRAPPER_BUILD_DIR/target" && cp "$BRIQUE_WRAPPER_BUILD_DIR/target/release/wrapper_main" "$BRIQUE_WRAPPER_BUILD_DIR/<wrapper_name>"` (never a `target/` among the sources), run `./<wrapper_name>`. See `wrapper/rust/rust_wrapper.md`.
 2. Declare in `context.json`:
 ```json
 {
@@ -58,7 +62,7 @@ Condensed operational reference. Full rationale: `wrapper/Wrapper.md`. Read that
 ```
 Source-change detection is off unless the wrapper entry sets `"source_check_interval_ms"` (e.g. `1000`). `watch` is relative to `<context_dir>/code/<wrapper_name>/` (the example assumes a context directly under the instance's `root/`; one `../` per directory level) and makes the engine restart the wrapper when the shared library changes.
 Wrapper output is discarded unless `"run":{"log":{"enabled":true,"max_bytes":1048576}}` is set on the wrapper entry (off by default): the stdout/stderr of the process then go to `<context_dir>/tmp/wrapper_<wrapper_name>/wrapper.log` (bounded by `max_bytes`, one `.1` file kept; `/k/<secret>` is redacted), and a wrapper that exits before it is ready reports its exit status and last output lines in `ready_error`. Turn it on when a wrapper dies at startup without an explanation.
-Wrapper defaults shown above: globally bounded execution, bounded pending queue, 64 MiB maximum serialized `@file` payload, one-hour transient lifetime. Responses and stop control bypass the work queue. A full queue refuses an awaited call with `code:"refused", details.reason:"busy"`, before running it; the runtime already asks again with a growing random pause (`BRIQUE_BUSY_ATTEMPTS`, 8 by default), so never write a retry loop for it. Python, Go and C++ automatically switch transit above the file limit to a transient Matter; use a semantic Matter explicitly only when data must survive.
+Wrapper defaults shown above: globally bounded execution, bounded pending queue, 64 MiB maximum serialized `@file` payload, one-hour transient lifetime. Responses and stop control bypass the work queue. A full queue refuses an awaited call with `code:"refused", details.reason:"busy"`, before running it; the runtime already asks again with a growing random pause (`BRIQUE_BUSY_ATTEMPTS`, 8 by default), so never write a retry loop for it. Python, Go, C++ and Rust automatically switch transit above the file limit to a transient Matter; use a semantic Matter explicitly only when data must survive.
 3. Capacity descriptor (`capacity/<name>.json`) must set `brique.kind:"interpreted"`, `brique.lang:"python"`, `brique.wrapper:"<wrapper_name>"`, `brique.rel_ctx:"<context relative to wrapper root, "" if same as boundary>"`.
 
 ## The one rule that matters most
@@ -193,7 +197,7 @@ async def summarize(runtime, params: dict) -> dict:
 ```
 
 - `await params.value(name, expect_type=None)` is lazy and memoized. A transient `@matter` is fully read, decoded, revision/size checked, then deleted. A semantic Matter still returns `MatterRef` and is never implicitly consumed.
-- A semantic Matter has one wire form, in and out: `{"context","id"[,"mode"]}`. Incoming entries of `intention.matters` arrive under their `repr` (or `id`). `params.matter(name)` (Python) / `params.Matter(name)` (Go) / `params.matter(name)` (C++) gives a typed `MatterRef` for an incoming Matter or for a result field in that exact form, never reading it. A capacity returns a Matter by putting that object in its `payload`. A reference nested in a structured value is plain data.
+- A semantic Matter has one wire form, in and out: `{"context","id"[,"mode"]}`. Incoming entries of `intention.matters` arrive under their `repr` (or `id`). `params.matter(name)` (Python) / `params.Matter(name)` (Go) / `params.matter(name)` (C++, Rust) gives a typed `MatterRef` for an incoming Matter or for a result field in that exact form, never reading it. A capacity returns a Matter by putting that object in its `payload`. A reference nested in a structured value is plain data.
 - A reference has one consumer. To pass it on, emit a new one.
 - Unconsumed references are released at the end of the call, by the runtime. You do not clean up.
 
@@ -237,21 +241,22 @@ def write_cache(value: object) -> dict:
 
 ## Long-running capacities
 
-Say that you are still working, zero/one/many times, before the final `return`: Python `await runtime.notify_running()`, Go `params.NotifyRunning()`, C++ `runtime.notify_running()`. No-op outside capacity execution — always safe. Does not replace the final return value. No descriptor flag needed.
+Say that you are still working, zero/one/many times, before the final `return`: Python `await runtime.notify_running()`, Go `params.NotifyRunning()`, C++ `runtime.notify_running()`, Rust `params.notify_running()`. No-op outside capacity execution — always safe. Does not replace the final return value. No descriptor flag needed.
 
-For work that may last, ask for a heartbeat (a `running` at once, then one every `BRIQUE_HEARTBEAT_MS`, 10 s, until the block ends): Python `async with runtime.keepalive():`, Go `stop := params.Keepalive(); defer stop()`, C++ `wrapper::Keepalive alive(runtime);`. It is never automatic: ask for it where the work may last, never around code that could be stuck.
+For work that may last, ask for a heartbeat (a `running` at once, then one every `BRIQUE_HEARTBEAT_MS`, 10 s, until the block ends): Python `async with runtime.keepalive():`, Go `stop := params.Keepalive(); defer stop()`, C++ `wrapper::Keepalive alive(runtime);`, Rust `let _alive = params.keepalive();`. It is never automatic: ask for it where the work may last, never around code that could be stuck.
 
-## Shared mechanisms — same behavior in Python, Go and C++ (Wrapper.md §14.1)
+## Shared mechanisms — same behavior in Python, Go, C++ and Rust (Wrapper.md §14.1)
 
 Use these; never rewrite them in a capacity. Rules are fixed in `wrapper/vectors/`.
 
-| Need | Python | Go | C++ |
-|---|---|---|---|
-| Read/write Matters, guarded | `MatterClient(runtime, ctx)`: `read`, `read_text`, `read_many`, `read_lines`, `stat`, `exists`, `create`, `write(expected_revision=)`, `append_lines(lines, expected_line_count)`, `update(id, compute)` | `params.Store(ctx)`: `Read`, `ReadText`, `ReadMany`, `ReadLines`, `Stat`, `Exists`, `Create`, `Write(&rev)`, `AppendLines`, `Update` | `MatterClient::over(runtime, ctx)` (`matter_client.hpp`): same names, raw JSON strings |
-| Take turns on shared state | `async with runtime.scheduler.critical(key, ...):` | `release := params.Critical(key, ...); defer release()` | `CriticalSection s(runtime.scheduler(), {key, ...});` |
-| React to an error | `except Busy / RevisionMismatch / LineCountMismatch / ConnectionLost / NotFound` (all `CapacityCallError`) | `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound`, `IsOutcomeUnknown`; `err.(*CallError).Kind()` | `e.kind()`, `is_busy`, `is_revision_mismatch`, `is_line_count_mismatch`, `is_not_found`, `e.outcome_unknown()` |
-| Declare a setting | `settings.declare(name, default, minimum, what=)` | `DeclareSetting(name, default, minimum, what)` | `declare_setting(name, default, minimum, what)` |
+| Need | Python | Go | C++ | Rust |
+|---|---|---|---|---|
+| Read/write Matters, guarded | `MatterClient(runtime, ctx)`: `read`, `read_text`, `read_many`, `read_lines`, `stat`, `exists`, `create`, `write(expected_revision=)`, `append_lines(lines, expected_line_count)`, `update(id, compute)` | `params.Store(ctx)`: `Read`, `ReadText`, `ReadMany`, `ReadLines`, `Stat`, `Exists`, `Create`, `Write(&rev)`, `AppendLines`, `Update` | `MatterClient::over(runtime, ctx)` (`matter_client.hpp`): same names, raw JSON strings | `params.store(ctx)`: `read`, `read_text`, `read_many`, `read_lines`, `stat`, `exists`, `create`, `write(id, content, Some(rev))`, `append_lines`, `update` |
+| Take turns on shared state | `async with runtime.scheduler.critical(key, ...):` | `release := params.Critical(key, ...); defer release()` | `CriticalSection s(runtime.scheduler(), {key, ...});` | `let _section = params.critical(&[key, ...]);` |
+| React to an error | `except Busy / RevisionMismatch / LineCountMismatch / ConnectionLost / NotFound` (all `CapacityCallError`) | `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound`, `IsOutcomeUnknown`; `err.(*CallError).Kind()` | `e.kind()`, `is_busy`, `is_revision_mismatch`, `is_line_count_mismatch`, `is_not_found`, `e.outcome_unknown()` | `is_busy`, `is_revision_mismatch`, `is_line_count_mismatch`, `is_not_found`, `is_outcome_unknown`; `CallError::kind()`; a `Timeout` |
+| Declare a setting | `settings.declare(name, default, minimum, what=)` | `DeclareSetting(name, default, minimum, what)` | `declare_setting(name, default, minimum, what)` | `declare_setting(name, default, minimum, what)` |
 | Look at the scheduler | `runtime.scheduler.stats()` | `runtime.Scheduler().Stats()` | `runtime.scheduler().stats()` |
+ `runtime.scheduler()` then `stats()` |
 
 Rules that go with them:
 - A write is guarded: `expected_revision` (sent as a decimal string; a revision is above 2^53) or `expected_line_count`. A `RevisionMismatch` means read again; `update` does it for you, `BRIQUE_CAS_ATTEMPTS` times with a short random pause.
@@ -279,7 +284,7 @@ Model as an outbound intention to a trace-writing capability (`trace_kind:"user"
 
 - One wrapper runtime process per wrapper name + boundary context. No per-subcontext process.
 - Every binding resolves to a live symbol — no dynamic runtime registration (`register_capacity(...)` doesn't exist; bindings load once from `bindings.py` at bootstrap).
-- Ordering is guaranteed per matter. A capacity runs its calls in parallel, and may wait for another call of itself; declare it serial (`@serial` in Python, `Serial: true` in Go, `serial = true` in C++) to run one call at a time, in arrival order.
+- Ordering is guaranteed per matter. A capacity runs its calls in parallel, and may wait for another call of itself; declare it serial (`@serial` in Python, `Serial: true` in Go, `serial = true` in C++, `serial_capacity` in Rust) to run one call at a time, in arrival order.
 - Matter writes: no intermediate invalid state exposed — visible only as completed. Writes from a wrapper are guarded by revision or line count; use the Matter client.
 - Communication loop must stay responsive; never block it on outbound waits.
 - Excess concurrent work queues; never breaks the runtime. A saturated callee refuses "busy" before running; the runtime asks again, the capacity does not.

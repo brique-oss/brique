@@ -186,8 +186,7 @@ class CapacityCaller:
                     target=target,
                     type_tag=type_tags.get(name, ""),
                 )
-                if out is not value and reference_kind(out) is not None:
-                    posted.append(out)
+                posted.extend(_posted_by(value, out))
                 emitted[name] = out
         except BaseException:
             await self._release(posted)
@@ -208,3 +207,20 @@ class CapacityCaller:
         if scope is not None:
             scope.append(result)
         return result
+
+
+def _posted_by(value: Any, out: Any) -> list[Any]:
+    """The references the emission of ``value`` produced: ``out`` itself, or the elements of a list it walked. A reference the
+    caller gave is not the caller's call to release."""
+    if reference_kind(value) is not None:
+        return []
+    if reference_kind(out) is not None:
+        return [out]
+    if not isinstance(out, list):
+        return []
+    given = value if isinstance(value, list) else []
+    return [
+        item
+        for index, item in enumerate(out)
+        if reference_kind(item) is not None and (index >= len(given) or reference_kind(given[index]) is None)
+    ]

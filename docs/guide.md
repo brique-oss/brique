@@ -221,6 +221,24 @@ A transformation can read, create or modify Matters according to its contract. I
 
 A Response reports a status and payload correlated with the Intention. Routing success is not transformation success; a running response is not a final outcome. A failed operation may already have produced effects. Observe the actual state before repeating an operation. Traces, when recorded, provide testimony about execution; they do not prove that the contract or architectural intention has been satisfied.
 
+#### Choose what a Trace records.
+
+Trace recording is disabled by default and configured independently in every Context. Its `level` controls the represented execution surface: `intentions` records Intention crossings at communication boundaries; `exchanges` adds Responses; `normal` adds family cycles, waits and operational anomalies; `debug` adds internal execution detail. The former `minimal` value remains a compatibility alias for `intentions`, but new configurations use `intentions`.
+
+The separate `payloads` switch controls content, not event coverage. It defaults to `false`: full Intentions, Responses, free-form text and payload-derived keys, sizes and hashes are removed before persistence. The remaining event still carries useful structural metadata when known — correlation identifiers, source and destination Contexts, Capacity and message type, Response status and error code. Setting `payloads: true` is an explicit confidentiality and storage choice and does not change the selected level.
+
+```json
+{
+  "trace": {
+    "enabled": true,
+    "level": "exchanges",
+    "payloads": false
+  }
+}
+```
+
+`trace.inspect` reads event lists directly from authoritative JSONL segments. Its default `context` scope reads only the addressed Context; `scope: "instance"` in events mode on `/root` searches every Context with global ordering and pagination. It can filter structural events by trace kind, message kind, Capacity and intention correlation. Capacity matching is a case-insensitive substring search, while the other structural filters are exact. The editor uses instance scope for Capacity and Intention searches; an exact `intention_id` search ignores the time window. A `root_intention_id` filter returns the complete recorded chain for that root, including Responses whose wire form carries only the Intention identifier. `include_payloads: true` returns content only if the Context recorded it and the caller has the separate payload permission; inspection cannot reconstruct discarded content. Trace writing is bounded and best-effort, so absence of a line is not proof that an effect did not happen.
+
 #### A flow traverses a structure.
 
 <picture>
@@ -691,7 +709,7 @@ The Go engine materializes Contexts, the native families, routing, execution and
   <img alt="A Capacity contract is connected to alternative wrapper language substrates." src="assets/readme/03-enter/n02-wrappers.svg">
 </picture>
 
-The engine executes composed resolutions; Wrappers bridge contracts to conventional computation. The template supplies Python, Go and C++ wrapper libraries. The dependencies of a particular wrapper are distinct from those of the engine.
+The engine executes composed resolutions; Wrappers bridge contracts to conventional computation. The template supplies Python, Go, C++ and Rust wrapper libraries. The dependencies of a particular wrapper are distinct from those of the engine.
 
 #### The agentic runtime is situated within the world.
 
@@ -757,7 +775,7 @@ Version architectural definitions and appropriate code, not generated builds, pr
 
 #### Prepare the environment.
 
-Install Git, Node.js with npm, and Go. The source declares `go 1.26.0` and `toolchain go1.26.10`; the VS Code extension declares `^1.97.0`. Python 3 and the relevant wrapper dependencies are needed for Python-backed Capacities; C++ tools are needed when using C++ wrappers. No universally tested Node or Python version range is asserted here. Check `git --version`, `node --version`, `npm --version`, `go version` and `python3 --version`. The setup can download dependencies, compile executables and install local integration components.
+Install Git, Node.js with npm, and Go. The source declares `go 1.26.0` and `toolchain go1.26.10`; the VS Code extension declares `^1.97.0`. Python 3 and the relevant wrapper dependencies are needed for Python-backed Capacities; C++ tools are needed when using C++ wrappers, and Rust with Cargo when using Rust wrappers. No universally tested Node or Python version range is asserted here. Check `git --version`, `node --version`, `npm --version`, `go version` and `python3 --version`. The setup can download dependencies, compile executables and install local integration components.
 
 #### Install from the repository.
 
@@ -913,7 +931,8 @@ For a new instance without an identity, establish one (choose a unique local ins
 ```bash
 ./bin/brique-sec --root "$INSTANCE/root" init --instance brique-demo
 ./bin/brique-sec --root "$INSTANCE/root" secret add anthropic
-./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_llm
+./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_python
+./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_rust
 ./bin/brique-sec --root "$INSTANCE/root" diff
 ./bin/brique-sec --root "$INSTANCE/root" apply --reload
 ./bin/brique-sec --root "$INSTANCE/root" secret list
@@ -924,7 +943,7 @@ Supply the secret to the input of `secret add`, not as a command argument or cha
 
 #### Enter through the editor.
 
-Open the instance root with the Brique editor. Explore the root and a child Context; inspect a Capacity and its contract. For a first operation, choose a read-only native Capacity such as `read.state` if available through the interface, and observe its response. Do not invoke an effectful operation merely to test connectivity. Trace recording is separate and disabled in the supplied root configuration. The editor’s precise visual controls will be illustrated with actual screenshots after a live run; this procedure does not claim a tested click-by-click path.
+Opening an instance root in BriqueEditor gives a human a situated point of entry into that world. The editor preserves the active Context while the user moves between structural, semantic, functional and operational perspectives, so an element is always understood within the responsibility that contains it. From there, the user can inspect contracts, follow relationships and address authorized Capacities without bypassing the engine or the architecture's rules. The complete role of BriqueEditor is described in [Make the world perceptible](#make-the-world-perceptible).
 
 #### Enter through an external LLM.
 
@@ -1130,7 +1149,7 @@ A parameter transports a value; a Matter has situated identity and substance. Th
   <img alt="Verification compares intended and actual behavior." src="assets/readme/04-operate/u04-verification.svg">
 </picture>
 
-Compare the declared contract with returned results, observed Matter state and focused tests. Retrieve `trace.inspect` when trace recording is enabled and authorized. A Trace is testimony, not proof of correctness. A failed operation may have already produced effects; compensation is explicit and not automatic.
+Compare the declared contract with returned results, observed Matter state and focused tests. Retrieve `trace.inspect` in each relevant Context when trace recording is enabled and authorized. Start with structural events; request payloads only when they were deliberately persisted and are necessary. A Trace is bounded testimony, not proof of correctness or completeness. A failed operation may have already produced effects; compensation is explicit and not automatic.
 
 ### Shape the architecture
 
@@ -1257,9 +1276,15 @@ Verify the echo payload, check that no Matter was modified, and test the relevan
 
 ### Make the world perceptible
 
-#### Explore architecture through its editor.
+#### BriqueEditor makes an instance navigable and operable.
 
-Use the editor to inspect situated elements and contracts, then address a known transformation and inspect its response. No screenshot is supplied as proof of a live run. The editor and the structured interfaces provide different views of the same architecture.
+BriqueEditor is the human interface to a Brique world. Supplied as a VS Code extension, it opens an instance from its root Context and turns its architecture into a navigable, readable and actionable space. Its purpose is not merely to display the files of a project: it maintains the situated identity of Contexts and elements while presenting what the world contains, what its elements mean, what transformations are possible and what is happening in the running instance.
+
+The editor offers complementary perspectives on that same world. Structure reveals how responsibilities are nested and which elements are situated in each Context. Semantic allows the world to be traversed by meaning rather than only by location. Flow makes the contract and composition of a Capacity intelligible. Inspection gives a readable form to descriptors and contracts, while the operational perspective relates the declared architecture to the state of the active instance. Moving between these perspectives preserves the selected Context and element, so exploration remains continuous rather than becoming a succession of disconnected screens.
+
+BriqueEditor also provides the human path for shaping and operating an instance. A user can inspect an element before acting, follow references across Contexts, create or reorganize architectural elements, invoke a Capacity and observe the resulting state. These actions remain Brique operations: the editor addresses the engine through Capacities and is subject to the same contracts, Context boundaries and authority as any other participant. When direct source work is required, the corresponding file is opened in VS Code rather than edited through a competing representation.
+
+Within the wider system, the engine executes the world, BriqueEditor makes it perceptible and operable to a human, MCP exposes structured access to external agents, and Spark and Pulse support the interfaces through which a particular Context can be inhabited. BriqueEditor does not replace any of these interfaces and does not introduce another architectural truth. It is a coherent human projection of the same executable architecture.
 
 #### A UI Block represents and interacts.
 
@@ -1524,7 +1549,7 @@ The repository contains a Go execution engine, native architectural operations, 
 
 An implemented mechanism has source code. Its validation requires observations, tests and a defined scope. An architectural design may be coherent without yet being implemented. The situated experience mechanism described in Part II is a proposed design; it is not an available memory service. Collective learning and improved cognitive performance are research hypotheses.
 
-The repository includes architectural tests and an [agentic contract coverage check](../templates/instance/root/agentic/code/agentic_core/tests/contract/test_zz_coverage.py). These are entry points for inspecting validation, not a blanket claim of correctness. Report the exact revision, environment, test scope and results when evaluating Brique.
+The repository includes architectural tests and an [agentic contract coverage check](../templates/instance/root/agentic/code/agentic_core_python/tests/contract/test_zz_coverage.py). These are entry points for inspecting validation, not a blanket claim of correctness. Report the exact revision, environment, test scope and results when evaluating Brique.
 
 #### Architectural possibilities do not imply guaranteed outcomes.
 

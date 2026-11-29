@@ -39,6 +39,7 @@ The content is the substance of the Matter (`<matter_id>.json`), never its descr
 | `default_projection` | Definition of the continuity projection used by default to build the context of the pilot. |
 | `known_capacities[]` | Set of the Capacities explicitly known by this pilot from the start of a continuity. |
 | `rules[]` | Set of additional cognitive rules or preferences specific to the pilot. |
+| `remote_instances[]` | Optional. Other Brique instances the pilot may discover and address, each `{ address: @ext_<principal>, description }` (`remote_instances`). |
 | `limits` | Optional operational ceilings. `limits.max_inferences_per_message` lowers, without ever raising it, the default ceiling (50) of cognitive steps allowed for a single message. |
 
 ## `prompt`
@@ -208,6 +209,7 @@ The history and possible versioning of `pilot_definition` are for the moment man
 
 ## Added limits and policy
 
+- `remote_instances[]` and `limits.remote_discovery_timeout_s` (5 s by default): the other instances the pilot discovers with its own `vocabulary.query` and `meaning.query` (merged vocabulary, rows tagged by instance) and addresses with the field `instance` of an intention. The receiving instance decides: the policy lists below apply to local intentions only. See `remote_instances`.
 - `limits.wait_timeout_s`: delay (3600 s by default) after which a wait without response ends, each missing response becoming a `timeout` error response.
 - `allowed_contexts` and `forbidden_contexts`: context paths (a capacity addressed to this context or to a context it contains is covered). Same rules as for capacities: the forbidden wins, the allowed is satisfied by a listed capacity or context.
 - `allowed_capacities` and `forbidden_capacities`: capacity reference patterns that the pilot may or may not invoke; `forbidden_capacities` wins, and the contract readers (`/root/read.capacity`, `*/read.meaning`) remain allowed unless explicitly forbidden. Enforced by code before any effect (see `capacity_pilot_activate`).

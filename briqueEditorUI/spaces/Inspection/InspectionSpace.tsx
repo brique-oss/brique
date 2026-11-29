@@ -232,6 +232,10 @@ export function InspectionSpace({
   const handleRefreshInspection = useCallback(() => {
     const currentTarget = targetRef.current;
     if (!currentTarget) return;
+    if (currentTarget.capacitySource === "native") {
+      onInspectionTargetChange({ ...currentTarget });
+      return;
+    }
     void updateMeaningProjectionForTarget(
       capabilityClientRef.current,
       currentTarget
@@ -281,6 +285,7 @@ export function InspectionSpace({
       if (modeRef.current === "inspect") {
         const currentTarget = targetRef.current;
         if (!currentTarget) return;
+        if (currentTarget.capacitySource === "native") return;
         if (activeProjectionRef.current !== "semantic") return;
         const currentWindowList = windowListRef.current;
         const currentSelections = windowSelectionsRef.current;
@@ -389,6 +394,7 @@ function resolveInspectionSourcePath(
   target: InspectionTarget | undefined
 ): string | undefined {
   if (!contextPath || !target) return undefined;
+  if (target.capacitySource === "native") return undefined;
 
   const rootDir = toPosixPath(contextPath).replace(/\/context\.json$/, "");
   const contextSuffix = target.context.replace(/^\/root\/?/, "");
@@ -437,6 +443,7 @@ type SemanticPatchSelection = {
 function getInspectionReadCapability(target: InspectionTarget): InspectionCapability {
   if (target.elementKind === "matter") return "matter.read";
   if (target.elementKind === "structure") return "structure.read";
+  if (target.elementKind === "capacity" && target.capacitySource === "native") return "read.capacity";
   return "read.meaning";
 }
 
@@ -457,6 +464,13 @@ async function readInspectionTarget(
       want_meaning: true,
       want_functional: true,
       want_brique: true,
+    });
+  }
+
+  if (target.elementKind === "capacity" && target.capacitySource === "native") {
+    return capabilityClient.read.capacity(target.context, {
+      cap_name: target.elementName,
+      detail: "full",
     });
   }
 
@@ -539,6 +553,10 @@ function getInspectionResult(
 ): InspectionReadResult | undefined {
   const payloadRecord = getRecord(payload);
   if (!payloadRecord) return undefined;
+  if (target.elementKind === "capacity" && target.capacitySource === "native") {
+    const descriptor = getRecord(payloadRecord.descriptor);
+    return descriptor ? pickSemanticSections(descriptor) : undefined;
+  }
   if (target.elementKind === "matter" || target.elementKind === "structure") {
     return pickSemanticSections(payloadRecord);
   }

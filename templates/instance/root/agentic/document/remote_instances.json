@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "file": "document/remote_instances.md",
+    "kind": "document",
+    "ref": ""
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "objective": {
+    "description": "Remote instances of a pilot: a pilot_definition names other instances, discovers what they offer with its own discovery queries (merged vocabulary, results tagged by instance) and addresses an intention to one of them with the field instance; the receiving instance decides.",
+    "name": "remote_instances"
+  },
+  "subjective": {}
+}

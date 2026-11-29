@@ -27,7 +27,8 @@ type TraceCfg struct {
 	Enabled bool
 
 	// trace level for the context.
-	Level string // minimal | normal | debug
+	Level    string // intentions | exchanges | normal | debug
+	Payloads bool   // persist intention/response content and free-form trace text
 
 	// Transport buffering
 	InChanCapacity int
@@ -104,6 +105,7 @@ type TraceCfg struct {
 // - reads engineCfg entries:
 //   - configuration.KeyTraceEnabled (bool)
 //   - configuration.KeyTraceLevel (string)
+//   - configuration.KeyTracePayloads (bool)
 //   - configuration.KeyTraceInCap (int-like via shared.AnyToInt)
 //   - configuration.KeyTraceRingCap (int-like via shared.AnyToInt)
 //   - configuration.KeyTraceFlushN (int-like via shared.AnyToInt)
@@ -136,8 +138,19 @@ func ParseTraceCfg(engineCfg map[string]any) TraceCfg {
 	if v, ok := engineCfg[configuration.KeyTraceEnabled].(bool); ok {
 		cfg.Enabled = v
 	}
-	if v, ok := engineCfg[configuration.KeyTraceLevel].(string); ok && v != "" {
-		cfg.Level = v
+	if v, ok := engineCfg[configuration.KeyTraceLevel].(string); ok {
+		switch v {
+		case configuration.ValueConfigTraceLevelIntentions,
+			configuration.ValueConfigTraceLevelExchanges,
+			configuration.ValueConfigTraceLevelNormal,
+			configuration.ValueConfigTraceLevelDebug:
+			cfg.Level = v
+		case configuration.ValueConfigTraceLevelMinimal:
+			cfg.Level = configuration.ValueConfigTraceLevelIntentions
+		}
+	}
+	if v, ok := engineCfg[configuration.KeyTracePayloads].(bool); ok {
+		cfg.Payloads = v
 	}
 	if v, ok := shared.AnyToInt(engineCfg[configuration.KeyTraceInCap]); ok && v > 0 {
 		cfg.InChanCapacity = v

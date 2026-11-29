@@ -1,0 +1,21 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "objective": {
+    "name": "logical_deduction_formalize",
+    "description": "Disposition of the formalization step of logic.prepare: how a problem, its objective and its knowledge become a candidate logical_deduction value, without solving it.",
+    "cognition": {
+      "formalization": {
+        "target": "logical_deduction"
+      }
+    }
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "subjective": {}
+}

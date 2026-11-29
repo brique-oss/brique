@@ -37,6 +37,10 @@ var reflexiveRefusalCases = []refusalCase{
 	{"read.meaning", elementIDs(), func(id string) map[string]any {
 		return map[string]any{"input": []any{map[string]any{"element_kind": "capacity", "element_name": id}}}
 	}},
+	// read.document: doc_hole exists and is excepted, the two others do not exist.
+	{"read.document", []string{"doc_ghost", "doc_hole", "doc_hole_ghost"}, func(id string) map[string]any {
+		return map[string]any{"items": []any{map[string]any{"name": id}}}
+	}},
 	{"edit.delete", elementIDs(), func(id string) map[string]any {
 		return map[string]any{"items": []any{map[string]any{"type": "capacity", "name": id}}}
 	}},

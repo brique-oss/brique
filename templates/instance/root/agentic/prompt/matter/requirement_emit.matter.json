@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "objective": {
+    "name": "requirement_emit",
+    "description": "Disposition of formulation, given by requirement.prepare: how a pilot turns an identified lack into one Requirement situated, associated and qualified relative to the existing resources and Requirements."
+  },
+  "subjective": {}
+}

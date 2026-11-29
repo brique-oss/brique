@@ -539,6 +539,12 @@ func AnyToInt(v any) (int, bool) {
 		return int(x), true
 	case float64:
 		return int(x), true
+	case json.Number:
+		value, err := x.Int64()
+		if err != nil || int64(int(value)) != value {
+			return 0, false
+		}
+		return int(value), true
 	default:
 		return 0, false
 	}

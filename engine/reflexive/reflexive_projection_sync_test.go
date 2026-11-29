@@ -454,8 +454,12 @@ func TestParseReflexiveCfg_ProjectionSync(t *testing.T) {
 	if cfg.ProjectionSyncInterval != 2*time.Second || cfg.ProjectionVerifyInterval != time.Minute {
 		t.Fatalf("cfg = %+v", cfg)
 	}
-	if off := ParseReflexiveCfg(nil); off.ProjectionSyncInterval != 0 || off.ProjectionVerifyInterval != 0 {
-		t.Fatalf("auto-sync must be off by default: %+v", off)
+	if on := ParseReflexiveCfg(map[string]any{}); on.ProjectionSyncInterval != 5*time.Second || on.ProjectionVerifyInterval != 5*time.Minute || !on.ProjectionSyncOnEdit {
+		t.Fatalf("the projection is kept current by default: %+v", on)
+	}
+	off := ParseReflexiveCfg(map[string]any{"projection_sync_interval_ms": 0.0, "projection_verify_interval_ms": 0.0, "projection_sync_on_edit": false})
+	if off.ProjectionSyncInterval != 0 || off.ProjectionVerifyInterval != 0 || off.ProjectionSyncOnEdit {
+		t.Fatalf("an explicit 0 / false turns each off: %+v", off)
 	}
 }
 

@@ -4,7 +4,7 @@
 runtime exchange over the local WebSocket: either a raw message (no handle) or a
 frame `{"brique_wrapper_frame":"brique.wrapper/1","message":{...},"delegation":"<43 chars>"}`.
 
-Each runtime runs the same cases in its own test suite and must agree with the
+Each runtime runs the same cases in its own test suite (`cargo test` from `rust/lib` for Rust) and must agree with the
 `accept` column and, for accepted cases, with `message_kind` and `delegation`:
 
 | Runtime | Test |
@@ -13,6 +13,7 @@ Each runtime runs the same cases in its own test suite and must agree with the
 | Go | `go/lib/wrapper/frame_vectors_test.go` |
 | Python | `python/lib/tests/test_frame_vectors.py` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`run_frame_vectors`) |
+| Rust | `rust/lib/src/tests/vectors.rs` (`wrapper_frames`) |
 
 A new case is added here first, then every suite is run. A runtime that disagrees is
 fixed to match this file, never the other way round without a protocol decision.
@@ -28,6 +29,7 @@ several Matters under one name are grouped and how a list of Matter references i
 | Python | `python/lib/tests/test_transit_list_vectors.py` |
 | Go | `go/lib/wrapper/transit_list_vectors_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`listvec::run`; build with `-lcurl`) |
+| Rust | `rust/lib/src/tests/transit.rs` (`list_vectors_*`) |
 
 The inline limit is fixed at 64 KiB, so the cases use sizes far from the boundary. A case marked `unrepresentable_in` cannot be
 written in that language. A runtime that disagrees is fixed to match this file, never the other way round without a protocol
@@ -44,6 +46,7 @@ factor from 0.5 to 1.5) and how the attempt setting (`BRIQUE_BUSY_ATTEMPTS`) ign
 | Python | `python/lib/tests/test_busy_retry.py` |
 | Go | `go/lib/wrapper/busy_retry_test.go`, `raw_retry_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`busyvec::run`) |
+| Rust | `rust/lib/src/tests/vectors.rs` (`busy_retry`) |
 
 # Typed errors
 
@@ -55,6 +58,7 @@ factor from 0.5 to 1.5) and how the attempt setting (`BRIQUE_BUSY_ATTEMPTS`) ign
 | Python | `python/lib/tests/test_errors.py` |
 | Go | `go/lib/wrapper/call_error_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`run_error_kinds`) |
+| Rust | `rust/lib/src/tests/vectors.rs` (`typed_errors`) |
 
 # Settings
 
@@ -67,6 +71,7 @@ them to this file; the table of Wrapper.md §14.1.3 is generated from it (`pytho
 | Python | `python/lib/tests/test_settings.py` |
 | Go | `go/lib/wrapper/settings_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`run_settings`) |
+| Rust | `rust/lib/src/tests/vectors.rs` (`settings_are_the_shared_declarations`) |
 
 # Matter client
 
@@ -79,6 +84,7 @@ append (240 KiB), and the pause between two attempts of a guarded write. A case 
 | Python | `python/lib/tests/test_matter_client.py` |
 | Go | `go/lib/wrapper/matter_client_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`mattervec::run`) |
+| Rust | `rust/lib/src/tests/matter_client.rs` (`matter_client_vectors`) |
 
 # Running response
 
@@ -91,3 +97,4 @@ from the wire (the Go runtime omits them): the comparison treats absent and empt
 | Python | `python/lib/tests/test_keepalive.py` |
 | Go | `go/lib/wrapper/running_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`run_running`) |
+| Rust | `rust/lib/src/tests/vectors.rs` (`running_response`) |

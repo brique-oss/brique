@@ -987,14 +987,14 @@ func (l *ReflexiveLoop) handleInboxMessageWithCompletion(msg circulation.Message
 							map[string]any{circulation.KeyReason: "handler_panic"}, "internal error"))
 					}
 				}()
-				l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyEnter)
+				l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyEnter, m.Intention.To.Cap)
 				l.runJob(m)
-				l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyExit)
+				l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyExit, m.Intention.To.Cap)
 			}(msg)
 		default:
 			// Saturated: emit a saturation trace then fail-close with a busy error.
 			in := msg.Intention
-			l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, circulation.ValueTraceFamilySaturated)
+			l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, circulation.ValueTraceFamilySaturated, in.To.Cap)
 			l.emitResponseError(errorResp(
 				in,
 				circulation.ValueCodeUnavailable,
@@ -1497,12 +1497,20 @@ func (l *ReflexiveLoop) traceResponseError(intentionId string, reason string, us
 // - Emits no response.
 // - Emits exactly one trace marker through `junction.TraceEmit`.
 
-func (l *ReflexiveLoop) sendToTrace(msgKind string, intentionId string, traceKind string) {
+func (l *ReflexiveLoop) sendToTrace(msgKind string, intentionId string, traceKind string, capacity ...string) {
+	cap := ""
+	if len(capacity) > 0 {
+		cap = strings.TrimSpace(capacity[0])
+	}
+	if cap == "trace.inspect" || cap == "read.state" {
+		return
+	}
 	tw := circulation.TraceWire{
 		TraceKind:   traceKind,
 		Family:      circulation.ValueOriginReflexive,
 		IntentionId: intentionId,
 		MsgKind:     msgKind,
+		Capacity:    cap,
 		ReasonCode:  "",
 		UserText:    "",
 	}

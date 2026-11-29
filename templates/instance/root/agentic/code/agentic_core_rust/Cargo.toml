@@ -1,0 +1,26 @@
+# Copyright 2026 Nicolas Cassan
+# Licensed under the Apache License, Version 2.0.
+#
+# The agentic capacities in Rust: the same capacities, the same calls to the engine and the same answers as code/agentic_core_python,
+# checked by the shared corpus root/agentic/vectors/agentic_conformance.json.gz. A capacity runs here when its descriptor names the
+# wrapper agentic_core_rust; the capacities of the subcontext memory too (their code is in memory/code/agentic_core_rust).
+
+[package]
+name = "agentic_core_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "agentic_core_rust"
+path = "main.rs"
+
+[dependencies]
+brique-wrapper = { path = "../../../../wrapper/rust/lib" }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+ed25519-dalek = "2"
+base64 = "0.22"
+
+[dev-dependencies]
+flate2 = "1"

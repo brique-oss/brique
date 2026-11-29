@@ -1225,17 +1225,34 @@ func (l *CommLoop) sendToTrace(msg circulation.Message, traceKind string, reason
 	tw.MsgKind = msg.Kind
 	if msg.Kind == circulation.ValueKindIntention {
 		tw.IntentionId = msg.Intention.IntentionID
+		tw.FromContext = string(msg.Intention.From.Context)
+		tw.ToContext = string(msg.Intention.To.Context)
+		tw.Capacity = msg.Intention.To.Cap
+		tw.MessageType = msg.Intention.To.Type
 		if msg.Intention.Correlation != nil {
 			tw.ParentIntentionId = msg.Intention.Correlation.ParentIntentionID
 			tw.RootIntentionId = msg.Intention.Correlation.RootIntentionID
 		}
 	} else {
 		tw.IntentionId = msg.Response.IntentionID
+		tw.FromContext = string(msg.Response.From.Context)
+		tw.ToContext = string(msg.Response.To.Context)
+		tw.Capacity = msg.Response.From.Cap
+		tw.MessageType = msg.Response.From.Type
+		tw.ResponseStatus = msg.Response.Status
+		if msg.Response.Error != nil {
+			tw.ErrorCode = msg.Response.Error.Code
+		}
+	}
+	// Introspection must not observe itself, and runtime state polling is editor
+	// control-plane noise rather than part of an application intention flow.
+	if tw.Capacity == "trace.inspect" || tw.Capacity == "read.state" {
+		return
 	}
 	if !junction.TraceGateEnabled(l.frame, tw) {
 		return
 	}
-	if traceKind == circulation.ValueTraceCommIngress || traceKind == circulation.ValueTraceCommEgress {
+	if l.frame.TracePayloads && (traceKind == circulation.ValueTraceCommIngress || traceKind == circulation.ValueTraceCommEgress) {
 		attachTraceMessageProjection(&tw, msg)
 	}
 	junction.TraceEmit(l.frame, tw)
@@ -1247,14 +1264,21 @@ func attachTraceMessageProjection(tw *circulation.TraceWire, msg circulation.Mes
 	}
 	b, err := json.Marshal(msg)
 	if err == nil && len(b) <= shared.MaxInlineTraceMessageBytes {
-		if msg.Kind == circulation.ValueKindIntention {
-			in := msg.Intention
-			tw.Intention = &in
-		} else if msg.Kind == circulation.ValueKindResponse {
-			resp := msg.Response
-			tw.Response = &resp
+		// A Message contains maps and slices. Keeping a shallow struct copy here
+		// lets the executing family mutate the same payload while the asynchronous
+		// trace writer serializes it. Decode the bytes we just bounded to capture
+		// an immutable point-in-time projection.
+		var snapshot circulation.Message
+		if decodeErr := json.Unmarshal(b, &snapshot); decodeErr == nil {
+			if msg.Kind == circulation.ValueKindIntention {
+				in := snapshot.Intention
+				tw.Intention = &in
+			} else if msg.Kind == circulation.ValueKindResponse {
+				resp := snapshot.Response
+				tw.Response = &resp
+			}
+			return
 		}
-		return
 	}
 
 	tw.MessageTruncated = true

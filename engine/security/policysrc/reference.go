@@ -17,6 +17,7 @@
 package policysrc
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -210,6 +211,33 @@ func (s *Source) both(principal, actor string, question func([]Grant) bool) bool
 
 // Decision explains one answer of Allowed: the rule that decided it and its rank
 // in the source (1-based position of the grant among the principal's grants).
+// SendDecision answers: may this principal call the peer named @ext_<principal>? Only a local principal holds
+// send, and only on the peers its grants name (SECURITY.md §3.11).
+func SendDecision(src *Source, principal, target string) (Decision, error) {
+	peer, ok := SendPeer(target)
+	if !ok {
+		return Decision{}, fmt.Errorf("send applies to a peer: @ext_<principal>, not %q", target)
+	}
+	p := src.Principals[principal]
+	if p == nil {
+		return Decision{}, fmt.Errorf("unknown principal %q", principal)
+	}
+	if p.Kind != "local" {
+		return Decision{Reason: "only a local principal holds send"}, nil
+	}
+	if p.Disabled {
+		return Decision{Reason: "principal is disabled"}, nil
+	}
+	for index, g := range p.Grants {
+		for _, raw := range g.Send {
+			if name, _ := SendPeer(raw); name == peer {
+				return Decision{Allowed: true, Rank: index + 1, Rule: raw}, nil
+			}
+		}
+	}
+	return Decision{Reason: "no grant covers this access"}, nil
+}
+
 type Decision struct {
 	Allowed bool
 	// Rank is the 1-based index of the deciding grant; 0 when no grant matched.

@@ -108,7 +108,9 @@ class MessageRouter:
         await self.route_intention(intention)
 
     async def reject_overloaded(self, intention: dict[str, Any]) -> None:
-        if not isinstance(intention, dict) or not bool(intention.get("await_response", False)):
+        # Every capacity and Matter call is answered, even one that does not ask for an answer, as in every wrapper runtime
+        # (Wrapper.md §14, "Answers"): the engine correlates the answer of a call it delivered.
+        if not isinstance(intention, dict):
             return
         await self.runtime.transport.send(
             self.error_response(
@@ -143,10 +145,20 @@ class MessageRouter:
             return
         if msg_type == TYPE_MATTER:
             await self.route_matter(intention, cap_name)
+            return
+        await self.reject_unsupported(intention)
+
+    async def reject_unsupported(self, intention: dict[str, Any]) -> None:
+        """Every intention is answered, as in every runtime: one this wrapper does not route says so."""
+        await self.runtime.transport.send(
+            self.error_response(intention, "invalid", "unsupported wrapper intention", {"reason": "unsupported_type"})
+        )
 
     async def route_control(self, intention: dict[str, Any], cap_name: str) -> None:
         if cap_name == CAP_WRAPPER_STOP:
             await self.runtime.request_stop()
+            return
+        await self.reject_unsupported(intention)
 
     async def route_capacity(self, intention: dict[str, Any], cap_name: str) -> None:
         target_context = self.runtime.target_context(intention)
@@ -297,7 +309,7 @@ class MessageRouter:
                 self.error_response(
                     intention,
                     "invalid",
-                    f"unsupported wrapper matter cap {cap_name}",
+                    "unsupported wrapper matter operation",
                     {"reason": "unsupported_matter_cap"},
                 )
             )

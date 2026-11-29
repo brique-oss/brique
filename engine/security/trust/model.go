@@ -32,6 +32,10 @@ const (
 	// principal. Unlike a network peer it has no signing key: the dedicated
 	// public web ingress is the only boundary allowed to create its admission.
 	PolicyFormatVersionV4 = "4"
+	// PolicyFormatVersionV5 is every feature of format 4 (public.web optional) plus
+	// the send right of local principals: the peers a restricted local principal
+	// may call (SECURITY.md §3.11, D07).
+	PolicyFormatVersionV5 = "5"
 	SigningAlgorithm      = "ed25519"
 
 	MaxPolicyBytes   = 1 << 20
@@ -116,6 +120,9 @@ type Principal struct {
 	// Limits bounds how fast the principal can make this instance work. Absent: the defaults
 	// below apply, so that no caller is unbounded unless the policy says so.
 	Limits *Limits `json:"limits,omitempty"`
+	// Send names the peers (principals of kind instance of the policy) a local
+	// principal may call (format version 5 only). Absent: it calls no other instance.
+	Send []string `json:"send,omitempty"`
 }
 
 // Limits is a sustained rate of requests and the burst allowed above it, or an explicit

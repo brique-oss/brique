@@ -1,0 +1,156 @@
+{
+  "brique": {
+    "cap_name": "logic.prepare_step",
+    "kind": "interpreted",
+    "wrapper": "prolog_core_python",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "logic.prepare_step",
+    "description": "Decides the next step of a logical_deduction preparation from the outcome of the previous one: formalize again, validate, evaluate, or end with the preparation result.",
+    "cognition": {
+      "formalization": {
+        "target": "logical_deduction"
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn one event of the preparation of logic.prepare (its beginning, a formalizer output, a validation report, an evaluator output) and the state carried so far into the next phase, the data of that phase, and, when the preparation ends, the result to give to the caller.",
+      "inputs": {
+        "params": {
+          "event": {
+            "type": "string",
+            "_comment": "Required. begin | formalized | validated | evaluated."
+          },
+          "message": {
+            "type": "object",
+            "_comment": "Required for begin. The message of the task: { from, content }, content a logical_deduction_task (/root/reasoning/prolog/schema/logical_deduction_task) or that object as JSON text."
+          },
+          "state": {
+            "type": "object",
+            "_comment": "Required except for begin. The state returned by the previous step, unchanged."
+          },
+          "output": {
+            "type": "object",
+            "_comment": "Required for formalized and evaluated. The structured output of the formalization or evaluation inference."
+          },
+          "validation": {
+            "type": "object",
+            "_comment": "Required for validated. The report of logic.validate for the current candidate."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "phase": {
+            "type": "string",
+            "_comment": "formalize | validate | evaluate | done: what the plan does next."
+          },
+          "state": {
+            "type": "object",
+            "_comment": "The state to give back at the next event: the task, the reply address, the attempt, the current and previous candidates, the diagnostics, the current validation and evaluation."
+          },
+          "formalize_data": {
+            "type": "object",
+            "_comment": "For phase formalize: the data of the formalization prompt { problem, objective, knowledge, attempt, previous_candidate, diagnostics }."
+          },
+          "evaluate_data": {
+            "type": "object",
+            "_comment": "For phase evaluate: the data of the evaluation prompt { problem, objective, knowledge, attempt, candidate }."
+          },
+          "candidate": {
+            "type": "any",
+            "_comment": "For phase validate: the candidate to validate, decoded once from the formalizer output; null otherwise."
+          },
+          "messages": {
+            "type": "array",
+            "_comment": "For phase done: the pilot messages of the result, one message { to: the sender of the task, kind: user, content: a logical_deduction_preparation }; empty otherwise."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "The outcome of one preparation step becomes the next step, or the preparation result (/root/reasoning/prolog/schema/logical_deduction_preparation).",
+        "invariants": [
+          "Deterministic and stateless: the next step depends only on the event and the state given; nothing is kept between calls, no LLM is asked, no Matter is written.",
+          "begin checks the task deterministically: problem and objective nonempty strings, knowledge an object (default {}), evaluation a boolean (default false: the evaluation is off unless asked), max_corrections an integer from 0 to 5 (default 2), no other field.",
+          "A formalizer output that is not formalized ends the preparation with its own status (insufficient_information, ambiguous or unsupported) and its issues; formalization is null.",
+          "A formalized candidate is decoded once, deterministically, from its JSON text: malformed text is a correctable diagnostic (invalid_candidate_json), never reconstructed.",
+          "A valid candidate is ready at once when evaluation is disabled (evaluation skipped), and goes to evaluation otherwise; an invalid one is corrected from its validation diagnostics.",
+          "accepted makes the current candidate ready; correction_required is corrected from the evaluator's issues; blocked ends the preparation with the status of its most binding issue (missing_information, then ambiguity, then schema_limitation), all its issues kept.",
+          "Corrections share one budget across validation and evaluation: after attempt max_corrections, a candidate that is still not accepted ends in correction_limit with formalization null and its last diagnostics.",
+          "A judgement only ever applies to the candidate it judged: each correction resets the validation and the evaluation of the revised candidate.",
+          "The result never calls a solver and never changes the task to obtain a candidate."
+        ],
+        "success": [
+          "phase is the next step of the preparation, with its data; phase done carries the one result message for the caller."
+        ],
+        "failure": [
+          "invalid: an unknown event, a missing parameter of the event, or a task that does not conform to logical_deduction_task.",
+          "invalid: an inconsistent formalizer output (formalized without candidate, a blockage without issue, an unknown status) or evaluator output (accepted with issues, correction_required or blocked without issue, blocked without a blocking issue, an unknown status): an output contract failure, never an acceptance."
+        ]
+      },
+      "resolution": {
+        ">switch": {
+          "on": "$input.event",
+          "cases": [
+            {
+              "value": "begin",
+              "then": {
+                "#begin": {
+                  "role": "Check the task of the message and open the first attempt.",
+                  "inputs": { "params": { "message": { "type": "object" } } },
+                  "outputs": { "payload": { "phase": { "type": "string" }, "state": { "type": "object" }, "formalize_data": { "type": "object" } } },
+                  "transformation_contract": { "morphing": "A task message becomes the first formalization attempt." }
+                }
+              }
+            },
+            {
+              "value": "formalized",
+              "then": {
+                "#formalized": {
+                  "role": "Read the formalizer output: a blockage ends the preparation, a candidate is decoded and sent to validation, a malformed one is corrected.",
+                  "inputs": { "params": { "state": { "type": "object" }, "output": { "type": "object" } } },
+                  "outputs": { "payload": { "phase": { "type": "string" }, "state": { "type": "object" }, "candidate": { "type": "any" } } },
+                  "transformation_contract": { "morphing": "A formalizer output becomes a candidate to validate, a correction, or the end of the preparation." }
+                }
+              }
+            },
+            {
+              "value": "validated",
+              "then": {
+                "#validated": {
+                  "role": "Read the validation report: valid goes to evaluation (or is ready when evaluation is disabled), invalid is corrected.",
+                  "inputs": { "params": { "state": { "type": "object" }, "validation": { "type": "object" } } },
+                  "outputs": { "payload": { "phase": { "type": "string" }, "state": { "type": "object" }, "evaluate_data": { "type": "object" } } },
+                  "transformation_contract": { "morphing": "A validation report becomes an evaluation, a correction, or the result." }
+                }
+              }
+            },
+            {
+              "value": "evaluated",
+              "then": {
+                "#evaluated": {
+                  "role": "Read the evaluator output: accepted is ready, blocked ends the preparation, correction_required is corrected.",
+                  "inputs": { "params": { "state": { "type": "object" }, "output": { "type": "object" } } },
+                  "outputs": { "payload": { "phase": { "type": "string" }, "state": { "type": "object" } } },
+                  "transformation_contract": { "morphing": "An evaluator output becomes the result or a correction." }
+                }
+              }
+            }
+          ],
+          ">default": {
+            "#refuse": {
+              "role": "Refuse an unknown event.",
+              "inputs": { "params": { "event": { "type": "string" } } },
+              "outputs": { "payload": {} },
+              "transformation_contract": { "morphing": "An unknown event becomes invalid." }
+            }
+          }
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

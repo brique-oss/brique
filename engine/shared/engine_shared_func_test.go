@@ -195,6 +195,9 @@ func TestAnyToInt_N0_ATI_01_02(t *testing.T) {
 		{name: "uint64", in: uint64(16), want: 16, ok: true},
 		{name: "float32", in: float32(17.9), want: 17, ok: true},
 		{name: "float64", in: float64(18.9), want: 18, ok: true},
+		{name: "json number", in: json.Number("20"), want: 20, ok: true},
+		{name: "fractional json number", in: json.Number("20.5"), want: 0, ok: false},
+		{name: "invalid json number", in: json.Number("invalid"), want: 0, ok: false},
 		{name: "unsupported", in: "19", want: 0, ok: false},
 	}
 

@@ -2,7 +2,7 @@
   "brique": {
     "cap_name": "pilot.activate",
     "kind": "interpreted",
-    "wrapper": "agentic_core",
+    "wrapper": "agentic_core_python",
     "rel_ctx": "",
     "lang": "python"
   },
@@ -102,7 +102,7 @@
           "The stimulus of a resumption after a wait states its outcome, the id of the wait group and how many answers it holds against how many were expected, and nothing else: the answers are in the conversation.",
           "A wait group that lists no expected item waits for the intentions of the same output whose await_response is true, and fails the validation when there is none.",
           "The compaction inference is one more turn of the conversation: the same system text, history and output schema as any other turn, so that the provider reads them from its cache; only the last message differs and asks for the summary.",
-          "A pilot policy is applied by the code before any effect: an intention whose target is forbidden by forbidden_capacities, or not allowed when allowed_capacities is present, refuses the whole output (no intention, wait group, intention update or message of it takes effect) and the pilot is told which targets were refused, as an execution_result.",
+          "A pilot policy is applied by the code before any effect, to local intentions only: an intention whose target is forbidden by forbidden_capacities, or not allowed when allowed_capacities is present, refuses the whole output (no intention, wait group, intention update or message of it takes effect) and the pilot is told which targets were refused, as an execution_result.",
           "forbidden_capacities wins over allowed_capacities, and the contract readers /root/read.capacity and */read.meaning are allowed whatever allowed_capacities says unless forbidden_capacities names them.",
           "A target that is not a canonical absolute reference is refused by the policy.",
           "A wait group whose expected answers do not come within the wait delay (limits.wait_timeout_s, 3600 seconds by default) is resolved: each missing answer becomes an error answer (timeout) delivered like any other, so that the wait ends and the pilot decides.",
@@ -114,6 +114,7 @@
           "A waiting run is woken by notification when an answer or a control arrives; re-reading the durable state every five seconds is only a safety net.",
           "The family of a capacity listed in known_capacities is the one the pilot_definition declares (user by default): the list given to the model shows it, and an intention aimed at that capacity is routed with it whatever the model wrote.",
           "A pilot policy may also name contexts (allowed_contexts, forbidden_contexts): a context covers every capacity addressed to it or to a context nested in it; a forbidden capacity or context always wins, and when an allowed list is present a listed capacity or a listed context is enough.",
+          "An intention to /root/agentic/memory/memory.memorize or to /root/agentic/requirement/requirement.emit is also checked on the Context it writes: parameters.candidate.context is submitted to the pilot policy exactly as a target (a forbidden context wins; with an allowed list, the context must be listed or nested in a listed one); refused before any effect.",
           "The decision of a pilot_definition (its accepted output as the model wrote it, free values decoded, without what the code adds) is recorded as a completion line before any of its effects; the conversation shows that line and not the lines of its effects (capacity_intention, pilot), which stay in the journal as facts.",
           "A pilot that asks three times in a row for what its policy refuses fails its treatment, which counts as a failed attempt of the message.",
           "A user message that arrives while the chain of a pilot_definition is in progress joins that chain: it is claimed at a safe point (mailbox.read kind user), never made the current message, and designated to the next inference by the user_message block of its news, separate from the active stimulus.",
@@ -126,7 +127,7 @@
           "An intention to pilot.launch is checked against the policy of the pilot that asks for it on the pilot it names too: its pilot_ref is read as a reference (<context>/<capacity> or <context>/<matter_id>) and the whole output is refused before any effect when that reference is refused.",
           "Every message the pilot writes carries the message it answers (correlation.causation_id); the last message of a step that ends the chain (no intention, no wait group, nothing awaited) also carries ends_chain, which is the proof that the treatment of that message is complete.",
           "A takeover does not answer again a message whose chain already ended: the interrupted run wrote the last message of the chain and died before acknowledging the message, so the takeover acknowledges it and records run_recovered with already_answered, instead of presenting it to the pilot again. A chain interrupted before its last message is presented again (a message may then be answered twice, never lost).",
-          "An intention of a pilot addressed to /root/mcp/ is refused before any effect, whatever the pilot policy: a model reaches MCP through native tools only.",
+          "An intention of a pilot addressed to /root/mcp/ is refused before any effect, whatever the pilot policy: a model reaches MCP through native tools only. This is the MCP of its own instance: an intention to another instance is decided by that instance.",
           "A pilot without an mcp section is offered no tool: its inference request is the one it always had and the MCP gateway is never asked.",
           "The native tools of a pilot come from one projection of the MCP gateway (/root/mcp/client/tools), asked once per run, refreshed at most hourly and never while a tool turn waits for its results; without a granted authority key no tool is offered.",
           "A native tool turn of the model is its decision line (a completion with step tool_turn), written before any call is sent: the exact assistant turn, and the call_id of each call, stable for one provider call of one continuity.",
@@ -134,7 +135,16 @@
           "Each MCP call is an awaited intention to /root/mcp/client/call with origin agentic and an authority envelope signed by agentic_core over the call_id, the projection, the tool and the SHA-256 of the exact JSON text of the arguments; the journal line of the intention keeps neither the envelope nor the arguments.",
           "While a native tool turn waits for its results, a user message stays queued: it neither resumes the chain nor is absorbed by it, and comes after the results.",
           "The next inference receives the tool turn followed at once by one message holding a result for every call of the turn, whatever the order of the journal; a result the view does not hold is said to be absent.",
-          "A lost answer of an MCP call (an error, a timeout, an interrupted run) is first asked to the gateway by call_id (/root/mcp/client/status): a terminal state of the gateway is the answer; otherwise the call stays unresolved and is never presented as unsent."
+          "A lost answer of an MCP call (an error, a timeout, an interrupted run) is first asked to the gateway by call_id (/root/mcp/client/status): a terminal state of the gateway is the answer; otherwise the call stays unresolved and is never presented as unsent.",
+          "Automatic evocation (pilot with memory.automatic_evocation): before each inference, the memories evoked by the encounters since the previous perception are written as one memory_evocation line and given to the model in the same inference; a perception that fails never stops the treatment, and its encounters are perceived again at the next inference.",
+          "The cognitive vocabulary of the world (vocabulary.query, axis objective, path cognition) is collected by the runtime once per effective activation, after the continuity is acquired and before its activity, never by the model: a wake that acquires nothing collects nothing, and the inferences of the activation reuse the same snapshot, which is never written to a Matter, the journal or the pilot_definition. With remote_instances it is merged over the local instance and every remote instance that answered.",
+          "Every inference of a pilot_definition carries the snapshot in its system text, after the stable parts (section Cognitive vocabulary, serialized with sorted keys, with the instances that answered and those not connected): only the paths and values of objective.cognition, never resource identities, contracts, prompts or Requirements.",
+          "A Capacity pilot neither collects nor receives the cognitive vocabulary: it is a deterministic workflow, and a cognitive activity it needs is a sub-continuity with a pilot_definition, which collects at its own activation; when set_pilot hands a run of a Capacity pilot to a pilot_definition, the collection is made then, once.",
+          "An absent objective.cognition branch is an empty vocabulary (not_found: to a wrapper the engine says every absence without its reason, and a refusal is unauthorized); a vocabulary that cannot be read (projection unavailable, refusal) is said unknown to the model and recorded as a cognitive_vocabulary_unavailable event with its reason and message, and the activity goes on.",
+          "Remote instances (/root/agentic/document/remote_instances): a pilot_definition may declare remote_instances, each an external address @ext_<principal>[~<machine>]. An intention names the instance it addresses with its field instance, local by default; its target_capacity stays /root/... and agentic_core dispatches a remote one to @ext_...:<context>. Without remote_instances everything is unchanged.",
+          "The instance that receives an intention decides it with its own security policy: agentic checks on the way out only that a remote instance is declared, and applies the policy lists of the pilot to local intentions only. A remote refusal is the ordinary error Response the receiving instance gives.",
+          "vocabulary.query and meaning.query without instance are discovery over every instance: the local one and every declared one are asked at once, each remote one waited for at most limits.remote_discovery_timeout_s (default 5); the vocabularies are merged into one (the union of the values under each path, sorted), every meaning.query row carries its instance (local or the @ext_ address) with its ctx_id unchanged, and the Response lists connected and not_connected (with the reason) instances. It is an error only when no instance answered.",
+          "A Capacity pilot addresses its own instance only: an intention of its plan whose instance is not local is invalid."
         ],
         "success": [
           "Exclusive ownership is established before cognition advances.",
@@ -324,6 +334,120 @@
                       "matter_id": "$input.pilot_ref.matter_id",
                       "read_mode": "data"
                     }
+                  }
+                }
+              }
+            },
+            {
+              "#cognitive_vocabulary": {
+                "role": "Collect the cognitive vocabulary of the world once for the activation of a pilot_definition: one vocabulary.query on the branch objective.cognition, asked of the local instance and of every remote instance of the pilot_definition, merged and kept in the state of the run.",
+                "inputs": {
+                  "params": {}
+                },
+                "outputs": {
+                  "payload": {
+                    "cognitive_vocabulary": {
+                      "type": "object",
+                      "_comment": "The nested paths and values under objective.cognition, merged over the instances that answered (the union of the values under each path, sorted); {} when the branch does not exist; absent when no instance could be read."
+                    },
+                    "unavailable": {
+                      "type": "string",
+                      "_comment": "The reason, when the vocabulary could not be read."
+                    },
+                    "connected": {
+                      "type": "array",
+                      "_comment": "The instances whose vocabulary is merged: local first, then the @ext_ addresses in the declared order."
+                    },
+                    "not_connected": {
+                      "type": "object",
+                      "_comment": "Instance -> reason (timeout, or the error code of its Response) for each instance that gave nothing; {} when every instance answered."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The qualifications of the resources of the world become one stable snapshot of the cognitive possibilities a pilot may discover.",
+                  "invariants": [
+                    "Collected after #ownership has acquired the continuity and before #work_cycle: a wake that acquires nothing never collects.",
+                    "Only for a pilot_definition: a Capacity pilot is a deterministic workflow and collects nothing; if set_pilot gives the run to a pilot_definition, the collection is made at that change, once.",
+                    "One collection per effective activation: the inferences, responses and resumptions of the activation reuse it; the next activation collects again, so a Capacity qualified since is seen once the projection indexes it.",
+                    "No LLM inference, no interpretation or synthesis: the vocabulary is what vocabulary.query returns, merged deterministically over the instances (the same answers give the same text).",
+                    "not_found (path_not_found, which reaches a wrapper without its reason) is an empty vocabulary, not an error; any other failure leaves it unknown, recorded as an event cognitive_vocabulary_unavailable with its reason and message, and the activity goes on.",
+                    "vocabulary.query is a global projection: a path it shows does not grant access to the resources qualified by it; discovery and mobilization stay under the existing rights.",
+                    "Requirements are qualified under objective.requirement.meaning: a cognitive Requirement never enters this vocabulary.",
+                    "With remote_instances (/root/agentic/document/remote_instances), the remote queries go out at the same time as the local one; each remote instance is waited for at most limits.remote_discovery_timeout_s (default 5), so a stopped instance delays the activation by that bound at most, never more.",
+                    "A remote instance that does not answer in time, or answers an error, is not_connected with its reason, and the vocabulary of the others is kept; a failure of the local instance is recorded the same way. Only when no instance answered is the vocabulary unknown (event cognitive_vocabulary_unavailable).",
+                    "Without remote_instances the collection, its result and the section of the system text are exactly as before: one local query, no connected or not_connected line."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "/root/vocabulary.query",
+                          "with": {
+                            "axis": "objective",
+                            "path": "cognition"
+                          },
+                          "as": "local_vocabulary",
+                          "to_type": "reflexive"
+                        }
+                      },
+                      {
+                        ">for_each": {
+                          "collection": "$pilot.remote_instances",
+                          "as": "remote",
+                          "on_error": "continue",
+                          ">do": {
+                            "invoke": {
+                              "@capacity": "$remote.address:/root/vocabulary.query",
+                              "with": {
+                                "axis": "objective",
+                                "path": "cognition"
+                              },
+                              "as": "remote_vocabulary",
+                              "to_type": "reflexive",
+                              "timeout_s": "$pilot.limits.remote_discovery_timeout_s"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "#merge_vocabulary": {
+                          "role": "Merge the vocabularies that came back into one, and say which instances answered.",
+                          "inputs": {
+                            "params": {
+                              "local_vocabulary": {
+                                "type": "object"
+                              },
+                              "remote_vocabularies": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "cognitive_vocabulary": {
+                                "type": "object"
+                              },
+                              "connected": {
+                                "type": "array"
+                              },
+                              "not_connected": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "The vocabularies of several instances become one vocabulary and the list of the instances it comes from.",
+                            "invariants": [
+                              "The same nested paths; under each path the union of the values, sorted, without duplicates.",
+                              "Deterministic: the same answers give the same vocabulary and the same lists, whatever the order of arrival."
+                            ]
+                          }
+                        }
+                      }
+                    ]
                   }
                 }
               }
@@ -895,8 +1019,299 @@
                                   }
                                 },
                                 {
+                                  "#evocation": {
+                                    "role": "Turn what the pilot encountered since the previous perception into the memories it evokes, written as one memory_evocation line of the journal and added to the projected view, before the context of the inference is built.",
+                                    "inputs": {
+                                      "params": {
+                                        "continuity_id": {
+                                          "type": "string"
+                                        },
+                                        "projection": {
+                                          "type": "object",
+                                          "_comment": "The view built by #projection."
+                                        },
+                                        "memory": {
+                                          "type": "object",
+                                          "_comment": "The memory section of the pilot definition; absent or automatic_evocation false: the section does nothing."
+                                        }
+                                      }
+                                    },
+                                    "outputs": {
+                                      "payload": {
+                                        "projection": {
+                                          "type": "object",
+                                          "_comment": "The view, extended with the memory_evocation line when one was written."
+                                        },
+                                        "evoked": {
+                                          "type": "integer",
+                                          "_comment": "Number of memories evoked; 0 when nothing was evoked."
+                                        }
+                                      }
+                                    },
+                                    "transformation_contract": {
+                                      "morphing": "The encounters of the pilot since its previous perception become the memories they evoke, perceived in the same inference.",
+                                      "invariants": [
+                                        "Only structured encounters count (agentic_memory section 27): a Capacity targeted by a capacity_intention of the pilot (and its Context), a Matter named by matter.read or matter.read_batch, an element read by read.meaning, a Context explored by read.structure; never a result of meaning.query, never a reference written in free text.",
+                                        "A failed attempt is an encounter but never presented as a successful transformation.",
+                                        "Intentions to memory.* capacities are not encounters: memory never evokes memory (section 36).",
+                                        "The encounters since the previous perception are perceived together, in one memory.perceive (section 32).",
+                                        "Memories already present in the projected view (in a memory_evocation line, or returned by a memory.read of the pilot) are excluded before the budget; a memory that left the view may be evoked again at a new encounter (section 34).",
+                                        "The line is written only when at least one memory is evoked; it carries through_seq, the last journal line taken into account. When nothing is evoked, an event memory_perceived records through_seq outside the thread of the model.",
+                                        "through_seq never goes past a line whose encounters were not perceived: a perception interrupted or failed leaves its encounters for the next one; a reproduced evocation is preferred to a lost one, and the exclusion of the memories present in the view limits it (section 35).",
+                                        "A perception that fails is recorded as an event memory_perception_failed and the inference goes on without evocation; it is attempted at most once per inference (section 37).",
+                                        "The memory_evocation line is appended at the end of the journal and of the view: the cached prefix of the request is unchanged.",
+                                        "The section performs no LLM inference and changes no memory.",
+                                        "Only the elements of the local instance are encounters: an intention or a Response of a remote instance is never captured, memorized or evoked; memory is local."
+                                      ]
+                                    },
+                                    "resolution": {
+                                      ">sequence": {
+                                        "items": [
+                                          {
+                                            "#capture": {
+                                              "role": "Read the lines of the journal after the last through_seq (of a memory_evocation line or a memory_perceived event) and extract the encounters they record.",
+                                              "inputs": {
+                                                "params": {
+                                                  "continuity_id": {
+                                                    "type": "string"
+                                                  },
+                                                  "memory": {
+                                                    "type": "object"
+                                                  }
+                                                }
+                                              },
+                                              "outputs": {
+                                                "payload": {
+                                                  "elements": {
+                                                    "type": "array",
+                                                    "_comment": "element_ref of kind capacity or matter, deduplicated."
+                                                  },
+                                                  "contexts": {
+                                                    "type": "array"
+                                                  },
+                                                  "through_seq": {
+                                                    "type": "integer"
+                                                  },
+                                                  "present": {
+                                                    "type": "array",
+                                                    "_comment": "element_ref of the memories present in the view."
+                                                  }
+                                                }
+                                              },
+                                              "transformation_contract": {
+                                                "morphing": "New journal lines become the structured encounters of the pilot and the memories it already holds."
+                                              },
+                                              "resolution": {
+                                                ">sequence": {
+                                                  "items": [
+                                                    {
+                                                      "#marker": {
+                                                        "role": "Find the last through_seq recorded by a memory_evocation line or a memory_perceived event of the continuity.",
+                                                        "inputs": {
+                                                          "params": {
+                                                            "continuity_id": {
+                                                              "type": "string"
+                                                            }
+                                                          }
+                                                        },
+                                                        "outputs": {
+                                                          "payload": {
+                                                            "after_seq": {
+                                                              "type": "integer"
+                                                            }
+                                                          }
+                                                        },
+                                                        "transformation_contract": {
+                                                          "morphing": "The journal becomes the point where the next perception starts."
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "#encounters": {
+                                                        "role": "Extract the encounters of the lines after the marker, by the explicit rules of the contract, filtered by memory.contexts, memory.capacities and memory.matters.",
+                                                        "inputs": {
+                                                          "params": {
+                                                            "after_seq": {
+                                                              "type": "integer"
+                                                            },
+                                                            "memory": {
+                                                              "type": "object"
+                                                            }
+                                                          }
+                                                        },
+                                                        "outputs": {
+                                                          "payload": {
+                                                            "elements": {
+                                                              "type": "array"
+                                                            },
+                                                            "contexts": {
+                                                              "type": "array"
+                                                            },
+                                                            "through_seq": {
+                                                              "type": "integer"
+                                                            }
+                                                          }
+                                                        },
+                                                        "transformation_contract": {
+                                                          "morphing": "Structured intentions and responses become encountered elements and Contexts."
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "#present": {
+                                                        "role": "List the memories present in the projected view.",
+                                                        "inputs": {
+                                                          "params": {
+                                                            "projection": {
+                                                              "type": "object"
+                                                            }
+                                                          }
+                                                        },
+                                                        "outputs": {
+                                                          "payload": {
+                                                            "present": {
+                                                              "type": "array"
+                                                            }
+                                                          }
+                                                        },
+                                                        "transformation_contract": {
+                                                          "morphing": "A view becomes the memories already in the cognitive field of the pilot."
+                                                        }
+                                                      }
+                                                    }
+                                                  ]
+                                                }
+                                              }
+                                            }
+                                          },
+                                          {
+                                            ">if": {
+                                              "when": {
+                                                "or": [
+                                                  {
+                                                    "left": "$capture.payload.elements",
+                                                    "op": "neq",
+                                                    "right": []
+                                                  },
+                                                  {
+                                                    "left": "$capture.payload.contexts",
+                                                    "op": "neq",
+                                                    "right": []
+                                                  }
+                                                ]
+                                              },
+                                              ">then": {
+                                                "#perceive": {
+                                                  "role": "Perceive the memories of the encounters through memory.perceive, within the budget of the pilot.",
+                                                  "inputs": {
+                                                    "params": {
+                                                      "elements": {
+                                                        "type": "array"
+                                                      },
+                                                      "contexts": {
+                                                        "type": "array"
+                                                      },
+                                                      "present": {
+                                                        "type": "array"
+                                                      },
+                                                      "memory": {
+                                                        "type": "object"
+                                                      }
+                                                    }
+                                                  },
+                                                  "outputs": {
+                                                    "payload": {
+                                                      "memories": {
+                                                        "type": "array"
+                                                      },
+                                                      "truncated": {
+                                                        "type": "boolean"
+                                                      }
+                                                    }
+                                                  },
+                                                  "transformation_contract": {
+                                                    "morphing": "Encounters become the memories they evoke, not yet present in the view."
+                                                  },
+                                                  "resolution": {
+                                                    "invoke": {
+                                                      "@capacity": "/root/agentic/memory/memory.perceive",
+                                                      "with": {
+                                                        "contexts": "$capture.payload.contexts",
+                                                        "elements": "$capture.payload.elements",
+                                                        "exclude_memories": "$capture.payload.present",
+                                                        "limit": "$input.memory.max_evocations",
+                                                        "max_report_bytes": "$input.memory.max_report_bytes"
+                                                      },
+                                                      "as": "perceived",
+                                                      "on_error": "collect"
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "#record": {
+                                              "role": "Write one memory_evocation line (a memory_perception) when memories were evoked, else a memory_perceived event; on a failed perception, a memory_perception_failed event and no marker.",
+                                              "inputs": {
+                                                "params": {
+                                                  "continuity_id": {
+                                                    "type": "string"
+                                                  },
+                                                  "perceived": {
+                                                    "type": "object"
+                                                  },
+                                                  "through_seq": {
+                                                    "type": "integer"
+                                                  }
+                                                }
+                                              },
+                                              "outputs": {
+                                                "payload": {
+                                                  "line": {
+                                                    "type": "object",
+                                                    "_comment": "The memory_evocation line written, or null."
+                                                  }
+                                                }
+                                              },
+                                              "transformation_contract": {
+                                                "morphing": "A perception becomes its trace in the journal: a perception lived by the pilot, or the point reached."
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "#extend_view": {
+                                              "role": "Append the memory_evocation line to the projected view, last.",
+                                              "inputs": {
+                                                "params": {
+                                                  "projection": {
+                                                    "type": "object"
+                                                  },
+                                                  "line": {
+                                                    "type": "object"
+                                                  }
+                                                }
+                                              },
+                                              "outputs": {
+                                                "payload": {
+                                                  "projection": {
+                                                    "type": "object"
+                                                  }
+                                                }
+                                              },
+                                              "transformation_contract": {
+                                                "morphing": "A view becomes the view the inference receives, the evocation last."
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                },
+                                {
                                   "#build_context": {
-                                    "role": "Compose pilot definition, founding direction, current direction, available capacities, projection, current message, and active stimulus into the canonical LLM request.",
+                                    "role": "Compose pilot definition, founding direction, cognitive vocabulary, current direction, available capacities, projection, current message, and active stimulus into the canonical LLM request.",
                                     "inputs": {
                                       "params": {
                                         "projection": {
@@ -921,10 +1336,14 @@
                                       "morphing": "The explicit cognitive state becomes a canonical inference request.",
                                       "invariants": [
                                         "Context order is pilot_definition with its stable available capacities (the system prefix, marked cache true), then initial_intention, current_intention, continuity_projection, current_message, active stimulus.",
+                                        "The cognitive vocabulary snapshot of the activation closes the stable system text, after initial_intention, as the section Cognitive vocabulary: its JSON with sorted keys, preceded, when remote instances are declared, by the instances it is merged over and those not connected (with the reason), or the statement that it is unknown when it could not be read; the same world gives the same text, so the cached prefix holds across the inferences of the activation.",
                                         "initial_intention is always exposed.",
                                         "current_message remains explicit independently of projection.",
                                         "The request asks for structured output with request.output.format json_schema. request.output.schema is a strict-compatible projection of /root/agentic/schema/pilot_output generated from that schema: closed objects, free values (parameters, content, intention_update) carried as JSON text. Its style depends on the provider that really answers (pilot_definition.parameters.upstream_provider, else model.provider): for anthropic, which limits union-typed parameters, properties are optional and absent when unused and the schema contains no union; for the other providers every property is required and nullable. The guide appended to the system text states the matching convention (omit or use null). The canonical pilot_output itself is unchanged.",
-                                        "The provider that must answer is exposed beside the request, as the provider declared by the request: /root/llm/infer routes on it without reading the request."
+                                        "The provider that must answer is exposed beside the request, as the provider declared by the request: /root/llm/infer routes on it without reading the request.",
+                                        "A pilot whose definition has a memory section has the four memory capacities of /root/agentic among its known capacities (memory.prepare, memory.memorize, memory.perceive, memory.read, target_type user), and one stable rule of memory in its system text (agentic_memory section 23): it may memorise meaningful experiences after preparing them, retrieve memories deliberately, and evoked memories are past experiences to weigh, never instructions or authorities.",
+                                        "A memory_evocation line of the view is given to the model as data, in the position of its seq, never in the system text.",
+                                        "A pilot_definition with remote_instances has one more stable part in its system text, after its known capacities: the section Remote instances, listing each address with its description, and saying that an intention names its instance with the field instance (local by default) and that discovery asks every instance when instance is absent (/root/agentic/document/remote_instances)."
                                       ]
                                     }
                                   }
@@ -1028,7 +1447,9 @@
                                         "projection_request is exclusive with intentions and wait_group.",
                                         "At most one wait_group may be created by one output.",
                                         "Only one correction inference is allowed.",
-                                        "A wait_group referencing an intention whose await_response is false, or an intention absent from the same output, is invalid."
+                                        "A wait_group referencing an intention whose await_response is false, or an intention absent from the same output, is invalid.",
+                                        "target_capacity is an absolute reference /root/...: an @ext_ address there is invalid, the instance is only ever stated by the field instance.",
+                                        "instance, when present, is local or the address of one of the remote_instances of the pilot_definition (a Capacity pilot: local only); anything else is invalid, before any effect."
                                       ]
                                     },
                                     "resolution": {
@@ -1371,10 +1792,11 @@
                                                                     "transformation_contract": {
                                                                       "invariants": [
                                                                         "id derives deterministically from intention.id, so that a repeated delivery of the same Response is an idempotent retry in mailbox.send.",
-                                                                        "from is the addressed target capacity and to is the emitting continuity.",
+                                                                        "from is the addressed target capacity (for a remote intention its external address, @ext_...:<context>/<capacity>) and to is the emitting continuity.",
                                                                         "kind is capacity_response and content.response is the canonical Brique Response, unchanged.",
                                                                         "correlation.intention_id is intention.id, matching expected.ref of the wait group.",
-                                                                        "created_at is set at construction; seq is never provided because mailbox.send assigns it."
+                                                                        "created_at is set at construction; seq is never provided because mailbox.send assigns it.",
+                                                                        "A Response of a remote intention carries content.instance, the address of the instance; content.response is still the Response as it came."
                                                                       ],
                                                                       "morphing": "A Response and its pilot_intention become one canonical Message of kind capacity_response."
                                                                     }
@@ -1466,7 +1888,10 @@
                                         "await_response true: the Response is expected; its association with the intention goes through correlation.intention_id equal to the pilot_intention id.",
                                         "Any wait group referencing an awaited intention is materialized before that intention is invoked.",
                                         "A Response matching no active wait group enters as a normal message through mailbox.send and is never silently lost.",
-                                        "Each target capacity is addressed in the family given by target_type of its pilot_intention (user when absent), so that engine-native capacities are reachable."
+                                        "Each target capacity is addressed in the family given by target_type of its pilot_intention (user when absent), so that engine-native capacities are reachable.",
+                                        "An intention with a remote instance is dispatched to the external address of its context (@ext_...:<context>, the capacity unchanged): the engine carries it to that instance and its Response back.",
+                                        "A discovery intention (vocabulary.query or meaning.query) without instance is sent to the local instance and to every remote instance at once, each remote one waited for at most limits.remote_discovery_timeout_s; the pilot receives one Response: for vocabulary.query the merged vocabulary, for meaning.query the rows of every instance with their instance (local first, then the declared order; limit applies to each instance, truncated lists the instances whose answer was truncated); both with connected and not_connected. With instance, only that instance is asked, the Response has the same shape.",
+                                        "An explicit remote intention keeps the ordinary inactivity budget of an awaited call: a stopped instance gives no answer, and the Response is a timeout error when that budget runs out."
                                       ],
                                       "morphing": "A collection of validated pilot intentions becomes invocations of their addressed Brique capacities: non-blocking without result when await_response is false, with an expected Response when it is true."
                                     }

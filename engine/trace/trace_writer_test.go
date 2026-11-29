@@ -249,7 +249,7 @@ func TestTraceWriter_NoStorageRootCountsDiscardedEvents(t *testing.T) {
 func TestTraceWriter_GateConfigurationPublishedAtConstruction(t *testing.T) {
 	frame := ingestFrame(t.TempDir(), nil)
 	l := NewTraceLoop(frame, ingestCfg(map[string]any{configuration.KeyTraceLevel: "minimal"}))
-	if !frame.TraceEnabled || frame.TraceLevel != "minimal" {
+	if !frame.TraceEnabled || frame.TraceLevel != configuration.ValueConfigTraceLevelIntentions {
 		t.Fatalf("gate config not published by NewTraceLoop: enabled=%v level=%q", frame.TraceEnabled, frame.TraceLevel)
 	}
 

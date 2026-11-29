@@ -17,6 +17,7 @@
 import type { StructureNode } from "../../../../Brique_Substrate/capability/typed.ts";
 import type { MeaningDescriptor } from "../../../../Brique_Substrate/capability/typed.ts";
 import type { ReadStructurePayload } from "../../../../Brique_Substrate/capability/typed.ts";
+import { NATIVE_CAPACITIES } from "../../../../Brique_Substrate/capability/nativeCapacityCatalog.generated.js";
 
 export type { MeaningDescriptor };
 
@@ -34,6 +35,8 @@ export type ElementItem = {
   kind: ElementKind;
   name: string;
   key: string;
+  capacitySource?: "declared" | "native";
+  capacityFamily?: string;
 };
 
 export type ElementGroup = {
@@ -49,6 +52,14 @@ export type ElementSelectionRequest = {
 export type TargetOpeningRequest = {
   element: ElementItem;
 };
+
+export const ENGINE_CAPACITY_ITEMS: ElementItem[] = NATIVE_CAPACITIES.map((capacity) => ({
+  kind: "capacity",
+  name: capacity.name,
+  key: `engine://${capacity.family}/${capacity.name}`,
+  capacitySource: "native",
+  capacityFamily: capacity.family,
+}));
 
 const ELEMENT_KIND_ORDER: ElementKind[] = [
   "document",
@@ -80,7 +91,7 @@ export function extractElementGroups(root: StructureNode): ElementGroup[] {
   collectElements(root, buckets);
 
   return ELEMENT_KIND_ORDER
-    .filter((k) => buckets[k].length > 0)
+    .filter((k) => k === "capacity" || buckets[k].length > 0)
     .map((k) => ({ kind: k, label: ELEMENT_KIND_LABELS[k], items: buckets[k] }));
 }
 
@@ -97,6 +108,7 @@ function collectElements(
         kind,
         name: rawName,
         key: child.path ?? child.id ?? child.name,
+        ...(kind === "capacity" ? { capacitySource: "declared" as const } : {}),
       });
     } else if (child.kind !== "context") {
       collectElements(child, buckets);

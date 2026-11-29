@@ -1,0 +1,34 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "logical_deduction",
+    "description": "Defines a deductive reasoning problem: explicit facts, positive inference rules and a query, in a finite, function-free, positive fragment whose answers are what the rules entail from the facts.",
+    "cognition": {
+      "reasoning": {
+        "method": "deduction",
+        "nature": "formal",
+        "representation": ["relational_facts", "inference_rules"],
+        "properties": ["recursive", "transitive", "multiple_solutions"]
+      }
+    }
+  },
+  "functional": {
+    "facts": [],
+    "_facts_note": "Required, possibly empty. List of Fact = { relation, arguments }: relation a nonempty string; arguments a list of Constants only (no variable). A fact is an explicit assertion, not a guess.",
+    "rules": [],
+    "_rules_note": "Required, possibly empty. List of Rule = { conclusion: Atom, conditions: nonempty list of Atom }. The conditions are a conjunction; several rules for the same conclusion are alternative sufficient conditions. Every variable of the conclusion occurs in the conditions. A recursive rule is allowed, with or without a base fact.",
+    "query": {
+      "conditions": [],
+      "_conditions_note": "Required, nonempty. List of Atom: a conjunction.",
+      "return": [],
+      "_return_note": "Required, possibly empty. List of variable names, each occurring in the conditions and listed once. Empty: an existential yes/no question, even if the conditions hold variables."
+    },
+    "_query_note": "Required. What the caller wants to determine.",
+    "_atom_note": "Atom = { relation, arguments }: relation a nonempty string, case-sensitive; arguments a list of Argument; every relation has one arity, at least 1, in the whole problem; a relation used in conditions is defined by a fact or a rule conclusion (no declaration of a known empty relation exists in this version).",
+    "_argument_note": "Argument = Constant | Variable. Constant = a string or a JSON integer (never a boolean, a float or null; the integer 1 and the string \"1\" are different constants). Variable = { variable: nonempty string }, a case-sensitive symbolic label scoped to its rule or to the query; the string \"X\" is a constant, { \"variable\": \"X\" } a variable.",
+    "_grammar_note": "All objects are closed: no other field is admitted. Strings are data, never source code. The native gabarit cannot state the unions and closed shapes of this grammar: it is enforced by logic.validate, not by the engine. Bounds: at most 20000 atoms, arity at most 32, 64 conditions per rule or query, 1000 characters per string, integers of at most 18 digits."
+  },
+  "subjective": {}
+}

@@ -1,0 +1,22 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "substance_framing": "bytes"
+  },
+  "objective": {
+    "name": "constraint_problem_evaluate",
+    "description": "Disposition of the evaluation step of constraint.prepare: how a validated candidate is judged for its fidelity to the original problem and objective, without solving or rewriting it.",
+    "cognition": {
+      "evaluation": {
+        "method": "semantic_fidelity",
+        "target": "constraint_problem"
+      }
+    }
+  },
+  "functional": {
+    "format": "txt"
+  },
+  "subjective": {}
+}

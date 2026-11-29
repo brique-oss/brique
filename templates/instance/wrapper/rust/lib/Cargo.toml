@@ -1,0 +1,29 @@
+# Copyright 2026 Nicolas Cassan
+# Licensed under the Apache License, Version 2.0.
+#
+# The generic Rust wrapper runtime, shared by every Rust wrapper of the instance
+# (<instance>/wrapper/rust/lib). A wrapper references it by path from its own
+# Cargo.toml; it is never copied.
+
+[package]
+name = "brique-wrapper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+description = "Brique wrapper runtime for Rust"
+publish = false
+
+[lib]
+name = "brique_wrapper"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# preserve_order: an object keeps the order of its keys, as in Python (the JSON text a provider or a Matter receives)
+serde_json = { version = "1", features = ["preserve_order"] }
+# HTTP and HTTPS for the data plane of Matter leases, with the certificates of the system as the other runtimes
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }

@@ -23,7 +23,7 @@ Contexts nest within one another, and every element carries meaning. A shared se
 
 ## An executable world
 
-A Go engine executes this architecture. Capacities are resolved as DSL compositions or through wrappers written in Python, Go or C++, and each execution can be recorded as a Trace. Instances communicate over signed HTTPS, under a security policy administered with Brique Sec.
+A Go engine brings this architecture into operation. It routes Intentions to situated Capacities, executes DSL compositions and delegates conventional computation through Wrappers; ready-made Wrapper libraries are provided for Python, Go, C++ and Rust. Instances communicate over signed HTTPS, under a security policy administered with Brique Sec.
 
 The bundled agentic environment, itself built with Brique, provides **Pilots** and **Continuities**: language models inhabit this world through situated, persistent cognitive activities. External agents reach it through MCP.
 

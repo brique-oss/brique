@@ -1,0 +1,31 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "constraint_problem",
+    "description": "Defines a constraint problem: typed variables, Boolean and linear numerical constraints, and either objectives to optimize or a property to verify, in a fragment whose answers are a feasible model, an optimum or a counterexample.",
+    "cognition": {
+      "reasoning": {
+        "method": "constraint_resolution",
+        "nature": "formal",
+        "representation": ["typed_variables", "logical_constraints", "numerical_constraints"],
+        "properties": ["satisfiability", "optimization", "counterexample"]
+      }
+    }
+  },
+  "functional": {
+    "variables": [],
+    "_variables_note": "Required, possibly empty. List of VariableDeclaration = { name, type }: name a nonempty string, unique among the variables; type integer | real | boolean.",
+    "constraints": [],
+    "_constraints_note": "Required, possibly empty. List of Constraint = { id, expression }: id a nonempty string, unique among the constraints; expression a Boolean Expression. Constraints may be incompatible: validation never tests satisfiability.",
+    "objectives": [],
+    "_objectives_note": "Optional. List of Objective = { direction: minimize | maximize, expression: a numeric Expression }, lexicographic in the order given; absent or empty: no optimization. Never together with a property.",
+    "property": [],
+    "_property_note": "Optional. A Boolean Expression to verify: does it follow from the constraints? It is not an assumption. Absent: no verification. Never together with nonempty objectives.",
+    "_expression_note": "Expression = an integer | a boolean | { rational: \"<n>/<d>\" } (an exact signed numerator over a positive denominator, never a float) | { variable: <declared name> } | { operator, arguments: [Expression] }.",
+    "_operators_note": "add (>= 2, numeric), subtract (2, numeric), multiply (2, numeric, at least one argument a numeric constant: linear only), equal and not_equal (2, both Boolean or both numeric), greater_than, greater_or_equal, less_than, less_or_equal (2, numeric), and, or (>= 2, Boolean), not (1, Boolean), implies (2, Boolean), if_then_else (3: a Boolean condition and two branches of compatible type). Integer and real mix by promotion to real; a Boolean is never a number.",
+    "_grammar_note": "All objects are closed: no other field is admitted. Names are symbols, never executable expressions. The native gabarit cannot state the unions and recursion of this grammar: it is enforced by constraint.validate, not by the engine. Bounds: at most 1000 variables and 2000 constraints, 20000 expression nodes, a nesting depth of 64, integers and rational terms of at most 40 digits, names of at most 200 characters."
+  },
+  "subjective": {}
+}

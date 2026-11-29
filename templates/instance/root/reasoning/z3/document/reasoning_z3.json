@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "kind": "document",
+    "ref": "",
+    "file": "document/reasoning_z3.md"
+  },
+  "objective": {
+    "name": "reasoning_z3",
+    "description": "Specification of the formal constraint resolution resource: the form of problem constraint_problem, its deterministic validation and resolution by Z3, and the Capacity pilot constraint.prepare that formalizes a problem into it."
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "source_kind": "local",
+    "mime_type": "text/markdown"
+  },
+  "subjective": {}
+}

@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "file": "document/agentic_memory.md",
+    "kind": "document",
+    "ref": ""
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "objective": {
+    "description": "Design and implementation of agentic memory, V1: experiences crystallised by pilots as situated, associated and semantically qualified Documents, read at three depths, through four deterministic capacities (memory.prepare, memory.memorize, memory.perceive, memory.read) and automatic evocation.",
+    "name": "agentic_memory"
+  },
+  "subjective": {}
+}

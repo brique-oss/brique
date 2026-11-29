@@ -1,0 +1,41 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "requirement_evocation",
+    "description": "Defines one Requirement as a perception presents it: its reference, its evocation, its status and why it was found for the situation."
+  },
+  "functional": {
+    "requirement": {
+      "schema_ref": "element_ref"
+    },
+    "_requirement_note": "Required. The Requirement Document (element_kind document).",
+    "evocation": [],
+    "_evocation_note": "Required. The stored evocation, unchanged.",
+    "status": [
+      "open",
+      "satisfied",
+      "obsolete"
+    ],
+    "_status_note": "Required. The status of the Requirement as its descriptor says it when the perception reads it.",
+    "matched_by": {
+      "context": [
+        true,
+        false
+      ],
+      "_context_note": "Required. True when the Requirement is located in one of the Contexts of the situation (or the scope is the world).",
+      "elements": {
+        "schema_ref": "element_ref",
+        "cardinality": "many"
+      },
+      "_elements_note": "Required, possibly empty. The elements of the situation the Requirement is associated with.",
+      "semantic": [
+        true,
+        false
+      ],
+      "_semantic_note": "Required. True when semantic filters were given and the Requirement satisfies them."
+    }
+  },
+  "subjective": {}
+}

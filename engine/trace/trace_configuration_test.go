@@ -44,8 +44,8 @@ func TestParseTraceCfg_N0_TCFG_03_04_EnabledParsing(t *testing.T) {
 
 func TestParseTraceCfg_N0_TCFG_05_06_LevelParsing(t *testing.T) {
 	cfgSet := ParseTraceCfg(map[string]any{configuration.KeyTraceLevel: "minimal"})
-	if cfgSet.Level != "minimal" {
-		t.Fatalf("Level = %q, want minimal", cfgSet.Level)
+	if cfgSet.Level != configuration.ValueConfigTraceLevelIntentions {
+		t.Fatalf("Level = %q, want intentions", cfgSet.Level)
 	}
 
 	cfgEmpty := ParseTraceCfg(map[string]any{configuration.KeyTraceLevel: ""})
@@ -56,6 +56,16 @@ func TestParseTraceCfg_N0_TCFG_05_06_LevelParsing(t *testing.T) {
 	cfgInvalid := ParseTraceCfg(map[string]any{configuration.KeyTraceLevel: 1})
 	if cfgInvalid.Level != "normal" {
 		t.Fatalf("non-string level should keep default normal, got %q", cfgInvalid.Level)
+	}
+
+	cfgUnknown := ParseTraceCfg(map[string]any{configuration.KeyTraceLevel: "verbose"})
+	if cfgUnknown.Level != configuration.ValueConfigTraceLevelNormal {
+		t.Fatalf("unknown level should keep default normal, got %q", cfgUnknown.Level)
+	}
+
+	cfgPayloads := ParseTraceCfg(map[string]any{configuration.KeyTracePayloads: true})
+	if !cfgPayloads.Payloads {
+		t.Fatal("payloads=true was not parsed")
 	}
 }
 
@@ -115,6 +125,7 @@ func TestParseTraceCfg_N0_TCFG_10_FullValidOverride(t *testing.T) {
 	cfg := ParseTraceCfg(map[string]any{
 		configuration.KeyTraceEnabled:  true,
 		configuration.KeyTraceLevel:    "debug",
+		configuration.KeyTracePayloads: true,
 		configuration.KeyTraceInCap:    77,
 		configuration.KeyTraceRingCap:  88,
 		configuration.KeyTraceFlushN:   99,
@@ -122,7 +133,7 @@ func TestParseTraceCfg_N0_TCFG_10_FullValidOverride(t *testing.T) {
 		configuration.KeyTraceSegMax:   222,
 	})
 
-	if !cfg.Enabled || cfg.Level != "debug" {
+	if !cfg.Enabled || cfg.Level != "debug" || !cfg.Payloads {
 		t.Fatalf("expected Enabled=true and Level=debug, got enabled=%v level=%q", cfg.Enabled, cfg.Level)
 	}
 	if cfg.InChanCapacity != 77 || cfg.RingCapacity != 88 || cfg.FlushEveryN != 99 || cfg.FlushEveryInterval != 111 || cfg.SegmentMaxBytes != 222 {
@@ -134,6 +145,9 @@ func assertDefaultTraceCfg(t *testing.T, cfg TraceCfg) {
 	t.Helper()
 	if cfg.Enabled {
 		t.Fatalf("default Enabled should be false")
+	}
+	if cfg.Payloads {
+		t.Fatal("default Payloads should be false")
 	}
 	if cfg.Level != "normal" {
 		t.Fatalf("default Level = %q, want normal", cfg.Level)

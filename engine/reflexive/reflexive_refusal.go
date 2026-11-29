@@ -32,6 +32,7 @@ import (
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/junction"
 	"brique_engine/engine/security/refusal"
+	"brique_engine/engine/shared"
 )
 
 // itemSpec describes a capacity whose request is a list of elements.
@@ -41,6 +42,9 @@ type itemSpec struct {
 	// entry builds the answer for an element that is refused, in the shape the
 	// handler itself uses for an element it did not find.
 	entry func(item map[string]any) map[string]any
+	// total: the answer also counts its entries in total, which must count the
+	// refused ones too.
+	total bool
 }
 
 var reflexiveItemSpecs = map[string]itemSpec{
@@ -51,6 +55,11 @@ var reflexiveItemSpecs = map[string]itemSpec{
 			circulation.KeyOK: false, circulation.KeyElementKind: kind, circulation.KeyElementName: name,
 			circulation.KeyError: refusal.ItemError(),
 		}
+	}},
+	// read.document answers an absent document { ok:false, name, error }.
+	"read.document": {key: circulation.KeyItems, total: true, entry: func(item map[string]any) map[string]any {
+		name, _ := item[circulation.KeyName].(string)
+		return map[string]any{circulation.KeyOK: false, circulation.KeyName: shared.FoldElementName(name), circulation.KeyError: refusal.ItemError()}
 	}},
 	"edit.create":        {key: circulation.KeyItems, entry: editEntry},
 	"edit.delete":        {key: circulation.KeyItems, entry: editEntry},
@@ -218,6 +227,9 @@ func (l *ReflexiveLoop) finalizeExternalResponse(msg *circulation.Message) {
 	}
 	payload := shallowCopyParams(msg.Response.Payload)
 	payload[circulation.KeyResult] = merged
+	if _, counted := payload[circulation.KeyTotal]; counted {
+		payload[circulation.KeyTotal] = len(merged)
+	}
 	msg.Response.Payload = payload
 }
 
@@ -270,7 +282,11 @@ func (l *ReflexiveLoop) answerAllRefused(delivery junction.Delivery, denied []de
 	for _, item := range denied {
 		entries = append(entries, item.entry)
 	}
-	l.emitResponseOK(message.Intention, map[string]any{circulation.KeyResult: entries})
+	answer := map[string]any{circulation.KeyResult: entries}
+	if reflexiveItemSpecs[message.Intention.To.Cap].total {
+		answer[circulation.KeyTotal] = len(entries)
+	}
+	l.emitResponseOK(message.Intention, answer)
 }
 
 // allRefused: the door took every element out of a list-shaped request.

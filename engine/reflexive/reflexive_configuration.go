@@ -48,18 +48,27 @@ const (
 	keyReflexiveProjectionConns = "projection_max_conns"
 )
 
+// Defaults of the automatic maintenance of the meaning projection (root only).
+const (
+	DefaultProjectionSyncInterval   = 5 * time.Second
+	DefaultProjectionVerifyInterval = 5 * time.Minute
+)
+
 type ReflexiveCfg struct {
 	// ProjectionSyncInterval > 0 makes the root keep the meaning projection
 	// up to date by itself: every interval it applies the changes found on
-	// disk (see syncProjection). 0 (default) leaves the projection to explicit
+	// disk (see syncProjection). Default: DefaultProjectionSyncInterval when the
+	// key is absent; an explicit 0 leaves the projection to explicit
 	// meaning.rebuild / meaning.update calls.
 	ProjectionSyncInterval time.Duration
 	// ProjectionVerifyInterval > 0 adds a slower full pass that does not trust
 	// directory timestamps (detects in-place edits that keep a directory's
 	// mtime). It only has effect together with ProjectionSyncInterval.
+	// Default: DefaultProjectionVerifyInterval when absent; an explicit 0 turns it off.
 	ProjectionVerifyInterval time.Duration
 	// ProjectionSyncOnEdit makes the root refresh the projection right after
-	// any context's reflexive edit.* capacity changed a descriptor.
+	// any context's reflexive edit.* capacity changed a descriptor. Default: true
+	// when absent; an explicit false turns it off.
 	ProjectionSyncOnEdit bool
 
 	// MaxHandlers is how many requests run at once (0: defaultMaxHandlers).
@@ -123,22 +132,28 @@ type ReflexiveCfg struct {
 // Contract:
 // - Returns exactly one `ReflexiveCfg`.
 // - Emits no response, trace, or outbound message.
-// - When `engineCfg` is nil, returns the zero-value `ReflexiveCfg`.
+// - When `engineCfg` is nil, returns the defaults (projection kept current: sync 5 s, verify 5 min, on edit).
 // - Reads each setting only as the type it expects; a value of another type is ignored.
 
 func ParseReflexiveCfg(engineCfg map[string]any) ReflexiveCfg {
-	cfg := ReflexiveCfg{}
+	// The projection keeps itself current by default (only the root acts on these): an absent key takes its default,
+	// an explicit 0 / false turns the mechanism off.
+	cfg := ReflexiveCfg{
+		ProjectionSyncInterval:   DefaultProjectionSyncInterval,
+		ProjectionVerifyInterval: DefaultProjectionVerifyInterval,
+		ProjectionSyncOnEdit:     true,
+	}
 	if engineCfg == nil {
 		return cfg
 	}
 
-	if v, ok := engineCfg[configuration.KeyProjectionSyncIntervalMs].(float64); ok && v > 0 {
+	if v, ok := engineCfg[configuration.KeyProjectionSyncIntervalMs].(float64); ok && v >= 0 {
 		cfg.ProjectionSyncInterval = time.Duration(v) * time.Millisecond
 	}
 	if v, ok := engineCfg[configuration.KeyProjectionSyncOnEdit].(bool); ok {
 		cfg.ProjectionSyncOnEdit = v
 	}
-	if v, ok := engineCfg[configuration.KeyProjectionVerifyIntervalMs].(float64); ok && v > 0 {
+	if v, ok := engineCfg[configuration.KeyProjectionVerifyIntervalMs].(float64); ok && v >= 0 {
 		cfg.ProjectionVerifyInterval = time.Duration(v) * time.Millisecond
 	}
 	if v, ok := engineCfg[keyReflexiveMaxHandlers].(float64); ok && v > 0 {

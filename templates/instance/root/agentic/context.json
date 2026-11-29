@@ -3,7 +3,9 @@
     "children_list": [
       "pilot",
       "prompt",
-      "test"
+      "test",
+      "memory",
+      "requirement"
     ],
     "ctx_ext_name": "",
     "ctx_name": "agentic",
@@ -17,7 +19,7 @@
               "egress_enabled": true,
               "idle_timeout_ms": 0,
               "ingress_enabled": true,
-              "path": "/wrapper/agentic_core",
+              "path": "/wrapper/agentic_core_python",
               "read_limit": 0,
               "read_timeout_ms": 0,
               "request_timeout_ms": 0,
@@ -28,7 +30,27 @@
               "write_timeout_ms": 0
             },
             "driver": "ws",
-            "name": "agentic_core",
+            "name": "agentic_core_python",
+            "type": "wrapper"
+          },
+          {
+            "config": {
+              "allow_any_origin": false,
+              "egress_enabled": true,
+              "idle_timeout_ms": 0,
+              "ingress_enabled": true,
+              "path": "/wrapper/agentic_core_rust",
+              "read_limit": 0,
+              "read_timeout_ms": 0,
+              "request_timeout_ms": 0,
+              "tls_cert_file": "",
+              "tls_insecure_skip_verify": false,
+              "tls_key_file": "",
+              "tls_server_name": "",
+              "write_timeout_ms": 0
+            },
+            "driver": "ws",
+            "name": "agentic_core_rust",
             "type": "wrapper"
           },
           {
@@ -43,7 +65,8 @@
           }
         ],
         "wrapper_boundary": [
-          "agentic_core"
+          "agentic_core_python",
+          "agentic_core_rust"
         ]
       },
       "execution": {
@@ -59,7 +82,7 @@
               ],
               "env": {
                 "BRIQUE_QUEUE_LIMIT": "4096",
-                "BRIQUE_WRAPPER_NAME": "agentic_core"
+                "BRIQUE_WRAPPER_NAME": "agentic_core_python"
               },
               "env_name": "env1",
               "log": {
@@ -78,7 +101,48 @@
             "watch": [
               "../../../../wrapper/python/lib"
             ],
-            "wrapper_name": "agentic_core"
+            "wrapper_name": "agentic_core_python"
+          },
+          {
+            "wrapper_name": "agentic_core_rust",
+            "mode": "compiled",
+            "ready_timeout_ms": 5000,
+            "stop_timeout_ms": 1000,
+            "build": {
+              "shell": true,
+              "timeout_ms": 600000,
+              "artifact": "agentic_core_rust",
+              "artifact_kind": "file",
+              "cmd": [
+                "cargo build --release --quiet --locked --target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\" && cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/agentic_core_rust\" \"$BRIQUE_WRAPPER_BUILD_DIR/agentic_core_rust\""
+              ],
+              "watch": [
+                "../../../../wrapper/rust/lib",
+                "../../memory/code/agentic_core_rust",
+                "../../requirement/code/agentic_core_rust",
+                "../../schema"
+              ]
+            },
+            "run": {
+              "cmd": [
+                "./agentic_core_rust"
+              ],
+              "shell": false,
+              "env": {
+                "BRIQUE_QUEUE_LIMIT": "4096",
+                "BRIQUE_WRAPPER_NAME": "agentic_core_rust"
+              },
+              "log": {
+                "enabled": false
+              },
+              "secrets": [
+                {
+                  "name": "mcp_authority_key",
+                  "env": "MCP_AUTHORITY_KEY",
+                  "optional": true
+                }
+              ]
+            }
           }
         ]
       },
@@ -88,7 +152,8 @@
         "enabled": false,
         "flush_every_interval": 1000,
         "flush_every_n": 256,
-        "level": "minimal",
+        "level": "intentions",
+        "payloads": false,
         "ring_capacity": 8192,
         "segment_max_bytes": 16777216
       }

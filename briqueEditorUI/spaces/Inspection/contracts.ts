@@ -19,6 +19,7 @@ export type InspectionTarget = {
   elementKind: string;
   elementName: string;
   sourcePath?: string;
+  capacitySource?: "declared" | "native";
 };
 
 export type InspectionDisplayMode = "expanded" | "collapsed";
@@ -38,6 +39,10 @@ export type SemanticBrowseState =
   | { kind: "ready"; items: SemanticBrowseItem[] }
   | { kind: "error"; message: string };
 
+export function objectiveNameContainsPattern(query: string): string {
+  return `%${query.trim()}%`;
+}
+
 export type ReflexiveMeaningSections = {
   brique?: unknown;
   objective?: unknown;
@@ -49,7 +54,7 @@ export type InspectionReadResult = ReflexiveMeaningSections;
 
 export type InspectionReadState = {
   target: InspectionTarget | undefined;
-  capability: "read.meaning" | "matter.read" | "structure.read" | undefined;
+  capability: "read.meaning" | "read.capacity" | "matter.read" | "structure.read" | undefined;
   result: InspectionReadResult | undefined;
   loading: boolean;
   error: string | undefined;

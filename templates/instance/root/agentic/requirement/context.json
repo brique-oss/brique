@@ -1,0 +1,36 @@
+{
+  "brique": {
+    "children_list": [],
+    "ctx_ext_name": "",
+    "ctx_name": "requirement",
+    "ctx_version": "1",
+    "engine_config": {
+      "communication": {},
+      "execution": {
+        "default_invoke_timeout_ms": 0
+      },
+      "matter": {
+        "inline_max_bytes": 262144,
+        "lease_ttl_ms": 30000,
+        "max_upload_bytes": 268435456
+      },
+      "reflexive": {},
+      "trace": {
+        "enabled": false,
+        "flush_every_interval": 1000,
+        "flush_every_n": 256,
+        "level": "intentions",
+        "payloads": false,
+        "ring_capacity": 8192,
+        "segment_max_bytes": 16777216
+      }
+    },
+    "engine_version": "0.0.0"
+  },
+  "objective": {
+    "name": "requirement",
+    "description": "Agentic requirements: the capacities that prepare, emit, perceive, read and resolve the Requirements (requirement.prepare, requirement.emit, requirement.perceive, requirement.read, requirement.resolve), their schemas and their design. They are served by the wrappers of /root/agentic (agentic_core_python, agentic_core_rust); the Requirements themselves are Documents of the Contexts responsible for the needs they express."
+  },
+  "functional": {},
+  "subjective": {}
+}

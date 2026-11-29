@@ -1430,27 +1430,25 @@ func (l *ReflexiveLoop) capReadDocument(msg circulation.Message) {
 	in := msg.Intention
 
 	// -----------------------------
-	// 1) Refuse external instance callers for now
+	// 1) The caller: another instance never receives a path of this machine and
+	//    always receives the content (read.document.json). The door has already
+	//    decided each document on its own (reflexiveItemSpecs).
 	// -----------------------------
-	fromCtx := strings.TrimSpace(string(in.From.Context))
-	if strings.HasPrefix(fromCtx, "@ext_") {
-		l.emitResponseError(errorResp(
-			in,
-			circulation.ValueCodeRefused,
-			map[string]any{
-				circulation.KeyReason: "external_instance_not_supported",
-				"from_context":        fromCtx,
-			},
-			"external instance callers are not supported yet",
-		))
-		return
+	external := strings.HasPrefix(strings.TrimSpace(string(in.From.Context)), "@ext_")
+	wantData := external
+	if in.Params != nil {
+		if asked, _ := in.Params[circulation.KeyData].(bool); asked {
+			wantData = true
+		}
 	}
 
 	// -----------------------------
 	// 2) Parse params
 	// -----------------------------
 	type reqItem struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Range    any
+		HasRange bool
 	}
 	var items []reqItem
 
@@ -1464,7 +1462,8 @@ func (l *ReflexiveLoop) capReadDocument(msg circulation.Message) {
 					continue
 				}
 				name, _ := m[circulation.KeyName].(string)
-				items = append(items, reqItem{Name: shared.FoldElementName(name)})
+				rangeRaw, hasRange := m[circulation.KeyDataRange]
+				items = append(items, reqItem{Name: shared.FoldElementName(name), Range: rangeRaw, HasRange: hasRange})
 			}
 		}
 	}
@@ -1497,10 +1496,11 @@ func (l *ReflexiveLoop) capReadDocument(msg circulation.Message) {
 		Ref  string `json:"ref,omitempty"` // external ref/uri (for ref)
 	}
 	type outItem struct {
-		Ok     bool      `json:"ok"`
-		Name   string    `json:"name"`
-		Target outTarget `json:"target,omitempty"`
-		Error  *outErr   `json:"error,omitempty"`
+		Ok     bool       `json:"ok"`
+		Name   string     `json:"name"`
+		Target *outTarget `json:"target,omitempty"` // absent on failure: a missing and a refused document answer alike
+		Error  *outErr    `json:"error,omitempty"`
+		Data   any        `json:"data,omitempty"`
 	}
 
 	readJSONFile := func(abs string) (map[string]any, error) {
@@ -1640,11 +1640,26 @@ func (l *ReflexiveLoop) capReadDocument(msg circulation.Message) {
 			continue
 		}
 
-		results = append(results, outItem{
-			Ok:     true,
-			Name:   reqName,
-			Target: tgt,
-		})
+		item := outItem{Ok: true, Name: reqName, Target: &tgt}
+		if wantData && tgt.Kind == circulation.ValueLocal {
+			want, rangeErr := parseDocumentRange(it.Range, it.HasRange)
+			var data map[string]any
+			if rangeErr == nil {
+				data, rangeErr = documentData(tgt.Abs, want)
+			}
+			if rangeErr != nil {
+				results = append(results, outItem{Ok: false, Name: reqName, Error: &outErr{
+					Code: circulation.ValueCodeInvalid, Message: rangeErr.Error(),
+					Details: map[string]any{circulation.KeyReason: "invalid_request"},
+				}})
+				continue
+			}
+			item.Data = data
+		}
+		if external {
+			item.Target.Abs = "" // a path of this machine means nothing to another instance
+		}
+		results = append(results, item)
 	}
 
 	l.emitResponseOK(in, map[string]any{
@@ -1748,15 +1763,18 @@ func (l *ReflexiveLoop) capReadState(msg circulation.Message) {
 	if include[circulation.KeyTrace] {
 		enabled := false
 		level := configuration.ValueConfigTraceLevelNormal
+		payloads := false
 		if l.frame != nil {
 			enabled = l.frame.TraceEnabled
+			payloads = l.frame.TracePayloads
 			if strings.TrimSpace(l.frame.TraceLevel) != "" {
 				level = l.frame.TraceLevel
 			}
 		}
 		payload[circulation.KeyTrace] = map[string]any{
-			configuration.KeyTraceEnabled: enabled,
-			configuration.KeyTraceLevel:   level,
+			configuration.KeyTraceEnabled:  enabled,
+			configuration.KeyTraceLevel:    level,
+			configuration.KeyTracePayloads: payloads,
 		}
 	}
 

@@ -23,7 +23,7 @@ These live in `root/context.json` and each context's `context.json`. The engine 
 
 ## 2. Wrapper library settings
 
-These are settings of the wrapper library, shared by every wrapper of the instance and identical in the Python, Go and C++ runtimes. They are set in wrapper `run.env` inside `context.json`. The table is generated from `wrapper/vectors/settings.json` (`python3 -m wrapper.settings table settings.json`, from `wrapper/python/lib`); an invalid value of a **strict** setting stops the wrapper at start, of a **tolerant** one it is ignored. `Wrapper.md` §14.1.3 describes them.
+These are settings of the wrapper library, shared by every wrapper of the instance and identical in the Python, Go, C++ and Rust runtimes. They are set in wrapper `run.env` inside `context.json`. The table is generated from `wrapper/vectors/settings.json` (`python3 -m wrapper.settings table settings.json`, from `wrapper/python/lib`); an invalid value of a **strict** setting stops the wrapper at start, of a **tolerant** one it is ignored. `Wrapper.md` §14.1.3 describes them.
 
 | Variable | Default | Min. | Unit | Invalid value | What it sets |
 |---|---|---|---|---|---|
@@ -45,7 +45,7 @@ What measurements showed:
 
 | Setting | Measurement |
 |---|---|
-| `BRIQUE_MAX_CONCURRENCY` | Response waits yield their slot, and so do waits for a critical-section lock or the inference window; slots were not the bottleneck of `agentic_core`. `llm_llm` sets **64**: an inference holds its slot for the whole HTTP call to the provider, and the 17th simultaneous inference was refused "busy" |
+| `BRIQUE_MAX_CONCURRENCY` | Response waits yield their slot, and so do waits for a critical-section lock or the inference window; slots were not the bottleneck of `agentic_core`. `llm_core_python` and `llm_core_rust` set **64**: an inference holds its slot for the whole HTTP call to the provider, and the 17th simultaneous inference was refused "busy" |
 | `BRIQUE_QUEUE_LIMIT` | 256, overridden to **4096 in `root/agentic/context.json`** after the next engine restart. 272 equals 16 + 256: at 300 concurrent sends, 28 were refused as `busy` and wake-ups were lost. At 4096, 400 concurrent sends pass |
 | `BRIQUE_BUSY_*` | the retry of a call refused "busy" moved from `agentic_core` to the library: same defaults (8 attempts, 20 ms doubled up to 1 s, factor from 0.5 to 1.5). A wake-up insists longer (`BRIQUE_AGENTIC_WAKE_ATTEMPTS`) |
 | `BRIQUE_CAS_*` | a read-recompute-write that loses the race starts again after a random pause; the `continuities` Structure is no longer written by racing, since a short lock serializes the writers of the wrapper, so these settings now cover external writers |

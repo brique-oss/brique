@@ -1,0 +1,20 @@
+# Copyright 2026 Nicolas Cassan
+# Licensed under the Apache License, Version 2.0.
+#
+# The LLM capacities in Rust: the same capacities, the same answers and the same errors as code/llm_core_python, checked by the
+# shared corpus root/llm/vectors/llm_adapters.json. A capacity runs here when its descriptor names the wrapper llm_core_rust.
+
+[package]
+name = "llm_core_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "llm_core_rust"
+path = "main.rs"
+
+[dependencies]
+brique-wrapper = { path = "../../../../wrapper/rust/lib" }
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }

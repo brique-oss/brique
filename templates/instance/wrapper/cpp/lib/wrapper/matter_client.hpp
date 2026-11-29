@@ -316,7 +316,7 @@ public:
                 static_cast<int>(attempt), random, setting_value("BRIQUE_CAS_PAUSE_BASE_MS"), setting_value("BRIQUE_CAS_PAUSE_CAP_MS"))));
         }
         throw CallError("conflict", "revision conflicts on " + matter_id + " exhausted " + std::to_string(attempts) + " attempts",
-                        "{\"reason\":\"concurrency_failure\",\"matter_id\":" + json::quote(matter_id) + "}");
+                        "{\"reason\":\"concurrency_failure\",\"what\":" + json::quote(matter_id) + ",\"attempts\":" + std::to_string(attempts) + "}");
     }
 
 private:

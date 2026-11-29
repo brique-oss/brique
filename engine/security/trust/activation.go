@@ -191,6 +191,13 @@ func (runtime *Runtime) AuthorizeCapability(admission Admission, contextPath, fa
 		current.AuthorizeCapability(currentAdmission, contextPath, family, name)
 }
 
+// AuthorizeSend applies the two-snapshot intersection to the send right: the peer
+// must be granted in the snapshot that admitted the call and in the active one.
+func (runtime *Runtime) AuthorizeSend(admission Admission, peer string) bool {
+	current, currentAdmission, ok := runtime.currentAdmission(admission)
+	return ok && admission.snapshot.AuthorizeSend(admission, peer) && current.AuthorizeSend(currentAdmission, peer)
+}
+
 // AuthorizeVerb applies the same two-snapshot intersection to one verb.
 func (runtime *Runtime) AuthorizeVerb(admission Admission, contextPath, verb string) bool {
 	current, currentAdmission, ok := runtime.currentAdmission(admission)

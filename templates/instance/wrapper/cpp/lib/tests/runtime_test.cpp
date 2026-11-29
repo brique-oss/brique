@@ -582,7 +582,12 @@ static void run() {
         try {
             client.update("m1", [](const std::string&, std::string&) -> std::optional<std::string> { return std::string("{\"x\":1}"); });
             assert(false);
-        } catch (const wrapper::CallError& e) { assert(wrapper::cause_of(e).empty() && e.reason() == "concurrency_failure"); }
+        } catch (const wrapper::CallError& e) {
+            // the same error in every runtime: conflict, concurrency_failure, what and attempts
+            assert(wrapper::cause_of(e).empty() && e.reason() == "concurrency_failure" && e.code() == "conflict");
+            assert(std::string(e.what()) == "revision conflicts on m1 exhausted 3 attempts");
+            assert(wrapper::json::string_field(e.details(), "what") == "m1" && e.details().find("\"attempts\":3") != std::string::npos);
+        }
         ::unsetenv("BRIQUE_CAS_ATTEMPTS");
         ::unsetenv("BRIQUE_CAS_PAUSE_BASE_MS");
     }
@@ -698,6 +703,40 @@ static void run_running() {
     assert(seen >= 4);
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     assert(count == seen);   // the heartbeat stopped with the scope
+}
+
+
+// A call keeps the references of its result; the ones the capacity resolves are forgotten, the others are released when it ends.
+// What the emission of a parameter posted is told apart from a reference the caller gave (Wrapper.md §17.3).
+static void run_call_releases() {
+    assert(wrapper::Runtime::posted_by("{\"@file\":\"/x\",\"format\":\"json\"}", "{\"@file\":\"/x\",\"format\":\"json\"}").empty());
+    assert(wrapper::Runtime::posted_by("\"big\"", "{\"@file\":\"/x\",\"format\":\"json\"}").size() == 1);
+    assert(wrapper::Runtime::posted_by("[\"a\",\"big\",{\"@file\":\"/y\",\"format\":\"json\"}]",
+                                       "[\"a\",{\"@file\":\"/x\",\"format\":\"json\"},{\"@file\":\"/y\",\"format\":\"json\"}]").size() == 1);
+
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_call_releases_" + wrapper::new_id());
+    std::filesystem::create_directories(dir);
+    { std::ofstream(dir / "context.json") << "{}"; }
+    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
+    setenv("BRIQUE_CTX_ID", "/root", 1);
+    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    wrapper::Runtime runtime;
+    runtime.register_bindings(wrapper::BindingsFragment{});
+    const std::string read = runtime.post_file("\"read\"");
+    const std::string unread = runtime.post_file("\"unread\"");
+    const std::string listed = runtime.post_file("\"listed\"");
+    {
+        wrapper::ExecutionContext scope;
+        scope.held_results = std::make_shared<std::vector<std::string>>();
+        const wrapper::ExecutionContextGuard guard(scope);
+        runtime.hold_result("{\"a\":" + read + ",\"b\":" + unread + ",\"c\":[1," + listed + "],\"d\":\"plain\"}");
+        assert(wrapper::current_execution.held_results->size() == 3);
+        assert(runtime.resolve(read) == "\"read\"");
+        assert(wrapper::current_execution.held_results->size() == 2);
+        for (const std::string& ref : *wrapper::current_execution.held_results) runtime.release(ref);
+    }
+    assert(runtime.transit_files() == 0);
+    std::filesystem::remove_all(dir);
 }
 
 int main() {
@@ -911,6 +950,7 @@ int main() {
     }
     run_frame_vectors();
     listvec::run();
+    run_call_releases();
     busyvec::run();
     run_critical_sections();
     run_stats_and_dump();

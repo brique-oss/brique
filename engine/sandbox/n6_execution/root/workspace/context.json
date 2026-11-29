@@ -14,7 +14,8 @@
           "sandbox_py_fail",
           "sandbox_py_timeout",
           "sandbox_py_bad_run",
-          "sandbox_cpp_bad_build"
+          "sandbox_cpp_bad_build",
+          "sandbox_rust"
         ],
         "interfaces": [
           {
@@ -75,6 +76,16 @@
               "ingress_enabled": true,
               "egress_enabled": true,
               "path": "/wrapper/sandbox_cpp_bad_build"
+            }
+          },
+          {
+            "name": "sandbox_rust",
+            "type": "wrapper",
+            "driver": "ws",
+            "config": {
+              "ingress_enabled": true,
+              "egress_enabled": true,
+              "path": "/wrapper/sandbox_rust"
             }
           }
         ],
@@ -234,6 +245,30 @@
                 "BRIQUE_WRAPPER_NAME": "sandbox_cpp_bad_build"
               }
             }
+          },
+          {
+            "wrapper_name": "sandbox_rust",
+            "mode": "compiled",
+            "ready_timeout_ms": 3000,
+            "stop_timeout_ms": 1000,
+            "build": {
+              "shell": true,
+              "timeout_ms": 300000,
+              "artifact": "sandbox_rust",
+              "artifact_kind": "file",
+              "cmd": [
+                "cargo build --release --quiet --locked --target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\" && cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/sandbox_rust\" \"$BRIQUE_WRAPPER_BUILD_DIR/sandbox_rust\""
+              ]
+            },
+            "run": {
+              "shell": false,
+              "cmd": [
+                "./sandbox_rust"
+              ],
+              "env": {
+                "BRIQUE_WRAPPER_NAME": "sandbox_rust"
+              }
+            }
           }
         ]
       },
@@ -245,8 +280,7 @@
         "flush_every_interval": 20,
         "segment_max_bytes": 1048576
       },
-      "reflexive": {
-      }
+      "reflexive": {}
     }
   },
   "objective": {

@@ -106,6 +106,14 @@ func TestReflexiveExtractorsDeclareExactElementAndContextEffects(t *testing.T) {
 			want: []access.ResourceAccess{{Kind: "trace", Context: "/root/chat", ID: "events", Action: "read"}},
 		},
 		{
+			name: "instance trace inspection declares recursive root read",
+			in:   reflexiveIntention("trace.inspect", map[string]any{circulation.KeyScope: "instance"}),
+			want: []access.ResourceAccess{
+				{Kind: "context", Context: "/root", Action: "read_recursive"},
+				{Kind: "trace", Context: "/root", ID: "events", Action: "read"},
+			},
+		},
+		{
 			name: "cross-context document duplicate",
 			in: reflexiveIntention("edit.duplicate", map[string]any{circulation.KeyItems: []any{
 				map[string]any{

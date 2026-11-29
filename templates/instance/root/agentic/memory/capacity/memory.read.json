@@ -1,0 +1,234 @@
+{
+  "brique": {
+    "cap_name": "memory.read",
+    "kind": "interpreted",
+    "wrapper": "agentic_core_python",
+    "rel_ctx": "memory",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "memory.read",
+    "description": "Reads memories at a requested depth: their evocation, their description, or the whole experience, exactly as it was written at memorisation."
+  },
+  "functional": {
+    "#root": {
+      "role": "Return, for each memory reference, the content stored at the requested depth, without generating, summarising or completing anything.",
+      "inputs": {
+        "params": {
+          "memories": {
+            "type": "array",
+            "_comment": "Required, non-empty. References of memory Documents, each an element_ref (/root/agentic/memory/schema/element_ref) with element_kind document."
+          },
+          "depth": {
+            "type": "string",
+            "_comment": "Required. evocation | description | full. full is the three depths: { evocation, description, experience }."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "results": {
+            "type": "array",
+            "_comment": "One entry per reference, in the order given: { memory: element_ref, depth, content, ok: true } or { memory, ok: false, error: { code, message, reason } }. content is a string for evocation and description, an object { evocation, description, experience } for full."
+          },
+          "total": {
+            "type": "integer",
+            "_comment": "Number of entries in results."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Memory references and a requested depth become the corresponding stored contents.",
+        "invariants": [
+          "Only memory Documents are read: a Document whose descriptor has no objective.memory branch is answered not_a_memory.",
+          "A memory whose objective.memory.state is not ready is never returned: answered not_ready.",
+          "The substance is the file named by brique.file, resolved through read.document from the architectural identity; never a path built from a string.",
+          "The content returned is the stored value, unchanged: no summary, completion or reformulation is substituted for it.",
+          "Only the requested depth is returned.",
+          "No persistent write, no LLM inference.",
+          "A failure concerning one memory is reported in its own entry; the others are still returned (batch contract).",
+          "Only what the caller may read is returned: the reflexive reads run with the rights of the caller's route, never wider."
+        ],
+        "failure": [
+          "Fails with invalid when memories is absent or empty, an entry is not an element_ref of kind document, or depth is not evocation, description or full."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Check the references and the depth, and group the references by Context.",
+                "inputs": {
+                  "params": {
+                    "memories": {
+                      "type": "array"
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "groups": {
+                      "type": "object",
+                      "_comment": "ctx_id -> list of names, in the order given."
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Raw references and a depth become a valid reading request grouped by Context.",
+                  "invariants": [
+                    "Duplicate references are read once and answered once per occurrence."
+                  ]
+                }
+              }
+            },
+            {
+              "#resolve": {
+                "role": "For each Context, resolve the memories with one read.meaning (objective section) and one read.document, both batched over the names of the Context.",
+                "inputs": {
+                  "params": {
+                    "groups": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "resolved": {
+                      "type": "array",
+                      "_comment": "Per reference: { memory, abs, state } or a per-entry error."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Grouped references become, for each memory, its readiness and the absolute path of its substance.",
+                  "invariants": [
+                    "At most two reflexive calls per Context, whatever the number of memories in it.",
+                    "A reference absent from the Context is answered not_found; one without objective.memory not_a_memory; one not ready not_ready."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#descriptors": {
+                          "role": "Read the objective section of the descriptors of the Context in one batch (read.meaning).",
+                          "inputs": {
+                            "params": {
+                              "ctx_id": {
+                                "type": "string"
+                              },
+                              "names": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "descriptors": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Names in a Context become their memory branches."
+                          }
+                        }
+                      },
+                      {
+                        "#paths": {
+                          "role": "Resolve the substance targets of the Context in one batch (read.document).",
+                          "inputs": {
+                            "params": {
+                              "ctx_id": {
+                                "type": "string"
+                              },
+                              "names": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "targets": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Names in a Context become the absolute paths of their substances."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#load": {
+                "role": "Read each substance file and decode it as JSON conforming to memory_substance.",
+                "inputs": {
+                  "params": {
+                    "resolved": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "loaded": {
+                      "type": "array",
+                      "_comment": "Per reference: { memory, substance } or a per-entry error."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Substance files become decoded memories.",
+                  "invariants": [
+                    "An absent file is not_found; an empty file, invalid JSON or a missing depth is invalid_substance; none of them is returned as content."
+                  ]
+                }
+              }
+            },
+            {
+              "#extract": {
+                "role": "Take the requested depth from each decoded memory and build the results in the order of the request.",
+                "inputs": {
+                  "params": {
+                    "loaded": {
+                      "type": "array"
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "results": {
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Decoded memories become the contents at the requested depth."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

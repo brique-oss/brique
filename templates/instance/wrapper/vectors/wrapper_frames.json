@@ -1,5 +1,5 @@
 {
-  "_comment": "Wrapper transport frames (engine <-> wrapper runtimes). Every runtime (engine junction, Go, Python, C++) must accept exactly the cases marked accept and, for those, extract the same message kind and delegation handle. Handles are 43 characters of the base64url alphabet; a raw message has no handle.",
+  "_comment": "Wrapper transport frames (engine <-> wrapper runtimes). Every runtime (engine junction, Go, Python, C++, Rust) must accept exactly the cases marked accept and, for those, extract the same message kind and delegation handle. Handles are 43 characters of the base64url alphabet; a raw message has no handle.",
   "handle": "Qm9ndXNIYW5kbGVGb3JWZWN0b3JzMDEyMzQ1Njc4OTA",
   "cases": [
     {

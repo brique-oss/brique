@@ -83,7 +83,7 @@ export function makeSeededTab(id: TabId, element: InspectionTarget): TabState {
     selectedElement: element,
     initialStructureContext: isCapacity ? undefined : element.context,
     flowCapacityTarget: isCapacity
-      ? { context: element.context, capacityName: element.elementName }
+      ? { context: element.context, capacityName: element.elementName, capacitySource: element.capacitySource }
       : undefined,
   };
 }

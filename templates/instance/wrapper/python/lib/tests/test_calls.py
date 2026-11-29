@@ -314,6 +314,15 @@ class EngineCallTests(CallTestCase):
             sent_file = Path(rt.outbound.waited[0]["params"]["large"][MARK_FILE])
             self.assertFalse(sent_file.exists())
 
+    async def test_the_elements_a_call_turned_into_references_are_released_on_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = build(tmp, {"status": "error", "error": {"code": "not_found", "message": "no cap"}}, limit=1024)
+            with self.assertRaises(CapacityCallError):
+                await rt.calls.call(to_context="/root/other", to_cap="cap.missing", params={"parts": ["intro", "x" * 5000]})
+            sent = rt.outbound.waited[0]["params"]["parts"]
+            self.assertEqual(reference_kind(sent[1]), "file")
+            self.assertFalse(Path(sent[1][MARK_FILE]).exists())
+
     async def test_a_refusal_comes_back_as_the_typed_error_of_its_reason(self) -> None:
         for reason, kind in (("busy", errors.Busy), ("revision_mismatch", errors.RevisionMismatch), ("connection_lost", errors.ConnectionLost)):
             with tempfile.TemporaryDirectory() as tmp:

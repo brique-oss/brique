@@ -79,6 +79,7 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
         flowCapacityTarget: {
           context: selectedElement.context,
           capacityName: selectedElement.elementName,
+          capacitySource: selectedElement.capacitySource,
         },
       });
     }

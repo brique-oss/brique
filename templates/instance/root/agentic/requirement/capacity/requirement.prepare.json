@@ -1,0 +1,329 @@
+{
+  "brique": {
+    "cap_name": "requirement.prepare",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.prepare",
+    "description": "Prepares a pilot to express a situated need for an evolution of the Brique world: the disposition, the gabarit of a candidate, the requirement vocabulary, the open Requirements already recorded there, and how to emit one."
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn an intended Context and the elements involved into the cognitive context needed to formulate a Requirement: disposition, schemas, requirement vocabulary, existing open Requirements, and how to invoke requirement.emit.",
+      "inputs": {
+        "params": {
+          "context": {
+            "type": "string",
+            "_comment": "Required. Absolute path of the Context responsible for the need, where the pilot intends to locate the Requirement."
+          },
+          "elements": {
+            "type": "array",
+            "_comment": "Optional. element_ref (/root/agentic/requirement/schema/element_ref) of kind capacity, matter, document, schema or structure: the existing elements the need concerns."
+          },
+          "limit": {
+            "type": "integer",
+            "_comment": "Optional. Maximum number of existing Requirements returned; default 20."
+          },
+          "vocabulary_bytes": {
+            "type": "integer",
+            "_comment": "Optional. Bound on the size of the vocabulary returned; default 8192."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "context": {
+            "type": "string"
+          },
+          "elements": {
+            "type": "array"
+          },
+          "prompt": {
+            "type": "string",
+            "_comment": "The disposition of formulation (Matter requirement_emit of /root/agentic/prompt)."
+          },
+          "schema": {
+            "type": "object",
+            "_comment": "The gabarit of requirement_candidate."
+          },
+          "referenced_schemas": {
+            "type": "object",
+            "_comment": "Gabarits referenced by the candidate, by name (element_ref)."
+          },
+          "vocabulary": {
+            "type": "object",
+            "_comment": "The requirement vocabulary (axis objective, path requirement.meaning); {} before the first Requirement."
+          },
+          "vocabulary_truncated": {
+            "type": "boolean",
+            "_comment": "True when the vocabulary was cut to its bound."
+          },
+          "requirements": {
+            "type": "array",
+            "_comment": "Existing open Requirements of the Context and of the elements, as requirement_evocation (/root/agentic/requirement/schema/requirement_evocation)."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "unavailable": {
+            "type": "array"
+          },
+          "emit": {
+            "type": "object",
+            "_comment": "{ ref: /root/agentic/requirement/requirement.emit, target_type: user }: the capacity that records the candidate."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A proposed situation of need becomes the cognitive context needed to formulate a Requirement.",
+        "invariants": [
+          "No LLM inference is performed.",
+          "No persistent Requirement is created.",
+          "The intended Context and the proposed associated elements are explicit.",
+          "Existing Requirements are returned as evocations, through requirement.perceive with status open: preparation and perception share one perception.",
+          "The requirement vocabulary is advisory and extensible; the cognition vocabulary is not repeated (the pilot receives it when it starts).",
+          "An empty requirement vocabulary is a normal situation: path_not_found gives an empty vocabulary, not an error; any other error of the vocabulary is reported in unavailable.",
+          "A bounded vocabulary or list of Requirements is reported as truncated, never as exhaustive.",
+          "The returned information respects applicable access policies."
+        ],
+        "failure": [
+          "invalid: context missing or not an absolute canonical path, an element that is not an element_ref of an admitted kind (capacity, matter, document, schema, structure).",
+          "not_found: the disposition Matter or the requirement_candidate Schema is missing (configuration of the instance)."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#situation": {
+                "role": "Validate the intended Context and the elements, and express them as the situation of a perception.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "elements": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "contexts": {
+                      "type": "array",
+                      "_comment": "[context]"
+                    },
+                    "elements": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed situation becomes a valid one or invalid."
+                }
+              }
+            },
+            {
+              ">parallel": {
+                "items": [
+                  {
+                    "#perceive": {
+                      "role": "Perceive the open Requirements of the intended Context and of the elements, through requirement.perceive.",
+                      "inputs": {
+                        "params": {
+                          "context": {
+                            "type": "string"
+                          },
+                          "elements": {
+                            "type": "array"
+                          },
+                          "limit": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "outputs": {
+                        "payload": {
+                          "requirements": {
+                            "type": "array"
+                          },
+                          "truncated": {
+                            "type": "boolean"
+                          },
+                          "unavailable": {
+                            "type": "array"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "A situation becomes the existing open Requirements it concerns."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/agentic/requirement/requirement.perceive",
+                                "with": {
+                                  "contexts": "$situation.payload.contexts",
+                                  "elements": "$situation.payload.elements",
+                                  "status": [
+                                    "open"
+                                  ],
+                                  "limit": "$input.limit"
+                                },
+                                "as": "perceived"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "#disposition": {
+                      "role": "Read the disposition of formulation (matter.read of requirement_emit in /root/agentic/prompt).",
+                      "inputs": {
+                        "params": {}
+                      },
+                      "outputs": {
+                        "payload": {
+                          "prompt": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "A prompt Matter becomes the disposition to follow."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/agentic/prompt/matter.read",
+                                "with": {
+                                  "matter_id": "requirement_emit",
+                                  "read_mode": "data"
+                                },
+                                "as": "disposition",
+                                "to_type": "matter"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "#schemas": {
+                      "role": "Read the gabarits of requirement_candidate and element_ref (read.meaning of the two Schemas of /root/agentic/requirement, functional section), without their documentation keys as memory.prepare does.",
+                      "inputs": {
+                        "params": {}
+                      },
+                      "outputs": {
+                        "payload": {
+                          "schema": {
+                            "type": "object"
+                          },
+                          "referenced_schemas": {
+                            "type": "object"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "Schema elements become the gabarits the pilot fills."
+                      }
+                    }
+                  },
+                  {
+                    "#vocabulary": {
+                      "role": "Read the requirement vocabulary (vocabulary.query axis objective, path requirement.meaning) and bound it.",
+                      "inputs": {
+                        "params": {
+                          "vocabulary_bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "outputs": {
+                        "payload": {
+                          "vocabulary": {
+                            "type": "object"
+                          },
+                          "vocabulary_truncated": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "transformation_contract": {
+                        "morphing": "The observed vocabulary of requirement meanings becomes a bounded advisory vocabulary."
+                      },
+                      "resolution": {
+                        ">sequence": {
+                          "items": [
+                            {
+                              "invoke": {
+                                "@capacity": "/root/vocabulary.query",
+                                "with": {
+                                  "axis": "objective",
+                                  "path": "requirement.meaning"
+                                },
+                                "as": "vocabulary",
+                                "to_type": "reflexive"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "#assemble": {
+                "role": "Assemble the preparation and the reference of requirement.emit.",
+                "inputs": {
+                  "params": {}
+                },
+                "outputs": {
+                  "payload": {
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "type": "object"
+                    },
+                    "referenced_schemas": {
+                      "type": "object"
+                    },
+                    "vocabulary": {
+                      "type": "object"
+                    },
+                    "requirements": {
+                      "type": "array"
+                    },
+                    "emit": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The parts of a preparation become one cognitive context for the pilot."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

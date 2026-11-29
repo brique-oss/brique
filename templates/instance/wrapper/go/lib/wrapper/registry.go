@@ -86,7 +86,7 @@ func (r *Registry) ResolveCapacity(relContext, name string) (*CapacityBinding, e
 	key := registryKey{context: normalizeContext(relContext), name: name}
 	b, ok := r.capacities[key]
 	if !ok {
-		return nil, fmt.Errorf("unknown capacity (%q, %q)", relContext, name)
+		return nil, newPublicError("not_found", "unknown wrapper capacity "+name, "unknown_cap")
 	}
 	return b, nil
 }
@@ -95,7 +95,7 @@ func (r *Registry) ResolveMatter(relContext, name string) (*MatterBinding, error
 	key := registryKey{context: normalizeContext(relContext), name: name}
 	b, ok := r.matters[key]
 	if !ok {
-		return nil, fmt.Errorf("unknown matter (%q, %q)", relContext, name)
+		return nil, newPublicError("not_found", "unknown wrapper matter "+name, "unknown_matter")
 	}
 	return b, nil
 }

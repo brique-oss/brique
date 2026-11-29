@@ -345,7 +345,7 @@ go test -race ./...
 GOOS=windows go vet ./...           # type-checks the windows code and its tests
 ```
 
-Some tests need `python3` and a C++ compiler (`c++`, with libcurl) and skip if they are absent. The
+Some tests need `python3`, a C++ compiler (`c++`, with libcurl) or `cargo` (the Rust wrapper) and skip if they are absent. The
 end-to-end tests under `context/engine_real_*` build the engine and `brique-sec`, start separate engines
 as processes and drive them for real; the second one uses Spark and Pulse as the user interface and needs
 `node` and the repository's `npm install` (`go test ./engine/context -run TestRealProcesses`).

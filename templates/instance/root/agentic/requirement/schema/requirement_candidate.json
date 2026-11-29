@@ -1,0 +1,40 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "requirement_candidate",
+    "description": "Defines the need a pilot proposes to record: its identity, the Context where it takes its meaning, its short and concise expressions, the need itself, the existing elements it concerns and its nested meanings."
+  },
+  "functional": {
+    "id": [],
+    "_id_note": "Required. Name of the Requirement Document, chosen by the pilot; Brique naming rules (no '/', '\\' or '..').",
+    "context": [],
+    "_context_note": "Required. Absolute path of the Context responsible for the need; the Requirement is located there. The policy of the pilot applies to it as to a target.",
+    "evocation": [],
+    "_evocation_note": "Required. One short line that lets an architect recognise the lack and judge whether it deserves attention.",
+    "description": [],
+    "_description_note": "Required. A concise and intelligible account of the lack and of why it matters.",
+    "requirement": {
+      "situation": [],
+      "_situation_note": "Required. The circumstances in which the lack appears: what activity, what was attempted, what was missing.",
+      "need": [],
+      "_need_note": "Required. The evolution of the Brique world that is needed, distinguished from any implementation of it.",
+      "purpose": [],
+      "_purpose_note": "Required. What the evolution would serve: why it matters.",
+      "constraints": [],
+      "_constraints_note": "Required, possibly empty. List of texts: the constraints the evolution must respect.",
+      "expected_results": [],
+      "_expected_results_note": "Required, non-empty. List of texts: the results by which the satisfaction of the need can be recognised."
+    },
+    "_requirement_note": "Required. The need itself: situation, need, purpose, constraints and expected results.",
+    "associations": {
+      "schema_ref": "element_ref",
+      "cardinality": "many"
+    },
+    "_associations_note": "Optional, possibly empty. The existing Capacities, Matters, Documents, Schemas and Structures the need concerns. A future element is described in the need, never referenced here.",
+    "semantic": {},
+    "_semantic_note": "Required, possibly empty. Free nested meanings that qualify the need, built relative to the existing requirement vocabulary (and, for a cognitive lack, to the cognition vocabulary); reuse its paths and values when their meaning fits, extend them when it does not. Written under objective.requirement.meaning by requirement.emit."
+  },
+  "subjective": {}
+}

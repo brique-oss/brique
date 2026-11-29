@@ -32,11 +32,12 @@ func newUtilitiesLoop(ctxID string, reg *mockCommReg) (*CommLoop, chan junction.
 	traceCh := make(chan junction.Delivery, 64)
 	l := &CommLoop{
 		frame: &junction.ContextRegistry{
-			CtxId:        ctxID,
-			CtxCommReg:   reg,
-			FamIn:        junction.FamiliesInChanRegistry{shared.FamilyTrace: traceCh},
-			TraceEnabled: true,
-			TraceLevel:   configuration.ValueConfigTraceLevelDebug,
+			CtxId:         ctxID,
+			CtxCommReg:    reg,
+			FamIn:         junction.FamiliesInChanRegistry{shared.FamilyTrace: traceCh},
+			TraceEnabled:  true,
+			TraceLevel:    configuration.ValueConfigTraceLevelDebug,
+			TracePayloads: true,
 		},
 		ifaces: map[string]*InterfaceRuntime{},
 		done:   make(chan struct{}),
@@ -360,10 +361,19 @@ func TestCommUtilities_N1_CMUT_11_SendToTrace(t *testing.T) {
 
 	// Ingress projection includes intention payload
 	im := mkIntentionMsg("/ctx/dst", circulation.ValueTypeMatter, "/ctx/src")
+	im.Intention.Params = map[string]any{"original": true}
 	l.sendToTrace(im, circulation.ValueTraceCommIngress, "", "")
 	m1 := recvMsg(t, traceCh, "ingress projected trace")
 	if m1.Trace.Intention == nil || m1.Trace.MsgKind != circulation.ValueKindIntention {
 		t.Fatalf("expected projected intention trace, got %#v", m1.Trace)
+	}
+	if m1.Trace.FromContext != "/ctx/src" || m1.Trace.ToContext != "/ctx/dst" ||
+		m1.Trace.Capacity != im.Intention.To.Cap || m1.Trace.MessageType != circulation.ValueTypeMatter {
+		t.Fatalf("missing structural intention metadata: %#v", m1.Trace)
+	}
+	im.Intention.Params["mutated_after_trace"] = true
+	if _, leaked := m1.Trace.Intention.Params["mutated_after_trace"]; leaked {
+		t.Fatalf("trace payload must be an immutable snapshot: %#v", m1.Trace.Intention.Params)
 	}
 
 	// Large control messages retain routing/correlation but not their full params.
@@ -380,12 +390,46 @@ func TestCommUtilities_N1_CMUT_11_SendToTrace(t *testing.T) {
 		t.Fatalf("large trace summary is incomplete: %#v", mLarge.Trace)
 	}
 
+	response := circulation.Message{Kind: circulation.ValueKindResponse, Response: circulation.Response{
+		IntentionID: "i-response",
+		From:        circulation.Address{Context: "/ctx/dst", Cap: "matter.read", Type: circulation.ValueTypeMatter},
+		To:          circulation.Address{Context: "/ctx/src", Cap: "caller", Type: circulation.ValueTypeExecution},
+		Status:      circulation.ValueStatusError,
+		Error:       &circulation.ResponseProblem{Code: circulation.ValueCodeNotFound},
+	}}
+	l.sendToTrace(response, circulation.ValueTraceCommEgress, "", "")
+	mResponse := recvMsg(t, traceCh, "response structural trace")
+	if mResponse.Trace.ResponseStatus != circulation.ValueStatusError || mResponse.Trace.ErrorCode != circulation.ValueCodeNotFound ||
+		mResponse.Trace.Capacity != "matter.read" || mResponse.Trace.FromContext != "/ctx/dst" || mResponse.Trace.ToContext != "/ctx/src" {
+		t.Fatalf("missing structural response metadata: %#v", mResponse.Trace)
+	}
+
 	// Reflexive traffic is now traced (suppression removed in rework)
 	imReflex := mkIntentionMsg("/ctx/dst", circulation.ValueTypeReflexive, "/ctx/src")
 	l.sendToTrace(imReflex, circulation.ValueTraceCommIngress, "", "")
 	mReflex := recvMsg(t, traceCh, "reflexive trace emitted")
 	if mReflex.Kind != circulation.ValueKindTrace {
 		t.Fatalf("expected trace message for reflexive, got %#v", mReflex)
+	}
+
+	// Introspection and runtime-state polling are excluded entirely.
+	inspect := mkIntentionMsg("/ctx/dst", circulation.ValueTypeReflexive, "/ctx/src")
+	inspect.Intention.To.Cap = "trace.inspect"
+	inspect.Intention.Params = map[string]any{"mode": "events"}
+	l.sendToTrace(inspect, circulation.ValueTraceCommIngress, "", "")
+	inspectResponse := circulation.Message{Kind: circulation.ValueKindResponse, Response: circulation.Response{
+		IntentionID: "inspect-response",
+		From:        circulation.Address{Context: "/ctx/dst", Cap: "trace.inspect", Type: circulation.ValueTypeReflexive},
+		To:          circulation.Address{Context: "/ctx/src", Cap: "caller", Type: circulation.ValueTypeExecution},
+		Status:      circulation.ValueStatusOK,
+		Payload:     map[string]any{"events": []any{map[string]any{"trace_kind": "CommIngress"}}},
+	}}
+	l.sendToTrace(inspectResponse, circulation.ValueTraceCommEgress, "", "")
+	state := mkIntentionMsg("/ctx/dst", circulation.ValueTypeReflexive, "/ctx/src")
+	state.Intention.To.Cap = "read.state"
+	l.sendToTrace(state, circulation.ValueTraceCommIngress, "", "")
+	if len(traceCh) != 0 {
+		t.Fatalf("trace.inspect and read.state must emit no trace, got %d events", len(traceCh))
 	}
 }
 

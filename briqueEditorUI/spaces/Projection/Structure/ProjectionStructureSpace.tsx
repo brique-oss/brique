@@ -74,6 +74,7 @@ export function ProjectionStructureSpace({
         elementKind: element.kind,
         elementName: element.name,
         sourcePath: element.key,
+        capacitySource: element.capacitySource,
       });
     },
     [activeContext, onSelectedElementChange]

@@ -23,13 +23,14 @@ expect() { # principal verb target ALLOWED|DENIED
 	fi
 }
 
+for agentic in local.agentic_core_python local.agentic_core_rust; do
 for capacity in call tools status; do
-	expect local.agentic_core call "/root/mcp/client/capacity/$capacity" ALLOWED
+	expect $agentic call "/root/mcp/client/capacity/$capacity" ALLOWED
 	expect local.mcp_reader call "/root/mcp/client/capacity/$capacity" DENIED
 	expect local.ui call "/root/mcp/client/capacity/$capacity" DENIED
 done
-expect local.agentic_core call "/root/llm/capacity/infer" ALLOWED
-expect local.agentic_core call "/root/agentic/capacity/mailbox.send" ALLOWED
+expect $agentic call "/root/llm/capacity/infer" ALLOWED
+expect $agentic call "/root/agentic/capacity/mailbox.send" ALLOWED
 expect local.mcp_reader call "/root/llm/capacity/infer" ALLOWED
 expect local.mcp_remote call "/root/mcp/client/capacity/call" DENIED
 expect local.mcp_remote call "/root/mcp/client/capacity/status" DENIED
@@ -43,12 +44,13 @@ expect local.ui control "/root/mcp/client" DENIED
 expect local.ui control "/root/agentic" ALLOWED
 expect local.ui write "/root/mcp/client/matter/x" DENIED
 expect local.ui read "/root/mcp/client/capacity/call" ALLOWED
-expect local.agentic_core write "/root/agentic/matter/x" ALLOWED
-expect local.agentic_core define "/root/agentic/capacity/x" DENIED
+expect $agentic write "/root/agentic/matter/x" ALLOWED
+expect $agentic define "/root/agentic/capacity/x" DENIED
 # letter case never changes a decision
 expect local.mcp_reader call "/ROOT/MCP/Client/capacity/CALL" DENIED
 expect local.ui write "/root/mcp/client/matter/Commande_CMD-1042" DENIED
-expect local.agentic_core write "/root/agentic/matter/Commande_CMD-1042" ALLOWED
+expect $agentic write "/root/agentic/matter/Commande_CMD-1042" ALLOWED
+done
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures failure(s)"

@@ -72,8 +72,9 @@ type ContextRegistry struct {
 	Wrappers map[string]*WrapperState
 
 	// trace
-	TraceEnabled bool
-	TraceLevel   string // minimal | normal | debug
+	TraceEnabled  bool
+	TraceLevel    string // intentions | exchanges | normal | debug
+	TracePayloads bool   // message content is persisted only when explicitly enabled
 
 	localAuthority LocalAuthority
 }

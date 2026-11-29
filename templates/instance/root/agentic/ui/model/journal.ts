@@ -18,6 +18,7 @@ export type ViewItem =
   | { type: "daughter"; id: string; seq: number; from: string; text: string }
   | { type: "tool"; id: string; seq: number; capacity: string; context: string; status: "running" | "ok" | "error" | "sent"; parameters: any; result?: any; error?: string; mcp?: McpCall }
   | { type: "summary"; id: string; seq: number; text: string }
+  | { type: "memory"; id: string; seq: number; memories: { context: string; name: string; evocation: string }[]; truncated: boolean }
   | { type: "alert"; id: string; seq: number; event: string; text: string; messageId?: string; attempts?: number; parked?: boolean }
   | { type: "control"; id: string; seq: number; action: string }
   | InputItem;
@@ -101,6 +102,11 @@ export function toView(lines: JournalLine[]): ViewItem[] {
       }
       case "summary":
         items.push({ type: "summary", id: line.id, seq: line.seq, text: text(content) });
+        break;
+      case "memory_evocation":                                    // memories evoked by what the pilot encountered (agentic_memory.md part V)
+        items.push({ type: "memory", id: line.id, seq: line.seq, truncated: !!content?.truncated,
+          memories: (Array.isArray(content?.memories) ? content.memories : []).map((m: any) => ({
+            context: String(m?.memory?.ctx_id ?? ""), name: String(m?.memory?.name ?? ""), evocation: String(m?.evocation ?? "") })) });
         break;
       case "error": {
         const event = String(content?.event ?? "error");

@@ -63,6 +63,13 @@ function Item({ item }: { item: ViewItem }) {
           <pre style={styles.pre}>{item.text}</pre>
         </details>
       );
+    case "memory":
+      return (
+        <details style={styles.separator}>
+          <summary style={styles.toolSummary}>Memories evoked ({item.memories.length}{item.truncated ? "+" : ""})</summary>
+          {item.memories.map((m) => <div key={`${m.context}/${m.name}`} style={styles.pre}>{m.context} / {m.name}: {m.evocation}</div>)}
+        </details>
+      );
     case "alert":
       return (
         <div style={styles.alert}>

@@ -128,7 +128,9 @@ func Compile(src *Source, cat trust.Catalog, opt Options) (*Result, error) {
 		policy.Scopes = append(policy.Scopes, scope)
 		policy.Scopes = append(policy.Scopes, extra...)
 	}
-	if c.usesPublicWeb {
+	if c.usesSend {
+		policy.FormatVersion = trust.PolicyFormatVersionV5
+	} else if c.usesPublicWeb {
 		policy.FormatVersion = trust.PolicyFormatVersionV4
 	} else if c.usesOwner {
 		policy.FormatVersion = trust.PolicyFormatVersionV3
@@ -165,6 +167,8 @@ type compiler struct {
 	// usesPublicWeb raises the signed policy to format 4. This makes the
 	// keyless ingress semantic explicit to every runtime that reads it.
 	usesPublicWeb bool
+	// usesSend raises the signed policy to format 5: a local principal holds send.
+	usesSend bool
 }
 
 func (c *compiler) warn(format string, args ...any) {
@@ -229,6 +233,10 @@ func (c *compiler) principal(index int, id string, p *Principal) (trust.Principa
 	}
 
 	sb.grants(p, p.Grants)
+	out.Send = sendPeers(p.Grants)
+	if len(out.Send) > 0 {
+		c.usesSend = true
+	}
 	scope := sb.scope(scopeID, "compiled from the access source for principal "+id)
 	for _, actorID := range sortedActorIDs(p) {
 		actorBase := base + ".a." + actorID
@@ -398,9 +406,33 @@ func (c *compiler) known(kind string, wanted []string) []string {
 
 // grants compiles a list of grants into this builder: the principal's own, or
 // one actor's.
+// sendPeers is the sorted, unique set of peers the send grants name.
+func sendPeers(grants []Grant) []string {
+	set := map[string]bool{}
+	for _, g := range grants {
+		for _, raw := range g.Send {
+			if peer, ok := SendPeer(raw); ok {
+				set[peer] = true
+			}
+		}
+	}
+	peers := make([]string, 0, len(set))
+	for peer := range set {
+		peers = append(peers, peer)
+	}
+	sort.Strings(peers)
+	if len(peers) == 0 {
+		return nil
+	}
+	return peers
+}
+
 func (sb *scopeBuilder) grants(p *Principal, grants []Grant) {
 	for gi, g := range grants {
 		verb, raws, _ := g.verbAndTargets()
+		if verb == VerbSend {
+			continue // not a right on this instance: compiled into the principal's send (sendPeers)
+		}
 		targets := make([]Target, len(raws))
 		for i, raw := range raws {
 			targets[i], _ = ParseTarget(raw) // validated

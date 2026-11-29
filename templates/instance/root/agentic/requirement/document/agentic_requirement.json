@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "file": "document/agentic_requirement.md",
+    "kind": "document",
+    "ref": ""
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "objective": {
+    "description": "Design and implementation specification of agentic requirements, V1: situated and semantically qualified needs for an evolution of the Brique world, identified by a pilot or expressed by a user, crystallised as Documents and handled through five deterministic capacities (requirement.prepare, requirement.emit, requirement.perceive, requirement.read, requirement.resolve).",
+    "name": "agentic_requirement"
+  },
+  "subjective": {}
+}

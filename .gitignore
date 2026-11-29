@@ -7,3 +7,5 @@ bin/
 validation/
 *.vsix
 runtime/
+target/
+/cmd/brique-sec/brique-sec

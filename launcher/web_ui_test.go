@@ -224,7 +224,7 @@ func TestWebUIServesItsIconWithoutToken(t *testing.T) {
 	if response.StatusCode != 200 || !strings.HasPrefix(response.Header.Get("Content-Type"), "image/svg+xml") || !strings.Contains(body, "<svg") {
 		t.Fatalf("icon: %d %q %.80q", response.StatusCode, response.Header.Get("Content-Type"), body)
 	}
-	if _, page := webUIRequest(t, ui, "GET", "/", "", nil, ""); !strings.Contains(page, `rel="icon"`) {
-		t.Fatal("the page does not link its icon")
+	if _, page := webUIRequest(t, ui, "GET", "/", "", nil, ""); !strings.Contains(page, `rel="icon"`) || !strings.Contains(page, `href="favicon.svg?v=`) {
+		t.Fatal("the page does not link its icon by content")
 	}
 }

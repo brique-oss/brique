@@ -317,23 +317,10 @@ func TestReflexiveRead_N1_RRD_03_CapReadDocument(t *testing.T) {
 	l, commCh, ctxDir := newReflexiveReadHarness(t)
 
 	l.capReadDocument(circulation.Message{
-		Kind: circulation.ValueKindIntention,
-		Intention: circulation.Intention{
-			IntentionID: "i-doc-ext",
-			From:        circulation.Address{Context: "@ext_remote:/x"},
-			Params:      map[string]any{circulation.KeyItems: []any{map[string]any{circulation.KeyName: "a"}}},
-		},
-	})
-	m := recvReflexiveReadMsg(t, commCh, "read.document external caller")
-	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeRefused {
-		t.Fatalf("external caller should be refused: %#v", m)
-	}
-
-	l.capReadDocument(circulation.Message{
 		Kind:      circulation.ValueKindIntention,
 		Intention: circulation.Intention{IntentionID: "i-doc-missing-items"},
 	})
-	m = recvReflexiveReadMsg(t, commCh, "read.document missing items")
+	m := recvReflexiveReadMsg(t, commCh, "read.document missing items")
 	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeInvalid {
 		t.Fatalf("missing items should be invalid: %#v", m)
 	}
@@ -377,6 +364,99 @@ func TestReflexiveRead_N1_RRD_03_CapReadDocument(t *testing.T) {
 	}
 	if ref[circulation.KeyOK] != true || ref["target"].(map[string]any)["kind"] != circulation.ValueRef {
 		t.Fatalf("ref doc target mismatch: %#v", ref)
+	}
+	if _, given := local[circulation.KeyData]; given {
+		t.Fatalf("a local caller gets no data unless it asks: %#v", local)
+	}
+	if local["target"].(map[string]any)["abs"] == nil {
+		t.Fatalf("a local caller keeps the path: %#v", local)
+	}
+
+	// another instance: admitted, no path of this machine, the content in data; a reference has none
+	l.capReadDocument(circulation.Message{
+		Kind: circulation.ValueKindIntention,
+		Intention: circulation.Intention{
+			IntentionID: "i-doc-ext",
+			From:        circulation.Address{Context: "@ext_remote:/x"},
+			Params: map[string]any{circulation.KeyItems: []any{
+				map[string]any{circulation.KeyName: "docLocal"}, map[string]any{circulation.KeyName: "docRef"}}},
+		},
+	})
+	m = recvReflexiveReadMsg(t, commCh, "read.document external caller")
+	if m.Response.Status != circulation.ValueStatusOK {
+		t.Fatalf("an external caller is admitted: %#v", m)
+	}
+	items = payloadAsMap(t, m.Response.Payload)[circulation.KeyResult].([]any)
+	remote := items[0].(map[string]any)
+	if _, leaked := remote["target"].(map[string]any)["abs"]; leaked {
+		t.Fatalf("an external caller never receives a path: %#v", remote)
+	}
+	data := remote[circulation.KeyData].(map[string]any)
+	if data[circulation.KeyKind] != circulation.ValueDataKindInline || data[circulation.KeyBytes] != "hello" || data[circulation.KeyTotalBytes].(float64) != 5 {
+		t.Fatalf("external data mismatch: %#v", data)
+	}
+	if _, given := items[1].(map[string]any)[circulation.KeyData]; given {
+		t.Fatalf("a reference has no data: %#v", items[1])
+	}
+}
+
+func TestReflexiveRead_N1_RRD_03b_ReadDocumentData(t *testing.T) {
+	l, commCh, ctxDir := newReflexiveReadHarness(t)
+	writeJSONFixture(t, filepath.Join(ctxDir, circulation.ValueDocument, "lines"+DocumentDescriptorExt), map[string]any{
+		circulation.KeyBrique: map[string]any{circulation.KeyFile: "document/lines.md"},
+	})
+	if err := os.WriteFile(filepath.Join(ctxDir, circulation.ValueDocument, "lines.md"), []byte("one\ntwo\nthree\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	big := make([]byte, documentInlineMaxBytes+10)
+	for i := range big {
+		big[i] = 'a'
+	}
+	writeJSONFixture(t, filepath.Join(ctxDir, circulation.ValueDocument, "big"+DocumentDescriptorExt), map[string]any{
+		circulation.KeyBrique: map[string]any{circulation.KeyFile: "document/big.md"},
+	})
+	if err := os.WriteFile(filepath.Join(ctxDir, circulation.ValueDocument, "big.md"), big, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	ask := func(id string, items ...any) []any {
+		l.capReadDocument(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
+			IntentionID: id, From: circulation.Address{Context: "/ctx/client"},
+			Params: map[string]any{circulation.KeyData: true, circulation.KeyItems: items}}})
+		m := recvReflexiveReadMsg(t, commCh, id)
+		return payloadAsMap(t, m.Response.Payload)[circulation.KeyResult].([]any)
+	}
+	dataOf := func(item any) map[string]any { return item.(map[string]any)[circulation.KeyData].(map[string]any) }
+
+	out := ask("i-lines",
+		map[string]any{circulation.KeyName: "lines", circulation.KeyDataRange: map[string]any{circulation.KeyUnit: "lines", circulation.KeyOffset: 1.0, circulation.KeyLength: 1.0}},
+		map[string]any{circulation.KeyName: "lines", circulation.KeyDataRange: map[string]any{circulation.KeyUnit: "lines", circulation.KeyTail: 1.0}},
+		map[string]any{circulation.KeyName: "lines", circulation.KeyDataRange: map[string]any{circulation.KeyOffset: 4.0, circulation.KeyLength: 100.0}},
+		map[string]any{circulation.KeyName: "lines", circulation.KeyDataRange: map[string]any{circulation.KeyUnit: "pages"}},
+		map[string]any{circulation.KeyName: "big"},
+		map[string]any{circulation.KeyName: "big", circulation.KeyDataRange: map[string]any{circulation.KeyOffset: float64(documentInlineMaxBytes), circulation.KeyLength: 100.0}},
+		// a request from another instance carries its numbers as json.Number
+		map[string]any{circulation.KeyName: "lines", circulation.KeyDataRange: map[string]any{circulation.KeyOffset: json.Number("4"), circulation.KeyLength: json.Number("3")}},
+	)
+	if d := dataOf(out[0]); d[circulation.KeyBytes] != "two\n" || d[circulation.KeyTotalLines].(float64) != 3 {
+		t.Fatalf("line range mismatch: %#v", d)
+	}
+	if d := dataOf(out[1]); d[circulation.KeyBytes] != "three\n" {
+		t.Fatalf("line tail mismatch: %#v", d)
+	}
+	if d := dataOf(out[2]); d[circulation.KeyBytes] != "two\nthree\n" {
+		t.Fatalf("byte range clipped at the end mismatch: %#v", d)
+	}
+	if e := out[3].(map[string]any); e[circulation.KeyOK] != false || e[circulation.KeyError].(map[string]any)[circulation.KeyCode] != circulation.ValueCodeInvalid {
+		t.Fatalf("an invalid range is an invalid item: %#v", e)
+	}
+	if d := dataOf(out[4]); d[circulation.KeySize].(float64) != float64(documentInlineMaxBytes) || d[circulation.KeyTotalBytes].(float64) != float64(documentInlineMaxBytes+10) {
+		t.Fatalf("a large document is cut at the inline limit: size=%v total=%v", d[circulation.KeySize], d[circulation.KeyTotalBytes])
+	}
+	if d := dataOf(out[5]); d[circulation.KeySize].(float64) != 10 {
+		t.Fatalf("the next range gives the rest: %#v", d[circulation.KeySize])
+	}
+	if d := dataOf(out[6]); d[circulation.KeyBytes] != "two" {
+		t.Fatalf("a json.Number range mismatch: %#v", d)
 	}
 }
 

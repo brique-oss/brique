@@ -1,0 +1,416 @@
+{
+  "brique": {
+    "cap_name": "memory.perceive",
+    "kind": "interpreted",
+    "wrapper": "agentic_core_python",
+    "rel_ctx": "memory",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "memory.perceive",
+    "description": "Perceives the memories that concern a situation: those located in its Contexts, those associated with the elements it encounters, possibly narrowed by meanings; returned as evocations with the reason each was found."
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn a situation (Contexts, encountered elements, semantic filters) into a bounded, deduplicated view of the ready memories it concerns, as evocations, each with the reason it was found.",
+      "inputs": {
+        "params": {
+          "contexts": {
+            "type": "array",
+            "_comment": "Optional. Absolute Context paths: the memories located in each, exactly (not its descendants)."
+          },
+          "elements": {
+            "type": "array",
+            "_comment": "Optional. Encountered elements, each an element_ref (/root/agentic/memory/schema/element_ref) of kind capacity or matter: the memories associated with them, wherever located."
+          },
+          "semantic_filters": {
+            "type": "array",
+            "_comment": "Optional. meaning.query filters { path, op, value, match } whose path is under objective.memory.meaning: they narrow the memories found, or search alone when no Context and no element is given."
+          },
+          "exclude_memories": {
+            "type": "array",
+            "_comment": "Optional. element_ref (/root/agentic/memory/schema/element_ref) of memories not to return (already present in the cognitive field of the pilot)."
+          },
+          "limit": {
+            "type": "integer",
+            "_comment": "Optional. Maximum number of memories returned; default 10, at most 100."
+          },
+          "max_report_bytes": {
+            "type": "integer",
+            "_comment": "Optional. Bound on the total size of the evocations returned; default 8192."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "memories": {
+            "type": "array",
+            "_comment": "Ordered list of memory_evocation (/root/agentic/memory/schema/memory_evocation)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "_comment": "True when more memories matched than were returned (limit or size bound reached)."
+          },
+          "unavailable": {
+            "type": "array",
+            "_comment": "Searches or reads that could not be done: { kind: context | element | semantic | memory, ref, reason }."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A situated encounter becomes a bounded view of its accessible memories.",
+        "invariants": [
+          "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance.",
+          "A situation with no Context, no element and no semantic filter is invalid: it never triggers an exhaustive search of the memory.",
+          "Associations cross Context boundaries.",
+          "Only ready memories are returned (objective.memory.state = ready in every search).",
+          "Memories are deduplicated by architectural identity; matched_by keeps every reason.",
+          "Exclusions are applied before the limit and the size bound.",
+          "Order is deterministic: memories associated with an encountered element first, then those only located in a Context, then those only found by meaning; inside each group by Context then name.",
+          "Truncation is reported, never presented as exhaustive.",
+          "The internal search examines at most a bounded number of candidates (setting) to fill the report; it never traverses the whole memory.",
+          "Only evocations are returned; no persistent write, no LLM inference.",
+          "The canonical identities of the elements are built by the same function as in memory.memorize."
+        ],
+        "failure": [
+          "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose path is not under objective.memory.meaning, a limit out of bounds."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#situation": {
+                "role": "Validate and normalise the situation: canonical Context paths, canonical identities of the elements, deduplicated; exclusions as engine identities.",
+                "inputs": {
+                  "params": {
+                    "contexts": {
+                      "type": "array"
+                    },
+                    "elements": {
+                      "type": "array"
+                    },
+                    "semantic_filters": {
+                      "type": "array"
+                    },
+                    "exclude_memories": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "contexts": {
+                      "type": "array"
+                    },
+                    "element_ids": {
+                      "type": "array"
+                    },
+                    "semantic_filters": {
+                      "type": "array"
+                    },
+                    "excluded": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A raw situation becomes a normalised, deduplicated situation or invalid."
+                }
+              }
+            },
+            {
+              "#search": {
+                "role": "Run the searches the situation calls for, each restricted to ready memories.",
+                "inputs": {
+                  "params": {
+                    "contexts": {
+                      "type": "array"
+                    },
+                    "element_ids": {
+                      "type": "array"
+                    },
+                    "semantic_filters": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "found": {
+                      "type": "array",
+                      "_comment": "Per memory found: { element_id, ctx_id, name, by: context | element:<id> | semantic }."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A normalised situation becomes the memories that match it, with the reason of each match."
+                },
+                "resolution": {
+                  ">parallel": {
+                    "items": [
+                      {
+                        "#situated": {
+                          "role": "For each Context: meaning.query with ctx_id the Context, ctx_mode strict, filter objective.memory.state EQ ready.",
+                          "inputs": {
+                            "params": {
+                              "contexts": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "found": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Contexts become the memories located in them."
+                          }
+                        }
+                      },
+                      {
+                        "#associative": {
+                          "role": "One meaning.query over /root (ctx_mode subtree): objective.memory.associated_element_id EQ the element identities (match any), objective.memory.state EQ ready.",
+                          "inputs": {
+                            "params": {
+                              "element_ids": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "found": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Encountered elements become the memories associated with them, wherever located."
+                          }
+                        }
+                      },
+                      {
+                        "#semantic": {
+                          "role": "When semantic filters are given: one meaning.query over /root (ctx_mode subtree) with the filters and objective.memory.state EQ ready.",
+                          "inputs": {
+                            "params": {
+                              "semantic_filters": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "found": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Meanings become the memories that carry them."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#aggregate": {
+                "role": "Merge the matches, deduplicate by identity, apply the semantic restriction, remove the exclusions, order deterministically, and keep what the limit allows.",
+                "inputs": {
+                  "params": {
+                    "found": {
+                      "type": "array"
+                    },
+                    "excluded": {
+                      "type": "array"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "selected": {
+                      "type": "array"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Raw matches become an ordered, bounded selection with its reasons."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#merge": {
+                          "role": "Unite situated and associative matches by identity, keeping every reason; intersect with the semantic matches when filters were given.",
+                          "inputs": {
+                            "params": {
+                              "found": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matches": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Matches of several searches become one set of memories with their reasons."
+                          }
+                        }
+                      },
+                      {
+                        "#exclude": {
+                          "role": "Remove the excluded memories.",
+                          "inputs": {
+                            "params": {
+                              "matches": {
+                                "type": "array"
+                              },
+                              "excluded": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matches": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A set of memories becomes the set not yet present in the cognitive field."
+                          }
+                        }
+                      },
+                      {
+                        "#select": {
+                          "role": "Order deterministically (associated, then situated, then semantic only; by Context then name) and keep at most limit.",
+                          "inputs": {
+                            "params": {
+                              "matches": {
+                                "type": "array"
+                              },
+                              "limit": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "selected": {
+                                "type": "array"
+                              },
+                              "truncated": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A set of memories becomes a bounded ordered selection."
+                          }
+                        }
+                      },
+                      {
+                        "#reasons": {
+                          "role": "For the selected memories found by association, read their descriptors (read.meaning, objective section, one call per Context) and keep, for each, the encountered elements its associated_element_id holds: the one associative search does not say which element matched.",
+                          "inputs": {
+                            "params": {
+                              "selected": {
+                                "type": "array"
+                              },
+                              "elements": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "holds": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Selected memories become the encountered elements each of them is associated with."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#evoke": {
+                "role": "Read the evocations of the selected memories through memory.read, within the size bound.",
+                "inputs": {
+                  "params": {
+                    "selected": {
+                      "type": "array"
+                    },
+                    "max_report_bytes": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "memories": {
+                      "type": "array"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "unavailable": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A selection becomes the evocations a pilot can perceive.",
+                  "invariants": [
+                    "A memory memory.read cannot return (not ready, invalid substance) is reported in unavailable, never presented as an experience."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/memory/memory.read",
+                          "with": {
+                            "memories": "$aggregate.payload.selected",
+                            "depth": "evocation"
+                          },
+                          "as": "evocations"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

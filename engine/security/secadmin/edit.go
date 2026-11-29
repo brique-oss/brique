@@ -292,8 +292,10 @@ func (d *Dir) GrantAddAsOwner(principal, actor, verb string, targets, except []s
 		grant.Define = list
 	case policysrc.VerbControl:
 		grant.Control = list
+	case policysrc.VerbSend:
+		grant.Send = list // the peers a local principal may call: @ext_<principal> (SECURITY.md §3.11)
 	default:
-		return 0, fmt.Errorf("unknown verb %q (read, write, create, call, define, control)", verb)
+		return 0, fmt.Errorf("unknown verb %q (read, write, create, call, define, control, send)", verb)
 	}
 	list2 := &p.Grants
 	if actor != "" {

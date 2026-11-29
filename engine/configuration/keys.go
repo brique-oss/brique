@@ -137,6 +137,7 @@ const (
 	// trace loop
 	KeyTraceEnabled  = "enabled"
 	KeyTraceLevel    = "level"
+	KeyTracePayloads = "payloads"
 	KeyTraceInCap    = "inchan_capacity"
 	KeyTraceRingCap  = "ring_capacity"
 	KeyTraceFlushN   = "flush_every_n"

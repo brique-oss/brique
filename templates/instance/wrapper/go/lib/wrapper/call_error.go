@@ -35,6 +35,11 @@ type CallError struct {
 
 func (e *CallError) Error() string { return e.Message }
 
+// Is makes errors.Is(err, ErrConcurrencyExhausted) true for the error of a guarded update that lost every race.
+func (e *CallError) Is(target error) bool {
+	return target == ErrConcurrencyExhausted && e.Reason() == "concurrency_failure"
+}
+
 // Reason is details.reason, "" when there is none.
 func (e *CallError) Reason() string {
 	reason, _ := e.Details["reason"].(string)
@@ -113,4 +118,18 @@ func IsNotFound(err error) bool { return errorKindIs(err, KindNotFound) }
 func IsOutcomeUnknown(err error) bool {
 	var failure *CallError
 	return errors.As(err, &failure) && failure.OutcomeUnknown()
+}
+
+// TimeoutError is an awaited call that got no final response within its inactivity budget. It is never asked again by the
+// runtime, and what it posted for its callee is kept: the callee may still be running and about to take it.
+type TimeoutError struct {
+	IntentionID string
+}
+
+func (e *TimeoutError) Error() string { return "outbound intention timeout: " + e.IntentionID }
+
+// IsTimeout: the call got no final response in time; its outcome is unknown.
+func IsTimeout(err error) bool {
+	var timeout *TimeoutError
+	return errors.As(err, &timeout)
 }

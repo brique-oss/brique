@@ -46,6 +46,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -73,7 +74,7 @@ const (
 
 	// safety clamps
 	maxTraceInspectLimit  = 500
-	maxTraceInspectOffset = 100000 // arbitrary safe
+	maxTraceInspectOffset = 1_000_000 // bounded by the maximum scanned trace lines
 	maxTraceFilesScanned  = 4096
 	maxTraceLineBytes     = 8 * 1024 * 1024 // scanner buffer cap
 	maxTraceBytesScanned  = 256 * 1024 * 1024
@@ -111,6 +112,7 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 	orderBy := "ts_ns DESC"
 	mode := circulation.ValueModeEvents
 	includePayloads := false
+	scope := "context"
 
 	// time_range (optional). If missing => default ALL files (no window).
 	var (
@@ -137,6 +139,9 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 		}
 		if b, ok := in.Params[circulation.KeyIncludePayloads].(bool); ok {
 			includePayloads = b
+		}
+		if s, ok := in.Params[circulation.KeyScope].(string); ok && strings.TrimSpace(s) != "" {
+			scope = strings.ToLower(strings.TrimSpace(s))
 		}
 		if m, ok := in.Params[circulation.KeyFilters].(map[string]any); ok && m != nil {
 			filters = m
@@ -196,11 +201,58 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 	// Normalize after validation so SQL sees only a canonical form.
 	orderBy = strings.ToUpper(strings.TrimSpace(orderBy))
 
-	if mode != circulation.ValueModeEvents && mode != circulation.ValueModeFacets {
+	if mode != circulation.ValueModeEvents && mode != circulation.ValueModeFacets && mode != circulation.ValueModeStatistics {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
 			map[string]any{circulation.KeyReason: "invalid_mode"},
-			"mode must be one of: events|facets",
+			"mode must be one of: events|facets|statistics",
 		))
+		return
+	}
+	if scope != "context" && scope != "instance" {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: "invalid_scope"},
+			"scope must be one of: context|instance",
+		))
+		return
+	}
+	if mode == circulation.ValueModeStatistics && traceFilterString(filters, circulation.KeyCap) == "" {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: "statistics_capacity_missing"},
+			"statistics mode requires filters.cap",
+		))
+		return
+	}
+	if scope == "instance" && (mode != circulation.ValueModeEvents || l.frame == nil || l.frame.CtxId != shared.RootContextID) {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: "invalid_scope"},
+			"instance scope is available in events mode on the root Context",
+		))
+		return
+	}
+	if mode == circulation.ValueModeStatistics {
+		statistics, diags, err := traceReadCapacityStatistics(traceFolder, hasWindow, fromNs, toNs, filters)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				statistics = emptyTraceCapacityStatistics(traceFilterString(filters, circulation.KeyCap), traceFilterString(filters, circulation.KeyType))
+				diags = map[string]any{"trace_folder": traceFolder, "strategy": "direct_jsonl_statistics"}
+			} else {
+				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
+					map[string]any{circulation.KeyReason: "statistics_failed"}, err.Error()))
+				return
+			}
+		}
+		payload := map[string]any{
+			circulation.KeyStatistics:  statistics,
+			circulation.KeyDurationMs:  time.Since(start).Milliseconds(),
+			circulation.KeyDiagnostics: diags,
+		}
+		if hasWindow {
+			payload[circulation.KeyWindowApplied] = map[string]any{
+				circulation.KeyFromTsNs: fromNs,
+				circulation.KeyToTsNs:   toNs,
+			}
+		}
+		l.emitResponseOK(in, payload)
 		return
 	}
 
@@ -219,10 +271,52 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 		withholdContent = true
 	}
 
-	// Build temp DB windowed
+	// Event listing is the interactive path used by Trace Explorer. Reading the
+	// JSONL source directly avoids rebuilding a temporary SQLite database for
+	// every refresh (which is prohibitively slow on busy contexts).
+	if mode == circulation.ValueModeEvents {
+		var events []map[string]any
+		var diags map[string]any
+		var err error
+		if scope == "instance" {
+			events, diags, err = traceReadEventsFromFolders(traceInstanceFolders(l.frame.ContextDir), hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+		} else {
+			events, diags, err = traceReadEvents(traceFolder, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				events = []map[string]any{}
+				diags = map[string]any{"trace_folder": traceFolder, "strategy": "direct_jsonl"}
+			} else {
+				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
+					map[string]any{circulation.KeyReason: "projection_failed"},
+					err.Error(),
+				))
+				return
+			}
+		}
+		if withholdContent {
+			stripTraceContent(events)
+		}
+		payload := map[string]any{
+			circulation.KeyEvents:      events,
+			circulation.KeyDurationMs:  time.Since(start).Milliseconds(),
+			circulation.KeyDiagnostics: diags,
+		}
+		if hasWindow {
+			payload[circulation.KeyWindowApplied] = map[string]any{
+				circulation.KeyFromTsNs: fromNs,
+				circulation.KeyToTsNs:   toNs,
+			}
+		}
+		l.emitResponseOK(in, payload)
+		return
+	}
+
+	// Facet aggregation still uses the temporary projection.
 	db, cleanup, diags, err := buildTraceTempDB(traceFolder, hasWindow, fromNs, toNs, includePayloads)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			// No trace folder yet — empty projection is a valid result, not an error.
 			emptyPayload := map[string]any{
 				circulation.KeyDurationMs:  time.Since(start).Milliseconds(),
@@ -276,37 +370,6 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 		l.emitResponseOK(in, payload)
 		return
 
-	default:
-		events, err := traceQueryEvents(db, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
-		if withholdContent {
-			stripTraceContent(events)
-		}
-		if err != nil {
-			code := circulation.ValueCodeInternal
-			if isSQLiteBusy(err) {
-				code = circulation.ValueCodeUnavailable
-			} else {
-				code = circulation.ValueCodeInvalid
-			}
-			l.emitResponseError(errorResp(in, code,
-				map[string]any{circulation.KeyReason: "query_failed"},
-				err.Error(),
-			))
-			return
-		}
-		payload := map[string]any{
-			circulation.KeyEvents:     events,
-			circulation.KeyDurationMs: time.Since(start).Milliseconds(),
-		}
-		if hasWindow {
-			payload[circulation.KeyWindowApplied] = map[string]any{
-				circulation.KeyFromTsNs: fromNs,
-				circulation.KeyToTsNs:   toNs,
-			}
-		}
-		payload[circulation.KeyDiagnostics] = diags
-		l.emitResponseOK(in, payload)
-		return
 	}
 }
 
@@ -384,6 +447,12 @@ func parseTraceLine(line []byte, includePayloads bool) (tw circulation.TraceWire
 	// Optional
 	_ = json.Unmarshal(m[circulation.KeyIntentionId], &tw.IntentionId)
 	_ = json.Unmarshal(m[circulation.KeyMsgKind], &tw.MsgKind)
+	_ = json.Unmarshal(m[circulation.KeyFromContext], &tw.FromContext)
+	_ = json.Unmarshal(m[circulation.KeyToContext], &tw.ToContext)
+	_ = json.Unmarshal(m[circulation.KeyCap], &tw.Capacity)
+	_ = json.Unmarshal(m[circulation.KeyType], &tw.MessageType)
+	_ = json.Unmarshal(m[circulation.KeyStatus], &tw.ResponseStatus)
+	_ = json.Unmarshal(m[circulation.KeyErrorCode], &tw.ErrorCode)
 	_ = json.Unmarshal(m[circulation.KeyParentIntentionId], &tw.ParentIntentionId)
 	_ = json.Unmarshal(m[circulation.KeyRootIntentionId], &tw.RootIntentionId)
 	_ = json.Unmarshal(m[circulation.KeyPrincipal], &tw.Principal)
@@ -417,12 +486,512 @@ func parseTraceLine(line []byte, includePayloads bool) (tw circulation.TraceWire
 	return tw, tsNs, intentionJSON, responseJSON, true
 }
 
+// traceReadEvents reads the authoritative JSONL segments without materializing
+// a temporary database. It is intentionally bounded by the same resource caps
+// as the projection builder. DESC queries retain only offset+limit matching
+// rows, so the common latest-events request has bounded memory use.
+func traceReadEvents(traceFolder string, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
+	return traceReadEventsFromFolders([]traceFolderSource{{Path: traceFolder}}, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+}
+
+type traceFolderSource struct {
+	ContextID string
+	Path      string
+}
+
+func traceInstanceFolders(rootDir string) []traceFolderSource {
+	const maxContexts = 5000
+	out := make([]traceFolderSource, 0, 32)
+	var visit func(string, string, int)
+	visit = func(dir, contextID string, depth int) {
+		if len(out) >= maxContexts || depth > maxReadStructureDepth {
+			return
+		}
+		out = append(out, traceFolderSource{ContextID: contextID, Path: filepath.Join(dir, traceDirName)})
+		for _, child := range childContextDirs(dir) {
+			visit(filepath.Join(dir, child), strings.TrimSuffix(contextID, "/")+"/"+child, depth+1)
+		}
+	}
+	visit(rootDir, shared.RootContextID, 0)
+	return out
+}
+
+func traceReadEventsFromFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
+	if len(sources) > 1 {
+		return traceReadEventsAcrossFolders(sources, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+	}
+	diags := map[string]any{"strategy": "direct_jsonl", "trace_folders": len(sources)}
+	if len(sources) == 1 {
+		diags["trace_folder"] = sources[0].Path
+	}
+	segs := make([]traceSegment, 0)
+	foldersFound := 0
+	for _, source := range sources {
+		st, err := os.Stat(source.Path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, diags, fmt.Errorf("trace folder stat failed: %w", err)
+		}
+		if !st.IsDir() {
+			continue
+		}
+		foldersFound++
+		folderSegments, err := listTraceSegments(source.Path)
+		if err != nil {
+			return nil, diags, err
+		}
+		for i := range folderSegments {
+			if source.ContextID != "" {
+				folderSegments[i].ID = strings.TrimPrefix(source.ContextID, "/") + ":" + folderSegments[i].ID
+			}
+		}
+		segs = append(segs, folderSegments...)
+	}
+	if foldersFound == 0 {
+		return nil, diags, fmt.Errorf("trace folder stat failed: %w", os.ErrNotExist)
+	}
+	sort.SliceStable(segs, func(i, j int) bool { return segs[i].StartUTC.Before(segs[j].StartUTC) })
+	diags["trace_folders_found"] = foldersFound
+	diags["segments_total"] = len(segs)
+	segs, segmentsTruncated := selectTraceSegments(segs, hasWindow, fromNs, toNs)
+	if segmentsTruncated {
+		diags["segments_truncated"] = true
+	}
+	diags["segments_selected"] = len(segs)
+
+	rootIDs := map[string]struct{}(nil)
+	if root := traceFilterString(filters, circulation.KeyRootIntentionId); root != "" {
+		rootIDs = map[string]struct{}{root: {}}
+	}
+
+	keep := limit + offset
+	matches := make([]map[string]any, 0, minInt(keep, maxTraceInspectLimit))
+	ringStart := 0
+	matched := 0
+	ascending := strings.HasSuffix(strings.ToUpper(strings.TrimSpace(orderBy)), "ASC")
+	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, includePayloads, func(segment string, lineNo int, tw circulation.TraceWire, tsNs int64, intentionJSON, responseJSON string) bool {
+		if root := traceFilterString(filters, circulation.KeyRootIntentionId); root != "" && strings.TrimSpace(tw.IntentionId) != "" && (tw.IntentionId == root || tw.RootIntentionId == root) {
+			rootIDs[tw.IntentionId] = struct{}{}
+		}
+		if !traceWireMatchesFilters(tw, filters, rootIDs) {
+			return true
+		}
+		matched++
+		if ascending {
+			if matched <= offset {
+				return true
+			}
+			matches = append(matches, traceWireEvent(segment, lineNo, tw, tsNs, intentionJSON, responseJSON, includePayloads))
+			return len(matches) < limit
+		}
+
+		m := traceWireEvent(segment, lineNo, tw, tsNs, intentionJSON, responseJSON, includePayloads)
+		if len(matches) < keep {
+			matches = append(matches, m)
+		} else if keep > 0 {
+			matches[ringStart] = m
+			ringStart = (ringStart + 1) % keep
+		}
+		return true
+	})
+	if err != nil {
+		return nil, diags, err
+	}
+	diags["files_scanned"] = scanDiags.files
+	diags["lines_scanned"] = scanDiags.lines
+	diags["bytes_scanned"] = scanDiags.bytes
+	diags["parse_errors"] = scanDiags.parseErrors
+	diags["events_matched"] = matched
+	if resourceTruncated {
+		diags["resource_truncated"] = true
+	}
+
+	if !ascending {
+		if ringStart > 0 {
+			chronological := make([]map[string]any, 0, len(matches))
+			chronological = append(chronological, matches[ringStart:]...)
+			chronological = append(chronological, matches[:ringStart]...)
+			matches = chronological
+		}
+		for i, j := 0, len(matches)-1; i < j; i, j = i+1, j-1 {
+			matches[i], matches[j] = matches[j], matches[i]
+		}
+		start := offset
+		if start > len(matches) {
+			start = len(matches)
+		}
+		end := start + limit
+		if end > len(matches) {
+			end = len(matches)
+		}
+		matches = matches[start:end]
+	}
+	return matches, diags, nil
+}
+
+type traceCapacityCall struct {
+	startNs   int64
+	endNs     int64
+	status    string
+	errorCode string
+}
+
+// traceReadCapacityStatistics computes one compact capacity summary directly
+// from authoritative JSONL. Repeated boundary events are collapsed by
+// intention_id before call, duration, outcome and recurrence measurements.
+func traceReadCapacityStatistics(traceFolder string, hasWindow bool, fromNs, toNs int64, filters map[string]any) (map[string]any, map[string]any, error) {
+	capacity := traceFilterString(filters, circulation.KeyCap)
+	messageType := traceFilterString(filters, circulation.KeyType)
+	intentionID := traceFilterString(filters, circulation.KeyIntentionId)
+	if capacity == "" {
+		return nil, nil, fmt.Errorf("statistics requires filters.cap")
+	}
+	st, err := os.Stat(traceFolder)
+	if err != nil {
+		return nil, nil, fmt.Errorf("trace folder stat failed: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, nil, fmt.Errorf("trace folder stat failed: %w", os.ErrNotExist)
+	}
+	segs, err := listTraceSegments(traceFolder)
+	if err != nil {
+		return nil, nil, err
+	}
+	segmentsTotal := len(segs)
+	segs, segmentsTruncated := selectTraceSegments(segs, hasWindow, fromNs, toNs)
+	diags := map[string]any{
+		"strategy":          "direct_jsonl_statistics",
+		"trace_folder":      traceFolder,
+		"segments_total":    segmentsTotal,
+		"segments_selected": len(segs),
+	}
+	if segmentsTruncated {
+		diags["segments_truncated"] = true
+	}
+
+	calls := make(map[string]*traceCapacityCall)
+	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, false, func(_ string, _ int, tw circulation.TraceWire, tsNs int64, _, _ string) bool {
+		if !strings.EqualFold(strings.TrimSpace(tw.Capacity), capacity) || strings.TrimSpace(tw.IntentionId) == "" {
+			return true
+		}
+		if intentionID != "" && strings.TrimSpace(tw.IntentionId) != intentionID {
+			return true
+		}
+		if messageType != "" && !strings.EqualFold(strings.TrimSpace(tw.MessageType), messageType) {
+			return true
+		}
+		call := calls[tw.IntentionId]
+		if call == nil {
+			call = &traceCapacityCall{}
+			calls[tw.IntentionId] = call
+		}
+		switch strings.ToLower(strings.TrimSpace(tw.MsgKind)) {
+		case circulation.ValueKindIntention:
+			if call.startNs == 0 || tsNs < call.startNs {
+				call.startNs = tsNs
+			}
+		case circulation.ValueKindResponse:
+			if strings.EqualFold(strings.TrimSpace(tw.ResponseStatus), circulation.ValueStatusRunning) {
+				return true
+			}
+			if call.endNs == 0 || tsNs > call.endNs {
+				call.endNs = tsNs
+				call.status = strings.TrimSpace(tw.ResponseStatus)
+				call.errorCode = strings.TrimSpace(tw.ErrorCode)
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return nil, diags, err
+	}
+	diags["files_scanned"] = scanDiags.files
+	diags["lines_scanned"] = scanDiags.lines
+	diags["bytes_scanned"] = scanDiags.bytes
+	diags["parse_errors"] = scanDiags.parseErrors
+	if resourceTruncated {
+		diags["resource_truncated"] = true
+	}
+
+	starts := make([]int64, 0, len(calls))
+	durations := make([]float64, 0, len(calls))
+	successes := 0
+	errorsCount := 0
+	completed := 0
+	for _, call := range calls {
+		if call.startNs == 0 {
+			continue
+		}
+		starts = append(starts, call.startNs)
+		if call.endNs < call.startNs {
+			continue
+		}
+		completed++
+		durations = append(durations, float64(call.endNs-call.startNs)/float64(time.Millisecond))
+		if call.errorCode != "" || strings.EqualFold(call.status, circulation.ValueStatusError) {
+			errorsCount++
+		} else if strings.EqualFold(call.status, circulation.ValueStatusOK) {
+			successes++
+		}
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
+	result := emptyTraceCapacityStatistics(capacity, messageType)
+	result["calls"] = len(starts)
+	result["completed"] = completed
+	result["successes"] = successes
+	result["errors"] = errorsCount
+	result["unanswered"] = len(starts) - completed
+	if len(durations) > 0 {
+		minimum, maximum, total := durations[0], durations[0], 0.0
+		for _, duration := range durations {
+			total += duration
+			if duration < minimum {
+				minimum = duration
+			}
+			if duration > maximum {
+				maximum = duration
+			}
+		}
+		result["execution_ms"] = map[string]any{"average": total / float64(len(durations)), "minimum": minimum, "maximum": maximum}
+	}
+	if len(starts) > 1 {
+		var totalGap int64
+		for i := 1; i < len(starts); i++ {
+			totalGap += starts[i] - starts[i-1]
+		}
+		result["recurrence_ms"] = float64(totalGap) / float64(len(starts)-1) / float64(time.Millisecond)
+	}
+	return result, diags, nil
+}
+
+func emptyTraceCapacityStatistics(capacity, messageType string) map[string]any {
+	return map[string]any{
+		"capacity":   capacity,
+		"type":       messageType,
+		"calls":      0,
+		"completed":  0,
+		"successes":  0,
+		"errors":     0,
+		"unanswered": 0,
+	}
+}
+
+func traceReadEventsAcrossFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
+	diags := map[string]any{"strategy": "direct_jsonl_instance", "trace_folders": len(sources)}
+	needed := offset + limit
+	combined := make([]map[string]any, 0, needed)
+	foldersFound := 0
+	for _, source := range sources {
+		events, _, err := traceReadEventsFromFolders([]traceFolderSource{source}, hasWindow, fromNs, toNs, filters, orderBy, needed, 0, includePayloads)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, diags, err
+		}
+		foldersFound++
+		combined = append(combined, events...)
+	}
+	if foldersFound == 0 {
+		return nil, diags, fmt.Errorf("trace folder stat failed: %w", os.ErrNotExist)
+	}
+	ascending := strings.HasSuffix(strings.ToUpper(strings.TrimSpace(orderBy)), "ASC")
+	sort.SliceStable(combined, func(i, j int) bool {
+		left := shared.AnyToInt64(combined[i][circulation.KeyTsNs])
+		right := shared.AnyToInt64(combined[j][circulation.KeyTsNs])
+		if ascending {
+			return left < right
+		}
+		return left > right
+	})
+	start := offset
+	if start > len(combined) {
+		start = len(combined)
+	}
+	end := start + limit
+	if end > len(combined) {
+		end = len(combined)
+	}
+	diags["trace_folders_found"] = foldersFound
+	diags["events_matched_page_candidates"] = len(combined)
+	return combined[start:end], diags, nil
+}
+
+type traceScanDiagnostics struct {
+	files       int
+	lines       int
+	bytes       int64
+	parseErrors int
+}
+
+// scanTraceSegments scans chronologically. The callback may return false once
+// enough rows have been collected (notably for ascending pagination).
+func scanTraceSegments(segs []traceSegment, hasWindow bool, fromNs, toNs int64, includePayloads bool, visit func(string, int, circulation.TraceWire, int64, string, string) bool) (bool, traceScanDiagnostics, error) {
+	var d traceScanDiagnostics
+	deadline := time.Now().Add(maxTraceBuildDuration)
+	for _, seg := range segs {
+		f, err := os.Open(seg.Path)
+		if err != nil {
+			continue
+		}
+		d.files++
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 256*1024), maxTraceLineBytes)
+		lineNo := 0
+		stopAll := false
+		for sc.Scan() {
+			lineNo++
+			d.lines++
+			line := sc.Bytes()
+			d.bytes += int64(len(line)) + 1
+			if d.lines > maxTraceLinesScanned || d.bytes > maxTraceBytesScanned || time.Now().After(deadline) {
+				stopAll = true
+				break
+			}
+			tw, tsNs, intentionJSON, responseJSON, ok := parseTraceLine(line, includePayloads)
+			if !ok {
+				d.parseErrors++
+				continue
+			}
+			if hasWindow && tsNs < fromNs {
+				continue
+			}
+			if hasWindow && tsNs > toNs {
+				break
+			}
+			segmentID := seg.ID
+			if segmentID == "" {
+				segmentID = filepath.Base(seg.Path)
+			}
+			if !visit(segmentID, lineNo, tw, tsNs, intentionJSON, responseJSON) {
+				_ = f.Close()
+				return false, d, nil
+			}
+		}
+		if err := sc.Err(); err != nil {
+			_ = f.Close()
+			return false, d, err
+		}
+		_ = f.Close()
+		if stopAll {
+			return true, d, nil
+		}
+	}
+	return false, d, nil
+}
+
+func selectTraceSegments(segs []traceSegment, hasWindow bool, fromNs, toNs int64) ([]traceSegment, bool) {
+	startIdx, endIdx := 0, len(segs)
+	if hasWindow && len(segs) > 0 {
+		fromT := time.Unix(0, fromNs).UTC()
+		i := sort.Search(len(segs), func(i int) bool { return !segs[i].StartUTC.Before(fromT) })
+		if i > 0 {
+			startIdx = i - 1
+		}
+		toT := time.Unix(0, toNs).UTC()
+		endIdx = sort.Search(len(segs), func(i int) bool { return segs[i].StartUTC.After(toT) })
+		if endIdx < startIdx {
+			endIdx = startIdx
+		}
+	}
+	var truncated bool
+	startIdx, endIdx, truncated = clampSegmentRange(startIdx, endIdx, hasWindow, maxTraceFilesScanned)
+	return segs[startIdx:endIdx], truncated
+}
+
+func traceFilterString(filters map[string]any, key string) string {
+	if filters == nil {
+		return ""
+	}
+	s, _ := filters[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func traceWireMatchesFilters(tw circulation.TraceWire, filters map[string]any, rootIDs map[string]struct{}) bool {
+	checks := []struct{ key, value string }{
+		{circulation.KeyIntentionId, tw.IntentionId},
+		{circulation.KeyParentIntentionId, tw.ParentIntentionId},
+		{circulation.KeyPrincipal, tw.Principal},
+		{circulation.KeyFamily, tw.Family},
+		{circulation.KeyTraceKind, tw.TraceKind},
+		{circulation.KeyReasonCode, tw.ReasonCode},
+		{circulation.KeyMsgKind, tw.MsgKind},
+	}
+	for _, check := range checks {
+		if wanted := traceFilterString(filters, check.key); wanted != "" && check.value != wanted {
+			return false
+		}
+	}
+	if wanted := traceFilterString(filters, circulation.KeyCap); wanted != "" && !strings.Contains(strings.ToLower(tw.Capacity), strings.ToLower(wanted)) {
+		return false
+	}
+	if traceFilterString(filters, circulation.KeyRootIntentionId) != "" {
+		_, ok := rootIDs[tw.IntentionId]
+		return ok
+	}
+	return true
+}
+
+func traceWireEvent(segment string, lineNo int, tw circulation.TraceWire, tsNs int64, intentionJSON, responseJSON string, includePayloads bool) map[string]any {
+	m := map[string]any{
+		circulation.KeyEventId:   fmt.Sprintf("%s:%d", segment, lineNo),
+		circulation.KeyTsNs:      tsNs,
+		circulation.KeyTsRFC3339: tw.Timestamp,
+		circulation.KeyContextId: tw.ContextID,
+		circulation.KeyFamily:    tw.Family,
+		circulation.KeyTraceKind: tw.TraceKind,
+	}
+	optional := []struct{ key, value string }{
+		{circulation.KeyMsgKind, tw.MsgKind}, {circulation.KeyFromContext, tw.FromContext},
+		{circulation.KeyToContext, tw.ToContext}, {circulation.KeyCap, tw.Capacity},
+		{circulation.KeyType, tw.MessageType}, {circulation.KeyStatus, tw.ResponseStatus},
+		{circulation.KeyErrorCode, tw.ErrorCode}, {circulation.KeyIntentionId, tw.IntentionId},
+		{circulation.KeyRootIntentionId, tw.RootIntentionId}, {circulation.KeyParentIntentionId, tw.ParentIntentionId},
+		{circulation.KeyPrincipal, tw.Principal}, {circulation.KeyActor, tw.Actor},
+		{circulation.KeyReasonCode, tw.ReasonCode}, {circulation.KeyUserText, tw.UserText},
+	}
+	for _, field := range optional {
+		if strings.TrimSpace(field.value) != "" {
+			m[field.key] = field.value
+		}
+	}
+	if tw.MessageTruncated {
+		m[circulation.KeyMessageTruncated] = true
+		m[circulation.KeyMessageBytes] = tw.MessageBytes
+		if tw.MessageSHA256 != "" {
+			m[circulation.KeyMessageSHA256] = tw.MessageSHA256
+		}
+		if len(tw.PayloadKeys) > 0 {
+			m[circulation.KeyPayloadKeys] = append([]string(nil), tw.PayloadKeys...)
+		}
+	}
+	if includePayloads {
+		if strings.TrimSpace(intentionJSON) != "" {
+			m[circulation.KeyIntentionJSON] = intentionJSON
+		}
+		if strings.TrimSpace(responseJSON) != "" {
+			m[circulation.KeyResponseJSON] = responseJSON
+		}
+	}
+	return m
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // -----------------------------
 // Temp DB build (scan JSONL -> insert window rows)
 // -----------------------------
 
 type traceSegment struct {
 	Path     string
+	ID       string
 	StartUTC time.Time
 }
 
@@ -593,10 +1162,11 @@ INSERT INTO trace_events(
   ts_ns, ts_rfc3339, context_id,
   trace_kind, family,
   intention_id, root_intention_id, parent_intention_id,
-  msg_kind, reason_code, user_text,
+  msg_kind, from_context, to_context, cap, message_type, response_status, error_code,
+  reason_code, user_text,
   message_truncated, message_bytes, message_sha256, payload_keys_json,
   intention_json, response_json, principal, actor
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 `)
 	if err != nil {
 		cleanup()
@@ -681,6 +1251,12 @@ segmentLoop:
 				strings.TrimSpace(tw.ParentIntentionId),
 
 				strings.TrimSpace(tw.MsgKind),
+				strings.TrimSpace(tw.FromContext),
+				strings.TrimSpace(tw.ToContext),
+				strings.TrimSpace(tw.Capacity),
+				strings.TrimSpace(tw.MessageType),
+				strings.TrimSpace(tw.ResponseStatus),
+				strings.TrimSpace(tw.ErrorCode),
 				strings.TrimSpace(tw.ReasonCode),
 				tw.UserText,
 				tw.MessageTruncated,
@@ -820,6 +1396,7 @@ func listTraceSegments(traceRoot string) ([]traceSegment, error) {
 
 		segs = append(segs, traceSegment{
 			Path:     filepath.Join(traceRoot, name),
+			ID:       name,
 			StartUTC: t,
 		})
 	}
@@ -1065,6 +1642,12 @@ func createTraceSchema(exec traceSQLExec) error {
 			parent_intention_id TEXT,
 
 			msg_kind      TEXT,
+			from_context  TEXT,
+			to_context    TEXT,
+			cap           TEXT,
+			message_type  TEXT,
+			response_status TEXT,
+			error_code    TEXT,
 
 			reason_code   TEXT,
 			user_text     TEXT,
@@ -1170,6 +1753,12 @@ func traceQueryEvents(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 		"family",
 		"trace_kind",
 		"msg_kind",
+		"from_context",
+		"to_context",
+		"cap",
+		"message_type",
+		"response_status",
+		"error_code",
 		"intention_id",
 		"root_intention_id",
 		"parent_intention_id",
@@ -1226,6 +1815,12 @@ func traceQueryEvents(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 			family    string
 			traceKind string
 			msgKind   sql.NullString
+			fromCtx   sql.NullString
+			toCtx     sql.NullString
+			capName   sql.NullString
+			msgType   sql.NullString
+			respState sql.NullString
+			errorCode sql.NullString
 
 			intID    sql.NullString
 			rootID   sql.NullString
@@ -1248,6 +1843,7 @@ func traceQueryEvents(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 			if err := rows.Scan(
 				&eventID, &tsNs, &tsRFC3339, &ctxID,
 				&family, &traceKind, &msgKind,
+				&fromCtx, &toCtx, &capName, &msgType, &respState, &errorCode,
 				&intID, &rootID, &parentID,
 				&reason, &userTx,
 				&messageTruncated, &messageBytes, &messageSHA256, &payloadKeysJSON,
@@ -1260,6 +1856,7 @@ func traceQueryEvents(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 			if err := rows.Scan(
 				&eventID, &tsNs, &tsRFC3339, &ctxID,
 				&family, &traceKind, &msgKind,
+				&fromCtx, &toCtx, &capName, &msgType, &respState, &errorCode,
 				&intID, &rootID, &parentID,
 				&reason, &userTx,
 				&messageTruncated, &messageBytes, &messageSHA256, &payloadKeysJSON,
@@ -1281,6 +1878,24 @@ func traceQueryEvents(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 
 		if msgKind.Valid && msgKind.String != "" {
 			m[circulation.KeyMsgKind] = msgKind.String
+		}
+		if fromCtx.Valid && fromCtx.String != "" {
+			m[circulation.KeyFromContext] = fromCtx.String
+		}
+		if toCtx.Valid && toCtx.String != "" {
+			m[circulation.KeyToContext] = toCtx.String
+		}
+		if capName.Valid && capName.String != "" {
+			m[circulation.KeyCap] = capName.String
+		}
+		if msgType.Valid && msgType.String != "" {
+			m[circulation.KeyType] = msgType.String
+		}
+		if respState.Valid && respState.String != "" {
+			m[circulation.KeyStatus] = respState.String
+		}
+		if errorCode.Valid && errorCode.String != "" {
+			m[circulation.KeyErrorCode] = errorCode.String
 		}
 		if intID.Valid && intID.String != "" {
 			m[circulation.KeyIntentionId] = intID.String
@@ -1458,12 +2073,18 @@ func traceQueryFacets(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 		return nil, err
 	}
 
+	byCap, err := run("cap")
+	if err != nil {
+		return nil, err
+	}
+
 	return map[string]any{
 		circulation.KeyTraceKind:  byTraceKind,
 		circulation.KeyFamily:     byFamily,
 		circulation.KeyReasonCode: byReason,
 		circulation.KeyMsgKind:    byMsgKind,
 		circulation.KeyPrincipal:  byPrincipal,
+		circulation.KeyCap:        byCap,
 	}, nil
 }
 
@@ -1516,7 +2137,7 @@ func traceQueryFacets(db *sql.DB, hasWindow bool, fromNs, toNs int64, filters ma
 //
 // Contract:
 // - Emits no response, trace, or outbound message.
-// - Supports only exact-match filters for intention, family, trace kind, reason code, and message kind keys.
+// - Supports exact-match structural filters and a case-insensitive substring Capacity filter.
 
 func appendTraceFilters(sb *strings.Builder, args *[]any, filters map[string]any) {
 	if filters == nil {
@@ -1526,14 +2147,21 @@ func appendTraceFilters(sb *strings.Builder, args *[]any, filters map[string]any
 	// Supported keys (must be circulation.Key*):
 	// - intention_id, root_intention_id, parent_intention_id
 	// - family, trace_kind, reason_code, msg_kind
+	// - cap (case-insensitive substring)
 
 	if s, ok := filters[circulation.KeyIntentionId].(string); ok && strings.TrimSpace(s) != "" {
 		sb.WriteString(" AND intention_id = ?")
 		*args = append(*args, strings.TrimSpace(s))
 	}
 	if s, ok := filters[circulation.KeyRootIntentionId].(string); ok && strings.TrimSpace(s) != "" {
-		sb.WriteString(" AND root_intention_id = ?")
-		*args = append(*args, strings.TrimSpace(s))
+		// Responses do not carry an Intention correlation object on the wire.
+		// Select the intention ids that belong to the requested root first, then
+		// return every event for those ids (including responses and family events).
+		// The explicit intention_id branch keeps a root visible when an older trace
+		// did not stamp root_intention_id on its root event.
+		root := strings.TrimSpace(s)
+		sb.WriteString(" AND intention_id IN (SELECT intention_id FROM trace_events WHERE root_intention_id = ? OR intention_id = ?)")
+		*args = append(*args, root, root)
 	}
 	if s, ok := filters[circulation.KeyParentIntentionId].(string); ok && strings.TrimSpace(s) != "" {
 		sb.WriteString(" AND parent_intention_id = ?")
@@ -1551,6 +2179,10 @@ func appendTraceFilters(sb *strings.Builder, args *[]any, filters map[string]any
 		sb.WriteString(" AND trace_kind = ?")
 		*args = append(*args, strings.TrimSpace(s))
 	}
+	if s, ok := filters[circulation.KeyCap].(string); ok && strings.TrimSpace(s) != "" {
+		sb.WriteString(` AND LOWER(cap) LIKE ? ESCAPE '\'`)
+		*args = append(*args, traceCapacityLikePattern(s))
+	}
 	if s, ok := filters[circulation.KeyReasonCode].(string); ok && strings.TrimSpace(s) != "" {
 		sb.WriteString(" AND reason_code = ?")
 		*args = append(*args, strings.TrimSpace(s))
@@ -1559,6 +2191,12 @@ func appendTraceFilters(sb *strings.Builder, args *[]any, filters map[string]any
 		sb.WriteString(" AND msg_kind = ?")
 		*args = append(*args, strings.TrimSpace(s))
 	}
+}
+
+func traceCapacityLikePattern(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+	return "%" + value + "%"
 }
 
 // isAllowedTraceOrderBy

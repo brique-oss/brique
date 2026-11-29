@@ -967,6 +967,14 @@ func mkN5Intention(id, toCtx, fromCtx string) circulation.Message {
 	})
 }
 
+// Security tests that inspect the trace must not use read.state: runtime-state
+// polling is deliberately excluded from trace as control-plane noise.
+func mkN5TracedIntention(id, toCtx, fromCtx string) circulation.Message {
+	return mkN5Call(id, toCtx, circulation.ValueTypeReflexive, "read.structure", fromCtx, map[string]any{
+		circulation.KeyDepth: 0,
+	})
+}
+
 func mkN5Call(id, toCtx, toType, toCap, fromCtx string, params map[string]any) circulation.Message {
 	id = n5TestIntentionID(id)
 	return circulation.Message{
@@ -1364,7 +1372,7 @@ func TestEngine_N5_ENG_11_RemoteStopDuringInFlightRouteFailsClosed(t *testing.T)
 func TestEngine_N5_ENG_12_PublicContextRoundTripHasNoEmbeddedIdentity(t *testing.T) {
 	h := newEngineN5Harness(t)
 	intentionID := "n5-public-context-and-pubkey"
-	sendToN5Context(t, h.regA, shared.RootContextID, mkN5Intention(
+	sendToN5Context(t, h.regA, shared.RootContextID, mkN5TracedIntention(
 		intentionID,
 		"@ext_"+h.pubB+":/root/beta_child",
 		n5SinkAID,
@@ -1382,7 +1390,7 @@ func TestEngine_N5_ENG_12_PublicContextRoundTripHasNoEmbeddedIdentity(t *testing
 func TestEngine_N5_ENG_13_ExternalReturnPathPreservesIdentityBoundary(t *testing.T) {
 	h := newEngineN5Harness(t)
 	intentionID := "n5-external-return-identity-boundary"
-	sendToN5Context(t, h.regA, shared.RootContextID, mkN5Intention(
+	sendToN5Context(t, h.regA, shared.RootContextID, mkN5TracedIntention(
 		intentionID,
 		"@ext_"+h.pubB+":/root/beta_child",
 		n5SinkAID,

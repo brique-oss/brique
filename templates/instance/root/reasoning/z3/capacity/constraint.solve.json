@@ -1,0 +1,238 @@
+{
+  "brique": {
+    "cap_name": "constraint.solve",
+    "kind": "interpreted",
+    "wrapper": "z3_core_python",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "constraint.solve",
+    "description": "Resolves a constraint_problem: finds a feasible model, an optimum of its ordered objectives, or whether its property follows from its constraints, with exact values.",
+    "cognition": {
+      "reasoning": {
+        "method": "constraint_resolution",
+        "nature": "formal",
+        "representation": [
+          "typed_variables",
+          "logical_constraints",
+          "numerical_constraints"
+        ],
+        "properties": [
+          "satisfiability",
+          "optimization",
+          "counterexample"
+        ]
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn a constraint_problem into a constraint_problem_result in the mode its substance calls for (satisfiability, optimization or verification), within one bounded deadline.",
+      "inputs": {
+        "params": {
+          "problem": {
+            "type": "object",
+            "_comment": "Required. A constraint_problem value (/root/reasoning/z3/schema/constraint_problem), validated again here even when it comes from a preparation."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "_comment": "Optional. One deadline for compilation, checks and result construction; default 5000, at most 60000."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "mode": {
+            "type": "any",
+            "_comment": "satisfiability | optimization | verification, or null for an invalid problem."
+          },
+          "status": {
+            "type": "string",
+            "_comment": "sat | unsat | optimal | unbounded | bound_not_attained | verified | counterexample | inconsistent_assumptions | unknown | invalid_problem."
+          },
+          "model": {
+            "type": "any",
+            "_comment": "Exact witness keyed by the original names, or null."
+          },
+          "objective_values": {
+            "type": "array"
+          },
+          "objective_bounds": {
+            "type": "array"
+          },
+          "unsat_core": {
+            "type": "array"
+          },
+          "reason": {
+            "type": "any",
+            "_comment": "A readable string or null."
+          },
+          "errors": {
+            "type": "array",
+            "_comment": "The validation diagnostics of an invalid problem; empty otherwise."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A constraint problem becomes what can be established about it (/root/reasoning/z3/schema/constraint_problem_result).",
+        "invariants": [
+          "The problem is validated independently (constraint.validate's rules); an invalid one is answered invalid_problem with its diagnostics, mode null, and nothing is checked.",
+          "The mode comes from the substance: nonempty objectives is optimization, a property is verification, otherwise satisfiability.",
+          "One deadline covers compilation, every check and the result: each check receives the remaining budget; an interrupted or inconclusive check is unknown, never turned into a logical answer.",
+          "Satisfiability: sat returns one witness model, unsat returns no model and the ids of a jointly inconsistent subset of the constraints when Z3 gives one (never manufactured, no minimality claimed).",
+          "Verification: the constraints are checked alone first; inconsistent constraints are inconsistent_assumptions, never verified; then constraints and the negation of the property: unsat is verified, sat is a counterexample whose model satisfies the constraints and not the property. The property is never added to the constraints.",
+          "Optimization: lexicographic in the order of the objectives; a finite optimum is reported optimal only when a returned model satisfies the constraints and attains it exactly; an unbounded objective is unbounded, a supremum or infimum not attained is bound_not_attained, and no lower-priority value is presented as part of a global optimum after such an objective; an unclear classification is unknown.",
+          "Values are exact: integers, Booleans, and every real as a reduced rational; bounds are exact, infinite, or a finite part with an infinitesimal one, never an achievable value; nothing passes through a float.",
+          "Each call uses a fresh Z3 context, solver and optimizer and keeps nothing; concurrent calls never share them. No LLM, no Matter."
+        ],
+        "success": [
+          "The status says what was established about the formalized input only, never about the world beyond it."
+        ],
+        "failure": [
+          "invalid: problem is absent, or timeout_ms is not a positive integer within its bound.",
+          "A missing Z3 runtime or an infrastructure failure is a technical error, never unknown or unsat."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Validate the problem as constraint.validate does; an invalid problem ends here as invalid_problem.",
+                "inputs": {
+                  "params": {
+                    "problem": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    },
+                    "errors": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A received problem becomes a problem that may be resolved, or invalid_problem."
+                }
+              }
+            },
+            {
+              "#compile": {
+                "role": "Compile constraints (each with its tracked label), objectives and property into a fresh Z3 context.",
+                "inputs": {
+                  "params": {
+                    "problem": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {}
+                },
+                "transformation_contract": {
+                  "morphing": "A valid problem becomes the Z3 terms of this call."
+                }
+              }
+            },
+            {
+              ">switch": {
+                "on": "$validate.payload.mode",
+                "cases": [
+                  {
+                    "value": "satisfiability",
+                    "then": {
+                      "#feasibility": {
+                        "role": "Check all constraints with a Solver: sat with a model, unsat with an unsat core, or unknown with its reason.",
+                        "inputs": {
+                          "params": {}
+                        },
+                        "outputs": {
+                          "payload": {
+                            "status": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "transformation_contract": {
+                          "morphing": "Constraints become a witness, an inconsistency or unknown."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "value": "verification",
+                    "then": {
+                      "#verification": {
+                        "role": "Check the constraints alone, then the constraints and the negation of the property, with the remaining budget.",
+                        "inputs": {
+                          "params": {}
+                        },
+                        "outputs": {
+                          "payload": {
+                            "status": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "transformation_contract": {
+                          "morphing": "A property becomes verified, a counterexample, inconsistent assumptions or unknown."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "value": "optimization",
+                    "then": {
+                      "#optimization": {
+                        "role": "Optimize the objectives one after another, each under the attained values of the earlier ones, classifying each as optimal, unbounded or not attained, and confirming each finite optimum with a model.",
+                        "inputs": {
+                          "params": {}
+                        },
+                        "outputs": {
+                          "payload": {
+                            "status": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "transformation_contract": {
+                          "morphing": "Ordered objectives become an attained optimum, an unbounded or unattained objective, unsat, or unknown."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "#serialize": {
+                "role": "Turn the model, the objective values and bounds and the core into exact values keyed by the original names and ids.",
+                "inputs": {
+                  "params": {}
+                },
+                "outputs": {
+                  "payload": {
+                    "result": {
+                      "type": "object",
+                      "_comment": "A constraint_problem_result."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Z3 values become exact JSON values."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

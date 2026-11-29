@@ -1,0 +1,638 @@
+{
+  "brique": {
+    "cap_name": "requirement.emit",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.emit",
+    "description": "Records a need expressed by a pilot as one Requirement Document, situated in the Context responsible for it, associated with the existing elements it concerns, open and discoverable by meaning."
+  },
+  "functional": {
+    "#root": {
+      "role": "Validate a requirement candidate, then create, write and publish exactly one open Requirement Document from it in its Context, and confirm its identity.",
+      "inputs": {
+        "params": {
+          "candidate": {
+            "type": "object",
+            "_comment": "Required. A requirement_candidate (/root/agentic/requirement/schema/requirement_candidate)."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "requirement": {
+            "type": "object",
+            "_comment": "The element_ref (/root/agentic/requirement/schema/element_ref) of the Requirement Document (element_kind document)."
+          },
+          "state": {
+            "type": "string",
+            "_comment": "ready when the Requirement is fully recorded and discoverable; pending when its Document exists but its publication is not established (indexed false)."
+          },
+          "status": {
+            "type": "string",
+            "_comment": "The status of the Requirement: open after a first emission; satisfied or obsolete when the same candidate was already recorded and resolved since."
+          },
+          "created": {
+            "type": "boolean",
+            "_comment": "False when the same candidate had already been recorded: the call confirmed it and created nothing."
+          },
+          "indexed": {
+            "type": "boolean",
+            "_comment": "True when meaning.query found the Document ready within the bound of the check."
+          }
+        }
+      },
+      "effects": {
+        "document": "Creates one Document (descriptor <id>.json and substance <id>.requirement) in the document/ folder of candidate.context, through edit.create, then writes its substance.",
+        "projection": "Makes the Document discoverable: edit.create and edit.patch_meaning refresh the semantic projection of the instance (projection_sync_on_edit); requirement.emit then checks with meaning.query that the Document is found ready."
+      },
+      "transformation_contract": {
+        "morphing": "An expressed need becomes one situated, associated, open and discoverable Requirement Document.",
+        "invariants": [
+          "One emission corresponds to one Document; the Document belongs to exactly one Context, candidate.context.",
+          "The identity (id), the expressions, the need, the associations and the meanings are supplied by the pilot; requirement.emit performs no LLM inference, adds no meaning of its own and never activates an architect.",
+          "The architectural fields (brique, objective.requirement.state, status, associated_element_id, candidate_hash) are built by requirement.emit, never taken from the candidate.",
+          "The meanings are written under objective.requirement.meaning, never under objective.cognition: a missing resource is never advertised as available.",
+          "No intermediate persistent Matter is created.",
+          "An existing different Requirement is never overwritten: the same id with another candidate_hash is a conflict.",
+          "The same candidate again is idempotent: a pending Document of the same candidate_hash is resumed, a ready one is confirmed (created false), and its substance is restored when the file is missing, empty or no longer this Requirement.",
+          "A retry never reopens a Requirement: a satisfied or obsolete one is confirmed with its status, its resolution untouched.",
+          "The Requirement is reported ready only when its substance is written and valid and meaning.query finds the Document ready within a bounded wait (the projection is refreshed by the instance after an edit); meaning.update is never required.",
+          "The associated elements are never modified: the reverse search goes through meaning.query on objective.requirement.associated_element_id.",
+          "The Context written must be allowed to the caller: for a pilot, its policy (allowed and forbidden contexts) is applied to candidate.context by agentic_core before the intention leaves, exactly as to a target; the engine's own rights then apply to the reflexive calls.",
+          "Recording a need grants no authority to realise it."
+        ],
+        "success": [
+          "The Requirement Document exists in candidate.context, its substance holds the need as expressed, objective.requirement.state is ready, its status is open and meaning.query finds it by Context, association and meaning."
+        ],
+        "failure": [
+          "invalid: the candidate does not conform to requirement_candidate (missing, empty or mistyped property, invalid id, expected_results empty, an association that is not an element_ref of an admitted kind, semantic that is not a nested object of short values).",
+          "not_found: candidate.context is not a Context of the instance.",
+          "refused: the policy of the pilot forbids writing in candidate.context, or the caller may not create a Document there.",
+          "conflict: a Requirement of the same id exists in candidate.context with another candidate_hash, or a Document of that name that is not a Requirement.",
+          "A failure after the creation leaves a pending Document: it is never perceived nor read, and the same candidate resumes it."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Turn the candidate into a structurally valid requirement value.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "candidate": {
+                      "type": "object",
+                      "_comment": "The candidate, validated."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed need becomes a structurally valid requirement candidate or an explicit refusal.",
+                  "invariants": [
+                    "Structural validation is not a proof that the need is real or relevant."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#structure": {
+                          "role": "Check presence, non-emptiness and types of the properties of requirement_candidate: id, context, evocation, description, requirement.situation, need and purpose non-empty strings; constraints a list of strings; expected_results a non-empty list of strings; semantic an object.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A value becomes a conforming candidate or invalid."
+                          }
+                        }
+                      },
+                      {
+                        "#identity": {
+                          "role": "Check that id is a valid Brique name, with the same rule as memory.memorize.",
+                          "inputs": {
+                            "params": {
+                              "id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A proposed name becomes a valid Document name or invalid."
+                          }
+                        }
+                      },
+                      {
+                        "#context": {
+                          "role": "Check that candidate.context is an absolute canonical path of an existing Context.",
+                          "inputs": {
+                            "params": {
+                              "context": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A proposed location becomes an existing Context or not_found."
+                          }
+                        }
+                      },
+                      {
+                        "#associations": {
+                          "role": "Check that each association is an element_ref of kind capacity, matter, document, schema or structure with a canonical Context path.",
+                          "inputs": {
+                            "params": {
+                              "associations": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Proposed associations become well-formed element references or invalid.",
+                            "invariants": [
+                              "The existence of an associated element is not checked at emission, as for a memory: an association may name an element renamed or removed later. A future element is described in the need, never referenced."
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "#semantic": {
+                          "role": "Check that semantic is a nested object whose leaves are short scalar values the vocabulary can hold, with the same rule as memory.memorize.",
+                          "inputs": {
+                            "params": {
+                              "semantic": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Free meanings become a nested qualification the projection can index or invalid."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#compose": {
+                "role": "Build the canonical descriptor and the substance of the Requirement Document.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "descriptor": {
+                      "type": "object",
+                      "_comment": "A requirement_document with state pending and status open."
+                    },
+                    "substance": {
+                      "type": "object",
+                      "_comment": "A requirement_substance."
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    },
+                    "calls": {
+                      "type": "object",
+                      "_comment": "The exact reflexive calls of the Document, built once: { edit_create, read_document, edit_patch_meaning } (references <candidate.context>/<capacity>), create_items, document_items, publish_items, document_context and ready_filters (their params)."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A valid candidate becomes the descriptor and substance of one Requirement Document."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#canonical_associations": {
+                          "role": "Turn each element_ref into the engine identity ctx:<ctx_id>:<element_kind>:<name>, deduplicated and sorted.",
+                          "inputs": {
+                            "params": {
+                              "associations": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "associated_element_id": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Structured references become canonical, indexable identities.",
+                            "invariants": [
+                              "The same function builds these identities in requirement.perceive and requirement.resolve, and the same as memory.memorize: emission, perception and resolution agree by construction."
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "#fingerprint": {
+                          "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted), with the canonicalisation of memory.memorize.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A candidate becomes the fingerprint that recognises its repetition."
+                          }
+                        }
+                      },
+                      {
+                        "#descriptor": {
+                          "role": "Build the requirement_document descriptor: brique.file document/<id>.requirement, objective.name id, objective.description the evocation, objective.requirement { state pending, status open, associated_element_id, candidate_hash, meaning: semantic }; functional { content_kind json, source_kind local, mime_type application/json }.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              },
+                              "associated_element_id": {
+                                "type": "array"
+                              },
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A candidate becomes a Requirement Document descriptor."
+                          }
+                        }
+                      },
+                      {
+                        "#substance": {
+                          "role": "Build the requirement_substance { evocation, description, requirement } from the candidate, unchanged.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "substance": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "The expressions and the need of a candidate become the content of the Requirement."
+                          }
+                        }
+                      },
+                      {
+                        "#calls": {
+                          "role": "Build the references of the reflexive Capacities of candidate.context and their exact params: edit.create { items: [{ type: document, name: id, content_json }] }, read.document { items: [{ name: id }] }, edit.patch_meaning { items: [{ type: document, name: id, semantic_patch: set objective.requirement.state ready }] }, and the meaning.query that finds the Document ready { ctx_id: candidate.context, ctx_mode: strict, filters: objective.name EQ id, objective.requirement.state EQ ready }.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              },
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "calls": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A located candidate becomes the exact calls that materialise its Document."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#create": {
+                "role": "Create the Document in candidate.context, or recognise an existing one.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "descriptor": {
+                      "type": "object"
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "resume": {
+                      "type": "boolean",
+                      "_comment": "True when a pending Document of the same candidate_hash is resumed."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A descriptor becomes a pending Requirement Document in its Context, or the recognition of the same emission."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.edit_create",
+                          "with": {
+                            "items": "$compose.payload.calls.create_items"
+                          },
+                          "as": "created",
+                          "to_type": "reflexive"
+                        }
+                      },
+                      {
+                        "#reconcile": {
+                          "role": "When edit.create answers conflict / exists for the item, read the existing descriptor: a Requirement of the same candidate_hash is the same emission (pending: resume; ready: confirm, with its current status); anything else is a conflict.",
+                          "inputs": {
+                            "params": {
+                              "context": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "created": {
+                                "type": "boolean"
+                              },
+                              "resume": {
+                                "type": "boolean"
+                              },
+                              "state": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "An identity collision becomes a resumption, a confirmation or an explicit conflict."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#write": {
+                "role": "Write the substance into the file the engine resolves for the Document, atomically.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "substance": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "written": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A requirement substance becomes the content of its Document.",
+                  "invariants": [
+                    "The path comes from read.document (target.abs) of the architectural identity, never from the candidate.",
+                    "The write replaces the file atomically (temporary file then rename): a reader never sees a partial substance.",
+                    "A confirmed ready Requirement is rewritten only when its file is missing, empty or no longer this need: the substance is otherwise never changed."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.read_document",
+                          "with": {
+                            "items": "$compose.payload.calls.document_items"
+                          },
+                          "as": "target",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#publish": {
+                "role": "Mark the Requirement ready and establish its discoverability.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A written Requirement becomes a ready and discoverable Requirement.",
+                  "invariants": [
+                    "edit.patch_meaning refreshes the projection asynchronously: meaning.query on the Document (objective.name and objective.requirement.state ready, in its Context) is asked again for a bounded time before ready is reported, with the bound of memory.memorize; requirement.emit needs only read for it, never control.",
+                    "The patch sets the state only: the status of a Requirement is never touched by an emission."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.edit_patch_meaning",
+                          "with": {
+                            "items": "$compose.payload.calls.publish_items"
+                          },
+                          "as": "patched",
+                          "to_type": "reflexive"
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/meaning.query",
+                          "with": {
+                            "ctx_id": "$compose.payload.calls.document_context",
+                            "ctx_mode": "strict",
+                            "filters": "$compose.payload.calls.ready_filters"
+                          },
+                          "as": "indexed",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#confirm": {
+                "role": "Answer with the identity of the Requirement and what is established.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The outcome of the emission becomes its report."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

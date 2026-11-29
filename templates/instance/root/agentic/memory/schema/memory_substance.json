@@ -1,0 +1,18 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_substance",
+    "description": "Defines the content of a memory Document: the three depths of the experience, as written once at memorisation."
+  },
+  "functional": {
+    "evocation": [],
+    "_evocation_note": "Required. The evocation of the candidate, unchanged.",
+    "description": [],
+    "_description_note": "Required. The description of the candidate, unchanged.",
+    "experience": [],
+    "_experience_note": "Required. The complete experience of the candidate, unchanged."
+  },
+  "subjective": {}
+}

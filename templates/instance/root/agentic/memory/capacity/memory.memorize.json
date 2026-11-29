@@ -1,0 +1,620 @@
+{
+  "brique": {
+    "cap_name": "memory.memorize",
+    "kind": "interpreted",
+    "wrapper": "agentic_core_python",
+    "rel_ctx": "memory",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "memory.memorize",
+    "description": "Crystallises an experience qualified by a pilot as one memory Document, situated in the Context where it takes its meaning, associated with the elements that should evoke it and discoverable by meaning."
+  },
+  "functional": {
+    "#root": {
+      "role": "Validate a memory candidate, then create, write and publish exactly one memory Document from it in its Context, and confirm its identity.",
+      "inputs": {
+        "params": {
+          "candidate": {
+            "type": "object",
+            "_comment": "Required. A memory_candidate (/root/agentic/memory/schema/memory_candidate)."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "memory": {
+            "type": "object",
+            "_comment": "The element_ref (/root/agentic/memory/schema/element_ref) of the memory Document (element_kind document)."
+          },
+          "state": {
+            "type": "string",
+            "_comment": "ready when the memory is fully crystallised and discoverable; pending when its Document exists but its publication is not established (indexed false)."
+          },
+          "created": {
+            "type": "boolean",
+            "_comment": "False when the same candidate had already been crystallised: the call confirmed it and created nothing."
+          },
+          "indexed": {
+            "type": "boolean",
+            "_comment": "True when meaning.query found the Document ready within the bound of the check."
+          }
+        }
+      },
+      "effects": {
+        "document": "Creates one Document (descriptor <id>.json and substance <id>.memory) in the document/ folder of candidate.context, through edit.create, then writes its substance.",
+        "projection": "Makes the Document discoverable: edit.create and edit.patch_meaning refresh the semantic projection of the instance (projection_sync_on_edit); memory.memorize then checks with meaning.query that the Document is found ready."
+      },
+      "transformation_contract": {
+        "morphing": "A qualified experience becomes one situated, associated and discoverable memory Document.",
+        "invariants": [
+          "One memorisation corresponds to one Document; the Document belongs to exactly one Context, candidate.context.",
+          "The identity (id), the three depths, the associations and the meanings are supplied by the pilot; memory.memorize performs no LLM inference and adds no meaning of its own.",
+          "The architectural fields (brique, objective.memory.state, associated_element_id, candidate_hash) are built by memory.memorize, never taken from the candidate.",
+          "No intermediate persistent Matter is created.",
+          "An existing different memory is never overwritten: the same id with another candidate_hash is a conflict.",
+          "The same candidate again is idempotent: a pending Document of the same candidate_hash is resumed, a ready one is confirmed (created false), and its substance is restored when the file is missing, empty or no longer this memory.",
+          "The memory is reported ready only when its substance is written and valid and meaning.query finds the Document ready within a bounded wait (the projection is refreshed by the instance after an edit).",
+          "The associated elements are never modified: the reverse search goes through meaning.query on objective.memory.associated_element_id.",
+          "The Context written must be allowed to the caller: for a pilot, its policy (allowed and forbidden contexts) is applied to candidate.context by agentic_core before the intention leaves, exactly as to a target; the engine's own rights then apply to the reflexive calls."
+        ],
+        "success": [
+          "The memory Document exists in candidate.context, its substance holds the three depths, objective.memory.state is ready and meaning.query finds it by Context, association and meaning."
+        ],
+        "failure": [
+          "invalid: the candidate does not conform to memory_candidate (missing or mistyped property, invalid id, association that is not an element_ref of kind capacity or matter, semantic that is not a nested object of short values).",
+          "not_found: candidate.context is not a Context of the instance.",
+          "refused: the policy of the pilot forbids writing in candidate.context, or the caller may not create a Document there.",
+          "conflict: a memory of the same id exists in candidate.context with another candidate_hash, or a Document of that name that is not a memory.",
+          "A failure after the creation leaves a pending Document: it is never perceived nor read, and the same candidate resumes it."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Turn the candidate into a structurally valid memory value.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "candidate": {
+                      "type": "object",
+                      "_comment": "The candidate, validated."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed experience becomes a structurally valid memory candidate or an explicit refusal.",
+                  "invariants": [
+                    "Structural validation is not a proof that the experience is true."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#structure": {
+                          "role": "Check presence and types of the properties of memory_candidate.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A value becomes a conforming candidate or invalid."
+                          }
+                        }
+                      },
+                      {
+                        "#identity": {
+                          "role": "Check that id is a valid Brique name.",
+                          "inputs": {
+                            "params": {
+                              "id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A proposed name becomes a valid Document name or invalid."
+                          }
+                        }
+                      },
+                      {
+                        "#context": {
+                          "role": "Check that candidate.context is an absolute canonical path of an existing Context.",
+                          "inputs": {
+                            "params": {
+                              "context": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A proposed location becomes an existing Context or not_found."
+                          }
+                        }
+                      },
+                      {
+                        "#associations": {
+                          "role": "Check that each association is an element_ref of kind capacity or matter with a canonical Context path.",
+                          "inputs": {
+                            "params": {
+                              "associations": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Proposed associations become well-formed element references or invalid.",
+                            "invariants": [
+                              "The existence of an associated element is not required: an association may name an element that is renamed or removed later (section 53 of agentic_memory)."
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "#semantic": {
+                          "role": "Check that semantic is a nested object whose leaves are short scalar values the vocabulary can hold.",
+                          "inputs": {
+                            "params": {
+                              "semantic": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Free meanings become a nested qualification the projection can index or invalid."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#compose": {
+                "role": "Build the canonical descriptor and the substance of the memory Document.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "descriptor": {
+                      "type": "object",
+                      "_comment": "A memory_document with state pending."
+                    },
+                    "substance": {
+                      "type": "object",
+                      "_comment": "A memory_substance."
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    },
+                    "calls": {
+                      "type": "object",
+                      "_comment": "The exact reflexive calls of the Document, built once: { edit_create, read_document, edit_patch_meaning } (references <candidate.context>/<capacity>), create_items, document_items, publish_items, document_context and ready_filters (their params)."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A valid candidate becomes the descriptor and substance of one memory Document."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#canonical_associations": {
+                          "role": "Turn each element_ref into the engine identity ctx:<ctx_id>:<element_kind>:<name>, deduplicated and sorted.",
+                          "inputs": {
+                            "params": {
+                              "associations": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "associated_element_id": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Structured references become canonical, indexable identities.",
+                            "invariants": [
+                              "The same function builds these identities in memory.perceive: memorisation and perception agree by construction."
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "#fingerprint": {
+                          "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted).",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A candidate becomes the fingerprint that recognises its repetition."
+                          }
+                        }
+                      },
+                      {
+                        "#descriptor": {
+                          "role": "Build the memory_document descriptor: brique.file document/<id>.memory, objective.name id, objective.description the evocation, objective.memory { state pending, associated_element_id, candidate_hash, meaning: semantic }.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              },
+                              "associated_element_id": {
+                                "type": "array"
+                              },
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A candidate becomes a memory Document descriptor."
+                          }
+                        }
+                      },
+                      {
+                        "#substance": {
+                          "role": "Build the memory_substance { evocation, description, experience } from the candidate, unchanged.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "substance": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "The three depths of a candidate become the content of the memory."
+                          }
+                        }
+                      },
+                      {
+                        "#calls": {
+                          "role": "Build the references of the reflexive Capacities of candidate.context and their exact params: edit.create { items: [{ type: document, name: id, content_json }] }, read.document { items: [{ name: id }] }, edit.patch_meaning { items: [{ type: document, name: id, semantic_patch: set objective.memory.state ready }] }, and the meaning.query that finds the Document ready { ctx_id: candidate.context, ctx_mode: strict, filters: objective.name EQ id, objective.memory.state EQ ready }.",
+                          "inputs": {
+                            "params": {
+                              "candidate": {
+                                "type": "object"
+                              },
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "calls": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A located candidate becomes the exact calls that materialise its Document."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#create": {
+                "role": "Create the Document in candidate.context, or recognise an existing one.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "descriptor": {
+                      "type": "object"
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "resume": {
+                      "type": "boolean",
+                      "_comment": "True when a pending Document of the same candidate_hash is resumed."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A descriptor becomes a pending memory Document in its Context, or the recognition of the same memorisation."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.edit_create",
+                          "with": {
+                            "items": "$compose.payload.calls.create_items"
+                          },
+                          "as": "created",
+                          "to_type": "reflexive"
+                        }
+                      },
+                      {
+                        "#reconcile": {
+                          "role": "When edit.create answers conflict / exists for the item, read the existing descriptor: a memory of the same candidate_hash is the same memorisation (pending: resume; ready: confirm); anything else is a conflict.",
+                          "inputs": {
+                            "params": {
+                              "context": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "candidate_hash": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "created": {
+                                "type": "boolean"
+                              },
+                              "resume": {
+                                "type": "boolean"
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "An identity collision becomes a resumption, a confirmation or an explicit conflict."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#write": {
+                "role": "Write the substance into the file the engine resolves for the Document, atomically.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "substance": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "written": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A memory substance becomes the content of its Document.",
+                  "invariants": [
+                    "The path comes from read.document (target.abs) of the architectural identity, never from the candidate.",
+                    "The write replaces the file atomically (temporary file then rename): a reader never sees a partial substance."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.read_document",
+                          "with": {
+                            "items": "$compose.payload.calls.document_items"
+                          },
+                          "as": "target",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#publish": {
+                "role": "Mark the memory ready and establish its discoverability.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A written memory becomes a ready and discoverable memory.",
+                  "invariants": [
+                    "edit.patch_meaning refreshes the projection asynchronously: meaning.query on the Document (objective.name and objective.memory.state ready, in its Context) is asked again for a bounded time before ready is reported; memory.memorize needs only read for it, never control."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$compose.payload.calls.edit_patch_meaning",
+                          "with": {
+                            "items": "$compose.payload.calls.publish_items"
+                          },
+                          "as": "patched",
+                          "to_type": "reflexive"
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/meaning.query",
+                          "with": {
+                            "ctx_id": "$compose.payload.calls.document_context",
+                            "ctx_mode": "strict",
+                            "filters": "$compose.payload.calls.ready_filters"
+                          },
+                          "as": "indexed",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#confirm": {
+                "role": "Answer with the identity of the memory and what is established.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "memory": {
+                      "type": "object"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "boolean"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The outcome of the crystallisation becomes its report."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

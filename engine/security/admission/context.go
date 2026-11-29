@@ -321,6 +321,14 @@ func (context *Context) AuthorizeCapability(runtime *trust.Runtime, contextPath,
 	return runtime.AuthorizeCapabilityVerbs(context.trustAdmission, contextPath, family, name, verbs)
 }
 
+// AuthorizeSend checks that a restricted local admission (never a chain admitted from
+// another instance, a public or a local UI admission) holds send on the peer, against
+// the admitting and the current snapshots (SECURITY.md §3.11, D07).
+func (context *Context) AuthorizeSend(runtime *trust.Runtime, peer string) bool {
+	return context.Valid() && runtime != nil && context.local && !context.public && !context.localUI &&
+		runtime.AuthorizeSend(context.trustAdmission, peer)
+}
+
 // AuthorizeVerb checks that the principal holds a verb on one context, against the
 // admitting and the current snapshots.
 func (context *Context) AuthorizeVerb(runtime *trust.Runtime, contextPath, verb string) bool {

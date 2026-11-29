@@ -124,7 +124,7 @@ func (o *OutboundAPI) sendRawOnce(intention map[string]any, onRunning RunningFun
 	resp, ok := awaitFinalResponseWith(ch, 30*time.Second, onRunning)
 	resume()
 	if !ok {
-		return nil, fmt.Errorf("outbound intention timeout: %s", id)
+		return nil, &TimeoutError{IntentionID: id}
 	}
 	return responsePayload(resp)
 }
@@ -273,7 +273,7 @@ func (o *OutboundAPI) emitOnce(p OutboundParams) (map[string]any, error) {
 	resp, ok := awaitFinalResponseWith(ch, 30*time.Second, p.OnRunning)
 	resume()
 	if !ok {
-		return nil, fmt.Errorf("outbound intention timeout: %s", id)
+		return nil, &TimeoutError{IntentionID: id}
 	}
 	return responsePayload(resp)
 }

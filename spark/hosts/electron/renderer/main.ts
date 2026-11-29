@@ -17,6 +17,7 @@
 import type { PulseAdapterRenderer } from "../../../../pulse/adapters/renderer.js";
 import type { SparkRendererPayload } from "../../rendererPayload.js";
 import { createRendererPulse } from "../../rendererTransport.js";
+import { clearTraceSegments } from "../../../traceFiles.js";
 
 async function bootstrap() {
   const payload = readRendererPayload();
@@ -115,18 +116,7 @@ function createElectronHostBridge(rootContextPath: string) {
           throw new Error(`Trace directory is outside the opened context: ${contextDir}`);
         }
         const traceDir = path.join(contextDir, "trace");
-        let entries;
-        try {
-          entries = await fs.readdir(traceDir, { withFileTypes: true });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-        const targets = entries
-          .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-          .map((entry) => path.join(traceDir, entry.name));
-        await Promise.all(targets.map((target) => fs.unlink(target)));
-        deletedCount += targets.length;
+        deletedCount += await clearTraceSegments(traceDir, fs, path);
       }
       return { contextDirs, deletedCount };
     },

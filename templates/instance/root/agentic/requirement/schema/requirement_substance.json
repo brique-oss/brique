@@ -1,0 +1,29 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "requirement_substance",
+    "description": "Defines the content of a Requirement Document: the need as it was expressed, written once at emission and never changed."
+  },
+  "functional": {
+    "evocation": [],
+    "_evocation_note": "Required. The evocation of the candidate, unchanged.",
+    "description": [],
+    "_description_note": "Required. The description of the candidate, unchanged.",
+    "requirement": {
+      "situation": [],
+      "_situation_note": "Required. The circumstances in which the lack appears: what activity, what was attempted, what was missing.",
+      "need": [],
+      "_need_note": "Required. The evolution of the Brique world that is needed, distinguished from any implementation of it.",
+      "purpose": [],
+      "_purpose_note": "Required. What the evolution would serve: why it matters.",
+      "constraints": [],
+      "_constraints_note": "Required, possibly empty. List of texts: the constraints the evolution must respect.",
+      "expected_results": [],
+      "_expected_results_note": "Required, non-empty. List of texts: the results by which the satisfaction of the need can be recognised."
+    },
+    "_requirement_note": "Required. The need of the candidate, unchanged."
+  },
+  "subjective": {}
+}

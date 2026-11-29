@@ -26,8 +26,12 @@ const (
 	ValueConfigStyleInterpreted = "interpreted"
 
 	// trace level
-	ValueConfigTraceLevelNormal  = "normal"
+	ValueConfigTraceLevelIntentions = "intentions"
+	ValueConfigTraceLevelExchanges  = "exchanges"
+	ValueConfigTraceLevelNormal     = "normal"
+	ValueConfigTraceLevelDebug      = "debug"
+	ValueConfigTraceLevelUser       = "user"
+	// ValueConfigTraceLevelMinimal is kept as a configuration migration alias
+	// for intentions. New descriptors must use "intentions".
 	ValueConfigTraceLevelMinimal = "minimal"
-	ValueConfigTraceLevelDebug   = "debug"
-	ValueConfigTraceLevelUser    = "user"
 )

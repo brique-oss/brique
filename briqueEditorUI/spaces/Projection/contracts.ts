@@ -19,4 +19,5 @@ export type ProjectionKind = "structure" | "semantic" | "flow" | "trace";
 export type FlowCapacityTarget = {
   context: string;
   capacityName: string;
+  capacitySource?: "declared" | "native";
 };

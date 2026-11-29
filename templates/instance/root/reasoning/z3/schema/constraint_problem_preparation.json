@@ -1,0 +1,51 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "constraint_problem_preparation",
+    "description": "Defines the result of constraint.prepare: either a formalization ready to be solved, validated and, when asked, judged faithful, or the explicit reason no usable formalization is given."
+  },
+  "functional": {
+    "status": [
+      "ready",
+      "insufficient_information",
+      "ambiguous",
+      "unsupported",
+      "correction_limit"
+    ],
+    "_status_note": "Required. ready: formalization is usable as the problem of constraint.solve; insufficient_information, ambiguous, unsupported: the formalizer or the evaluator reported a blockage; correction_limit: the attempts allowed were used without an accepted candidate.",
+    "formalization": {
+      "schema_ref": "constraint_problem"
+    },
+    "_formalization_note": "Required. The accepted candidate if and only if status is ready; null otherwise: no candidate is advertised as usable for a non-ready outcome.",
+    "validation": {
+      "valid": [
+        true,
+        false
+      ],
+      "errors": []
+    },
+    "_validation_note": "Required. The report of constraint.validate for the current candidate, or null when no candidate was validated.",
+    "evaluation": {
+      "performed": [
+        true,
+        false
+      ],
+      "status": [
+        "accepted",
+        "correction_required",
+        "blocked",
+        "skipped",
+        "not_performed"
+      ],
+      "issues": []
+    },
+    "_evaluation_note": "Required. The judgement of the current candidate: skipped when the task disabled evaluation (formal validity only, no fidelity review), not_performed when the candidate was blocked or invalid before it. A judgement of an earlier candidate never counts for a revised one.",
+    "corrections": [],
+    "_corrections_note": "Required. Integer: the additional formalization attempts made, the first one excluded.",
+    "issues": [],
+    "_issues_note": "Required. The terminal blocking or failed diagnostics; empty when ready."
+  },
+  "subjective": {}
+}

@@ -1,0 +1,234 @@
+{
+  "brique": {
+    "cap_name": "requirement.read",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.read",
+    "description": "Returns the stored content of Requirements at the requested depth, with their status and, in full, their meanings, associations and resolution, without generating, summarising or completing anything."
+  },
+  "functional": {
+    "#root": {
+      "role": "Return, for each Requirement reference, the content stored at the requested depth and its status, without generating, summarising or completing anything.",
+      "inputs": {
+        "params": {
+          "requirements": {
+            "type": "array",
+            "_comment": "Required, non-empty. References of Requirement Documents, each an element_ref (/root/agentic/requirement/schema/element_ref) with element_kind document."
+          },
+          "depth": {
+            "type": "string",
+            "_comment": "Required. evocation | description | full. full is { evocation, description, requirement, semantic, associated_element_id, resolution? }."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "results": {
+            "type": "array",
+            "_comment": "One entry per reference, in the order given: { requirement: element_ref, depth, content, status, ok: true } or { requirement, ok: false, error: { code, message, reason } }. content is a string for evocation and description, an object for full: evocation, description and requirement from the substance, semantic (objective.requirement.meaning), associated_element_id and, when resolved, resolution from the descriptor."
+          },
+          "total": {
+            "type": "integer",
+            "_comment": "Number of entries in results."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Requirement references and a requested depth become the corresponding stored contents and statuses.",
+        "invariants": [
+          "Only Requirement Documents are read: a Document whose descriptor has no objective.requirement branch is answered not_a_requirement.",
+          "A Requirement whose objective.requirement.state is not ready is never returned: answered not_ready. A ready Requirement is read whatever its status.",
+          "The substance is the file named by brique.file, resolved through read.document from the architectural identity; never a path built from a string.",
+          "The content returned is the stored value, unchanged: no summary, completion or reformulation is substituted for it; the metadata of full are copied from the descriptor read in the same call.",
+          "Only the requested depth is returned.",
+          "No persistent write, no LLM inference.",
+          "A failure concerning one Requirement is reported in its own entry; the others are still returned (batch contract).",
+          "Only what the caller may read is returned: the reflexive reads run with the rights of the caller's route, never wider."
+        ],
+        "failure": [
+          "Fails with invalid when requirements is absent or empty, an entry is not an element_ref of kind document, or depth is not evocation, description or full."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Check the references and the depth, and group the references by Context.",
+                "inputs": {
+                  "params": {
+                    "requirements": {
+                      "type": "array"
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "groups": {
+                      "type": "object",
+                      "_comment": "ctx_id -> list of names, in the order given."
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Raw references and a depth become a valid reading request grouped by Context.",
+                  "invariants": [
+                    "Duplicate references are read once and answered once per occurrence."
+                  ]
+                }
+              }
+            },
+            {
+              "#resolve": {
+                "role": "For each Context, resolve the Requirements with one read.meaning (objective section) and one read.document, both batched over the names of the Context.",
+                "inputs": {
+                  "params": {
+                    "groups": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "resolved": {
+                      "type": "array",
+                      "_comment": "Per reference: { requirement, abs, state, status, branch } or a per-entry error."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Grouped references become, for each Requirement, its readiness, its status, its descriptor branch and the absolute path of its substance.",
+                  "invariants": [
+                    "At most two reflexive calls per Context, whatever the number of Requirements in it.",
+                    "A reference absent from the Context is answered not_found; one without objective.requirement not_a_requirement; one not ready not_ready."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#descriptors": {
+                          "role": "Read the objective section of the descriptors of the Context in one batch (read.meaning).",
+                          "inputs": {
+                            "params": {
+                              "ctx_id": {
+                                "type": "string"
+                              },
+                              "names": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "descriptors": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Names in a Context become their requirement branches."
+                          }
+                        }
+                      },
+                      {
+                        "#paths": {
+                          "role": "Resolve the substance targets of the Context in one batch (read.document).",
+                          "inputs": {
+                            "params": {
+                              "ctx_id": {
+                                "type": "string"
+                              },
+                              "names": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "targets": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Names in a Context become the absolute paths of their substances."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#load": {
+                "role": "Read each substance file once and decode it as JSON conforming to requirement_substance.",
+                "inputs": {
+                  "params": {
+                    "resolved": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "loaded": {
+                      "type": "array",
+                      "_comment": "Per reference: { requirement, substance } or a per-entry error."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Substance files become decoded Requirements.",
+                  "invariants": [
+                    "An absent file is not_found; an empty file, invalid JSON or a missing part is invalid_substance; none of them is returned as content."
+                  ]
+                }
+              }
+            },
+            {
+              "#extract": {
+                "role": "Take the requested depth from each decoded Requirement, add the status and, for full, the metadata of the descriptor, and build the results in the order of the request.",
+                "inputs": {
+                  "params": {
+                    "loaded": {
+                      "type": "array"
+                    },
+                    "depth": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "results": {
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Decoded Requirements become the contents at the requested depth."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

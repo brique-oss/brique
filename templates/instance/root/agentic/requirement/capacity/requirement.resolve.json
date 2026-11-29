@@ -1,0 +1,299 @@
+{
+  "brique": {
+    "cap_name": "requirement.resolve",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.resolve",
+    "description": "Records the assessment of an authorised architect that an open Requirement is satisfied or obsolete, with how and by which elements, in one conditional patch of its descriptor."
+  },
+  "functional": {
+    "#root": {
+      "role": "Close an open, ready Requirement: write its terminal status and its resolution together, only if it is still open, and confirm that the projection sees it.",
+      "inputs": {
+        "params": {
+          "requirement": {
+            "type": "object",
+            "_comment": "Required. The element_ref (/root/agentic/requirement/schema/element_ref) of the Requirement Document (element_kind document)."
+          },
+          "status": {
+            "type": "string",
+            "_comment": "Required. satisfied | obsolete."
+          },
+          "resolution": {
+            "type": "object",
+            "_comment": "Required. { description, elements }: description a non-empty string, the assessment of the architect; elements an optional list of element_ref (/root/agentic/requirement/schema/element_ref) of an admitted kind, the existing elements that satisfy the need (often empty for obsolete)."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "requirement": {
+            "type": "object",
+            "_comment": "The element_ref of the Requirement."
+          },
+          "status": {
+            "type": "string",
+            "_comment": "The terminal status recorded."
+          },
+          "resolved": {
+            "type": "boolean",
+            "_comment": "False when the same resolution was already recorded: the call confirmed it and changed nothing."
+          },
+          "indexed": {
+            "type": "boolean",
+            "_comment": "True when meaning.query found the Requirement with this status within the bound of the check."
+          }
+        }
+      },
+      "effects": {
+        "document": "Sets objective.requirement.status and objective.requirement.resolution { description, resolved_element_id } of the Requirement descriptor, in one edit.patch_meaning item.",
+        "projection": "edit.patch_meaning refreshes the projection (projection_sync_on_edit); requirement.resolve then checks with meaning.query that the Requirement is found with its terminal status."
+      },
+      "transformation_contract": {
+        "morphing": "An open Requirement and the assessment of an architect become a closed Requirement carrying its resolution.",
+        "invariants": [
+          "The resolution elements are checked as element_ref, not for their existence (as the associations of requirement.emit): an element just built may not be projected yet, and one may be renamed or removed later.",
+          "Only open -> satisfied and open -> obsolete are permitted; a terminal Requirement is never reopened nor moved to the other terminal status.",
+          "The status and the resolution are written together, in one edit.patch_meaning item applied atomically by the engine; its operations first test objective.requirement.state = ready and objective.requirement.status = open, so that two resolutions of the same Requirement, in the same or in different wrapper processes, cannot both succeed (compare-and-set on the descriptor, test_failed for the loser).",
+          "The same resolution again (same status, same description, same resolved_element_id) is confirmed with resolved false; a different one on a terminal Requirement is a conflict.",
+          "candidate_hash, meaning, associated_element_id, state and the substance are never changed: the need stays as it was expressed.",
+          "The resolution is written under objective.requirement.resolution, never under meaning nor objective.cognition; its elements are stored as engine identities in resolved_element_id and its text in description, two names the vocabulary excludes.",
+          "The resolution records the assessment of the authorised architect; it is not an objective proof of satisfaction.",
+          "The engine rights of the caller's route apply to the edit: editing the Document must be allowed to the caller; requirement.resolve acquires no wider right.",
+          "No LLM inference, no other write."
+        ],
+        "success": [
+          "The descriptor carries the terminal status and the resolution, and meaning.query finds the Requirement with that status (indexed true), or the projection is not yet established within the bound (indexed false, the descriptor is nevertheless written)."
+        ],
+        "failure": [
+          "invalid: requirement not an element_ref of kind document, status not satisfied or obsolete, resolution.description empty or not a string, an element that is not an element_ref of an admitted kind.",
+          "not_found: the Requirement Document does not exist, or its Context is not a Context of the instance.",
+          "not_a_requirement: the Document has no objective.requirement branch.",
+          "not_ready: the Requirement is pending.",
+          "conflict: the Requirement is already terminal with another status or another resolution, or another resolution closed it between the read and the patch (test_failed).",
+          "refused: the caller may not edit the Document."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate": {
+                "role": "Check the reference, the status and the resolution, and turn the resolution elements into engine identities, deduplicated and sorted, with the function of requirement.emit.",
+                "inputs": {
+                  "params": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "resolution": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "resolved_element_id": {
+                      "type": "array"
+                    },
+                    "calls": {
+                      "type": "object",
+                      "_comment": "The exact reflexive calls, built once: { read_meaning, edit_patch_meaning } (references <ctx_id>/<capacity>), resolve_items, document_context and status_filters (their params)."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed resolution becomes a valid one or invalid."
+                }
+              }
+            },
+            {
+              "#current": {
+                "role": "Read the descriptor of the Requirement (read.meaning, objective section).",
+                "inputs": {
+                  "params": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "resolved_element_id": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "resolution": {
+                      "type": "object",
+                      "_comment": "The recorded resolution, when terminal."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A reference becomes the current publication, status and resolution of the Requirement, or not_found, not_a_requirement or not_ready.",
+                  "invariants": [
+                    "A terminal Requirement is answered here without any write: the same resolution is confirmed, a different one is a conflict."
+                  ]
+                }
+              }
+            },
+            {
+              "#patch": {
+                "role": "Write the terminal status and the resolution in one item: edit.patch_meaning { items: [{ type: document, name, semantic_patch: { operations: [ test objective.requirement.state ready, test objective.requirement.status open, set objective.requirement.status <status>, set objective.requirement.resolution { description, resolved_element_id } ] } }] }, and check the success of the item.",
+                "inputs": {
+                  "params": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "resolved_element_id": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "patched": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "An open Requirement becomes a terminal one, or the explicit loss of a race.",
+                  "invariants": [
+                    "A test_failed of the item means another resolution won since the read: the descriptor is read again and the outcome is the one of #current (confirmation or conflict), never a second write."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "$validate.payload.calls.edit_patch_meaning",
+                          "with": {
+                            "items": "$validate.payload.calls.resolve_items"
+                          },
+                          "as": "patched",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#publish": {
+                "role": "Check that the projection sees the terminal status: meaning.query { ctx_id: the Context of the Requirement, ctx_mode strict, filters objective.name EQ name, objective.requirement.status EQ status }, asked again for the bounded time of requirement.emit.",
+                "inputs": {
+                  "params": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A written resolution becomes a discoverable one."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "/root/meaning.query",
+                          "with": {
+                            "ctx_id": "$validate.payload.calls.document_context",
+                            "ctx_mode": "strict",
+                            "filters": "$validate.payload.calls.status_filters"
+                          },
+                          "as": "indexed",
+                          "to_type": "reflexive"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#confirm": {
+                "role": "Answer with the identity of the Requirement, its status and what is established.",
+                "inputs": {
+                  "params": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "resolved": {
+                      "type": "boolean"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "requirement": {
+                      "type": "object"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "resolved": {
+                      "type": "boolean"
+                    },
+                    "indexed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The outcome of the resolution becomes its report."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

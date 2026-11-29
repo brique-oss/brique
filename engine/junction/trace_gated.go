@@ -86,20 +86,16 @@ func TraceGateEnabled(frame *ContextRegistry, tw circulation.TraceWire) bool {
 		return false
 	}
 
-	// Always accept user trace text (observability baseline) if enabled.
-	// (If you don't have a dedicated Kind for user traces, remove this.)
-	if tw.TraceKind == configuration.ValueConfigTraceLevelUser {
-		return true
-	}
-
 	lvl := frame.TraceLevel
 	if lvl == "" {
 		lvl = configuration.ValueConfigTraceLevelNormal
 	}
 
 	switch lvl {
-	case configuration.ValueConfigTraceLevelMinimal:
-		return traceAllowMinimal(tw)
+	case configuration.ValueConfigTraceLevelIntentions, configuration.ValueConfigTraceLevelMinimal:
+		return traceAllowIntentions(tw)
+	case configuration.ValueConfigTraceLevelExchanges:
+		return traceAllowExchanges(tw)
 	case configuration.ValueConfigTraceLevelDebug:
 		return true
 	case configuration.ValueConfigTraceLevelNormal:
@@ -109,10 +105,10 @@ func TraceGateEnabled(frame *ContextRegistry, tw circulation.TraceWire) bool {
 	}
 }
 
-// traceAllowMinimal
+// traceAllowIntentions
 //
 // Functional role (Brique DSL):
-// - admit only baseline operational trace classes and non-empty reason-coded anomalies.
+// - admit intention messages at communication boundaries only.
 //
 // Expected Message Fields:
 // - trace fields consumed directly:
@@ -156,23 +152,36 @@ func TraceGateEnabled(frame *ContextRegistry, tw circulation.TraceWire) bool {
 // - returns bool.
 //
 // Contract:
-// - Minimal mode keeps essential comm, family-error, pending, and lease-failure traces.
+// - The legacy minimal level is an alias of intentions.
 
-func traceAllowMinimal(tw circulation.TraceWire) bool {
+func traceAllowIntentions(tw circulation.TraceWire) bool {
+	return (tw.TraceKind == circulation.ValueTraceCommIngress || tw.TraceKind == circulation.ValueTraceCommEgress) &&
+		tw.MsgKind == circulation.ValueKindIntention
+}
+
+func traceAllowExchanges(tw circulation.TraceWire) bool {
+	if tw.TraceKind != circulation.ValueTraceCommIngress && tw.TraceKind != circulation.ValueTraceCommEgress {
+		return false
+	}
+	return tw.MsgKind == circulation.ValueKindIntention || tw.MsgKind == circulation.ValueKindResponse
+}
+
+func traceAllowOperational(tw circulation.TraceWire) bool {
+	if traceAllowExchanges(tw) {
+		return true
+	}
 	switch tw.TraceKind {
-	// comm boundary essentials
-	case circulation.ValueTraceCommIngress, circulation.ValueTraceCommReject:
+	case circulation.ValueTraceCommReject, circulation.ValueTraceCommDrop:
 		return true
 
-	// family essentials
-	case circulation.ValueTraceFamilyError:
+	case circulation.ValueTraceFamilyError, circulation.ValueTraceFamilySaturated:
 		return true
 
 	// pending / correlation essentials
 	case circulation.ValueTracePendingResponse, circulation.ValueTracePendingOrphanId:
 		return true
 
-	// data-plane: keep only failure classes in minimal
+	// data-plane anomalies
 	case circulation.ValueTraceLeaseFail:
 		return true
 	// optionally keep expiry, it’s often “buggy” symptom
@@ -180,7 +189,6 @@ func traceAllowMinimal(tw circulation.TraceWire) bool {
 		return true
 
 	default:
-		// if ReasonCode indicates non-nominal, accept
 		return tw.ReasonCode != ""
 	}
 }
@@ -188,10 +196,10 @@ func traceAllowMinimal(tw circulation.TraceWire) bool {
 // traceAllowNormal
 //
 // Functional role (Brique DSL):
-// - admit minimal traces plus normal operational enter/exit, comm, await, and lease lifecycle events.
+// - admit exchanges plus operational enter/exit, anomalies, await, and lease lifecycle events.
 //
 // Expected Message Fields:
-// - trace fields consumed directly or indirectly via `traceAllowMinimal`:
+// - trace fields consumed directly or indirectly via `traceAllowOperational`:
 //   - `trace.trace_kind`
 //   - `trace.reason_code`
 //
@@ -235,7 +243,7 @@ func traceAllowMinimal(tw circulation.TraceWire) bool {
 // - Normal mode is a strict superset of minimal mode.
 
 func traceAllowNormal(tw circulation.TraceWire) bool {
-	if traceAllowMinimal(tw) {
+	if traceAllowOperational(tw) {
 		return true
 	}
 	switch tw.TraceKind {
@@ -249,7 +257,8 @@ func traceAllowNormal(tw circulation.TraceWire) bool {
 		circulation.ValueTraceLeaseOpen,
 		circulation.ValueTraceLeaseClose,
 		circulation.ValueTraceLeaseUpload,
-		circulation.ValueTraceLeaseDone:
+		circulation.ValueTraceLeaseDone,
+		configuration.ValueConfigTraceLevelUser:
 		return true
 	default:
 		return false
@@ -321,6 +330,9 @@ func TraceEmit(frame *ContextRegistry, tw circulation.TraceWire) bool {
 	if !TraceGateEnabled(frame, tw) {
 		return false
 	}
+	if !frame.TracePayloads {
+		redactTracePayloads(&tw)
+	}
 
 	// Stamp lazily: a trace refused by the gate never pays for timestamp
 	// formatting. Producers leave Timestamp empty; one that sets it keeps it.
@@ -359,4 +371,19 @@ func TraceEmit(frame *ContextRegistry, tw circulation.TraceWire) bool {
 		// drop: do not block producers
 		return false
 	}
+}
+
+// redactTracePayloads makes payloads=false a persistence guarantee, rather
+// than merely a presentation rule applied later by trace.inspect.
+func redactTracePayloads(tw *circulation.TraceWire) {
+	if tw == nil {
+		return
+	}
+	tw.Intention = nil
+	tw.Response = nil
+	tw.MessageTruncated = false
+	tw.MessageBytes = 0
+	tw.MessageSHA256 = ""
+	tw.PayloadKeys = nil
+	tw.UserText = ""
 }

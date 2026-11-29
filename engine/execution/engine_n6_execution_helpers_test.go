@@ -135,6 +135,48 @@ func patchN6ExecutionSandboxForRuntime(t *testing.T, rootDir string) {
 	listenerAddr := reserveLocalAddrExecution(t)
 	patchN6ExecutionContextForRuntime(t, filepath.Join(rootDir, "context.json"), listenerAddr, true)
 	patchN6ExecutionContextForRuntime(t, filepath.Join(rootDir, "workspace", "context.json"), "", false)
+	patchN6ExecutionRustWrapper(t, rootDir)
+}
+
+// patchN6ExecutionRustWrapper points the copied Rust wrapper at the shared runtime of
+// the repository (its relative path does not survive the copy) and at one Cargo target
+// directory for every test, so that the runtime's dependencies compile once.
+func patchN6ExecutionRustWrapper(t *testing.T, rootDir string) {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatalf("runtime.Caller failed")
+	}
+	repoDir := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	lib := filepath.Join(repoDir, "templates", "instance", "wrapper", "rust", "lib")
+	manifest := filepath.Join(rootDir, "workspace", "code", "sandbox_rust", "Cargo.toml")
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read %s: %v", manifest, err)
+	}
+	const relative = `path = "../../../../../../../templates/instance/wrapper/rust/lib"`
+	if !strings.Contains(string(raw), relative) {
+		t.Fatalf("%s does not reference the shared Rust runtime by %s", manifest, relative)
+	}
+	patched := strings.Replace(string(raw), relative, fmt.Sprintf("path = %q", lib), 1)
+	if err := os.WriteFile(manifest, []byte(patched), 0o644); err != nil {
+		t.Fatalf("write %s: %v", manifest, err)
+	}
+
+	ctxPath := filepath.Join(rootDir, "workspace", "context.json")
+	raw, err = os.ReadFile(ctxPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", ctxPath, err)
+	}
+	target := filepath.Join(os.TempDir(), "brique-n6-execution-rust-target")
+	patched = strings.Replace(string(raw), `--target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\"`, fmt.Sprintf(`--target-dir \"%s\"`, target), 1)
+	patched = strings.Replace(patched, `cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/sandbox_rust\"`, fmt.Sprintf(`cp \"%s/release/sandbox_rust\"`, target), 1)
+	if patched == string(raw) {
+		t.Fatalf("%s: the build command of sandbox_rust was not found", ctxPath)
+	}
+	if err := os.WriteFile(ctxPath, []byte(patched), 0o644); err != nil {
+		t.Fatalf("write %s: %v", ctxPath, err)
+	}
 }
 
 func patchN6ExecutionContextForRuntime(t *testing.T, ctxPath string, listenerAddr string, configureListener bool) {

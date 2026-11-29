@@ -303,4 +303,10 @@ func TestUpdateWithNothingToWriteAndGivingUp(t *testing.T) {
 	if !errors.Is(err, ErrConcurrencyExhausted) || len(script.calls) != 6 {
 		t.Fatalf("giving up: %v (%d calls)", err, len(script.calls))
 	}
+	// the same error in every runtime: conflict, concurrency_failure, what and attempts
+	var failure *CallError
+	if !errors.As(err, &failure) || failure.Code != "conflict" || failure.Message != "revision conflicts on m1 exhausted 3 attempts" ||
+		failure.Details["what"] != "m1" || failure.Details["attempts"] != 3 {
+		t.Fatalf("typed conflict: %#v", err)
+	}
 }

@@ -70,6 +70,8 @@ type compiledPrincipal struct {
 	// actors is non-nil when the principal declares actors; it maps an actor id
 	// (or DefaultActor) to its scopes.
 	actors map[string]bitset
+	// send is the set of peers a local principal may call (format version 5).
+	send map[string]bool
 }
 
 type keyBinding struct {
@@ -229,6 +231,12 @@ func Compile(decoded *DecodeResult, catalog Catalog) (*Snapshot, error) {
 	for index := range policy.Principals {
 		source := &policy.Principals[index]
 		principal := compiledPrincipal{id: source.PrincipalID, kind: source.Kind, status: source.Status, content: source.ContentMode, limits: source.Limits, scopes: make(bitset, words)}
+		if len(source.Send) > 0 {
+			principal.send = make(map[string]bool, len(source.Send))
+			for _, peer := range source.Send {
+				principal.send[peer] = true
+			}
+		}
 		for _, scopeID := range source.ScopeIDs {
 			principal.scopes.set(scopeIndexes[scopeID])
 		}
@@ -502,6 +510,13 @@ func (snapshot *Snapshot) AuthorizeCapability(admission Admission, contextPath, 
 	return snapshot.decide(admission, contextPath, func(node *contextNode, exact bool, scopes bitset) (bool, bool) {
 		return node.capabilities[key].match(scopes, exact)
 	})
+}
+
+// AuthorizeSend reports whether the admitted principal is a local principal that
+// holds send on the peer (SECURITY.md §3.11). Nothing else ever sends.
+func (snapshot *Snapshot) AuthorizeSend(admission Admission, peer string) bool {
+	principal, ok := snapshot.admittedPrincipal(admission)
+	return ok && principal.kind == PrincipalKindLocal && principal.status == "active" && principal.send[peer]
 }
 
 // AuthorizeVerb reports whether the admitted principal holds the verb on the

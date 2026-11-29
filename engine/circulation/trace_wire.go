@@ -27,8 +27,14 @@ type TraceWire struct {
 	// Correlation anchor: the ingress intention id for this context execution.
 	IntentionId      string     `json:"intention_id,omitempty"`
 	MsgKind          string     `json:"msg_kind,omitempty"`
-	Intention        *Intention `json:"intention,omitempty"` // only for CommIngress
-	Response         *Response  `json:"response,omitempty"`  // only for CommIngress
+	FromContext      string     `json:"from_context,omitempty"`
+	ToContext        string     `json:"to_context,omitempty"`
+	Capacity         string     `json:"cap,omitempty"`
+	MessageType      string     `json:"type,omitempty"`
+	ResponseStatus   string     `json:"status,omitempty"`
+	ErrorCode        string     `json:"error_code,omitempty"`
+	Intention        *Intention `json:"intention,omitempty"` // optional CommIngress/CommEgress payload
+	Response         *Response  `json:"response,omitempty"`  // optional CommIngress/CommEgress payload
 	MessageTruncated bool       `json:"message_truncated,omitempty"`
 	MessageBytes     int64      `json:"message_bytes,omitempty"`
 	MessageSHA256    string     `json:"message_sha256,omitempty"`

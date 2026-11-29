@@ -1,0 +1,29 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_candidate",
+    "description": "Defines the experience a pilot proposes to memorise: its identity, the Context where it takes its meaning, its three depths, the elements whose encounter should evoke it and its nested meanings."
+  },
+  "functional": {
+    "id": [],
+    "_id_note": "Required. Name of the memory Document, chosen by the pilot; Brique naming rules (no '/', '\\' or '..').",
+    "context": [],
+    "_context_note": "Required. Absolute path of the Context responsible for the meaning of the experience; the memory is located there. The policy of the pilot applies to it as to a target.",
+    "evocation": [],
+    "_evocation_note": "Required. A very short representation that lets a future pilot recognise the experience and judge whether it deserves attention.",
+    "description": [],
+    "_description_note": "Required. A concise and intelligible account of the essential experience.",
+    "experience": [],
+    "_experience_note": "Required. Everything that deserves to be kept for a future understanding: circumstances, intention, elements mobilised, facts observed, errors, transformations, results, limits; lessons distinguished from facts.",
+    "associations": {
+      "schema_ref": "element_ref",
+      "cardinality": "many"
+    },
+    "_associations_note": "Optional, possibly empty. The Capacities and Matters, in any Context, whose future encounter should evoke the memory.",
+    "semantic": {},
+    "_semantic_note": "Required, possibly empty. Free nested meanings (key-value pairs, nested objects) that qualify the experience, built relative to the existing memory vocabulary; reuse its paths and values when their meaning fits, extend them when it does not. Written under objective.memory.meaning by memory.memorize."
+  },
+  "subjective": {}
+}

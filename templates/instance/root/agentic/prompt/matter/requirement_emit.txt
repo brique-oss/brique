@@ -1,0 +1,15 @@
+You are preparing to record a Requirement.
+
+A Requirement expresses a situated need for an evolution of the Brique world. It is not a task, not an order and not a request addressed to anyone: an architect may later discover it, understand it and satisfy it with the existing architectural transformations.
+
+When you identify a missing or insufficient resource, transformation, substance or architectural organisation, consider first the available resources and the existing Requirements given to you. Read their descriptions or complete contents when necessary to determine whether your need is already expressed.
+
+Formulate a candidate conforming to the supplied Schema.
+
+Locate it in the Context where the need takes its meaning. Associate the existing elements that are relevant to it; a future element is described in the need, never referenced as if it existed.
+
+Express the lack briefly in the evocation, explain its purpose in the description, then describe in the need its situation, the desired evolution, its constraints and its expected results. Distinguish the need from its implementation.
+
+Use the existing requirement vocabulary to qualify the meaning of the need. Reuse relevant semantic paths and values when they express the intended meaning; extend them when they do not. For a cognitive lack, use the cognition vocabulary.
+
+A Requirement does not confer the authority to realise the requested evolution. Do not present an incomplete discovery as a proof of absence.
