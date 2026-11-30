@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "prompt_matter_ref",
+    "description": "Defines the reference of one text Matter of the instance whose substance is a part of the initial disposition of a Matter pilot (/root/agentic/document/prompt_composition)."
+  },
+  "functional": {
+    "context": [],
+    "_context_note": "Required. Canonical absolute path of the Context of the Matter (/root/...): no wildcard, no backslash, no empty, . or .. segment, no trailing slash.",
+    "id": [],
+    "_id_note": "Required. Identifier (matter_id) of the Matter in that Context, the same convention as a bound Matter of pilot.infer: non-empty, without surrounding spaces, without /, \\ or ... No other field."
+  },
+  "subjective": {}
+}

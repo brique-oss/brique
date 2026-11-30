@@ -10,7 +10,12 @@
     "id": [],
     "_id_note": "Required. Stable identifier of the pilot definition.",
     "prompt": [],
-    "_prompt_note": "Required. Cognitive instructions defining the role, perspective, behavior, and decision principles of the pilot.",
+    "_prompt_note": "Required unless prompt_matters is given (then optional). Cognitive instructions defining the role, perspective, behavior, and decision principles of the pilot. With prompt_matters, the activity-specific disposition appended after the composed Matters, if any: a string, empty or absent when there is none.",
+    "prompt_matters": {
+      "schema_ref": "prompt_matter_ref",
+      "cardinality": "many"
+    },
+    "_prompt_matters_note": "Optional. Absent: the legacy disposition, the pinned framework of the continuity then prompt, unchanged. Present: the explicit initial disposition, the complete one, the substances of these text Matters in this order joined by a blank line, then prompt when it is a non-empty string; the pinned framework is not given to the model. A non-empty list, each reference once; a reference that cannot be read as non-empty text is a configuration failure that stops the activity before any inference (/root/agentic/document/prompt_composition).",
     "model": [],
     "_model_note": "Required. Model configuration or model reference used by the pilot when performing inference.",
     "parameters": [],

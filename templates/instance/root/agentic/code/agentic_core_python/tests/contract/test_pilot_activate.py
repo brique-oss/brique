@@ -7,6 +7,7 @@ from .cognitive_scenarios import CognitiveScenarios
 from .mcp_scenarios import McpScenarios
 from .memory_scenarios import MemoryScenarios
 from .remote_scenarios import RemoteScenarios
+from .disposition_scenarios import DispositionScenarios
 from fake_engine import make_engine
 from substrate import continuity_store, inference_window, liveness, locks
 from substrate.errors import ConcurrencyError, ConsistencyError, InvalidRequest
@@ -127,7 +128,7 @@ class NormalizeOutput(unittest.TestCase):
         self.assertEqual(pilot_activate.normalize_output(self.PILOT, "text"), "text")
 
 
-class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, RemoteScenarios, CapacityContract):
+class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, RemoteScenarios, DispositionScenarios, CapacityContract):
     """pilot.activate is exercised with its collaborators (mailbox.*, continuity.project) wired in;
     the LLM and the tools it addresses are scripted."""
     CAP, MODULE = "pilot.activate", pilot_activate

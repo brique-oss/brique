@@ -104,7 +104,7 @@ Before the inference, `pilot` builds a composite context.
 
 Logical order:
 
-1. the stable system text, marked `cache: true`: the cognitive framework, `pilot_definition` (prompt, rules, guide), its stable `available_capacities` and the `initial_intention`
+1. the stable system text, marked `cache: true`: the cognitive framework, `pilot_definition` (prompt, rules, guide), its stable `available_capacities` and the `initial_intention` (for a pilot_definition with `prompt_matters`, the disposition composed from those Matters takes the place of the framework and the prompt: `prompt_composition`)
 2. the conversation: the projected journal, one line per message with its role (the last message marked `cache: true`)
 3. what is new, in one last message: `current_intention`, `current_message` (designated by `id`, `kind`, `from` when the conversation contains it), possible active stimulus
 

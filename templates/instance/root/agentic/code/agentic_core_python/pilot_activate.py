@@ -7,11 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from substrate import continuity_store, inference_window, liveness
 from substrate import mcp
-from substrate import evocation, memory, remote, requirement
+from substrate import disposition, evocation, memory, remote, requirement
 from substrate import pilot_ref as pilot_refs
 from substrate.cas import update_matter
 from substrate.controls import DELETED, apply_at_safe_point, parse_control
-from substrate.errors import AgenticError, ConsistencyError, InvalidRequest, NotFound, Refused
+from substrate.errors import AgenticError, ConfigurationError, ConsistencyError, InvalidRequest, NotFound, Refused
 from substrate.ids import CONTEXT, check_continuity_id, matter_ids, new_id, new_run_id
 from substrate.settings import setting
 from substrate.families import ENGINE_FAMILIES, family_of          # noqa: F401  (the table lives in substrate/families.py)
@@ -81,6 +81,10 @@ class Ctx:
         self.cognitive_unavailable: Optional[str] = None
         self.cognitive_message: Optional[str] = None            # the message of the failure, for the journal
         self.cognitive_instances: Optional[Dict[str, Any]] = None   # with remote instances: connected and not_connected of the collection
+        # the explicit initial disposition of a pilot_definition with prompt_matters, composed once per effective activation and after
+        # set_pilot (prompt_composition): the text, or the configuration error that fails the first treatment before any inference
+        self.disposition: Optional[str] = None
+        self.disposition_error: Optional[ConfigurationError] = None
 
 
 # =============================================================================
@@ -132,6 +136,7 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     try:
         if ctx.capacity_ref is None:                 # #cognitive_vocabulary: after the acquisition, before the activity, once, for a pilot_definition
             await _collect_cognitive_vocabulary(ctx)
+            await _compose_disposition(ctx)         # #compose_disposition: once per effective activation, kept for all of it
         status = await _drive(ctx, recovered=acquired == "recovered")
     except NotFound:
         status = "deleted"      # the continuity vanished under the run (continuity.delete)
@@ -161,6 +166,19 @@ async def _reload_pilot(ctx: Ctx) -> None:
         ctx.pilot_ref = continuity["pilot_ref"]
         if ctx.capacity_ref is None and ctx.cognitive_vocabulary is None and ctx.cognitive_unavailable is None:
             await _collect_cognitive_vocabulary(ctx)    # a Capacity pilot gave way to a pilot_definition: its first collection of the activation
+        await _compose_disposition(ctx)                 # the disposition of the new pilot, never the previous one's
+
+
+async def _compose_disposition(ctx: Ctx) -> None:
+    """#compose_disposition: the explicit disposition of a pilot_definition with prompt_matters, or nothing (legacy, Capacity pilot). A failure is
+    kept, not raised: it fails the first treatment of the activation before any inference, and is never read as a deletion."""
+    ctx.disposition, ctx.disposition_error = None, None
+    if ctx.capacity_ref is not None:
+        return
+    try:
+        ctx.disposition = await disposition.compose(ctx.port, ctx.pilot)
+    except ConfigurationError as exc:
+        ctx.disposition_error = exc
 
 
 async def _collect_cognitive_vocabulary(ctx: Ctx) -> None:
@@ -698,8 +716,12 @@ async def _compact(ctx: Ctx) -> str:
     # the compaction is one more turn of the conversation, the biggest one: the same system text, the same history and the same schema as
     # every other turn, so the provider reads them from its cache; only the last message differs, and says what is asked
     tools = (ctx.mcp_projection or {}).get("tools") or None
+    if ctx.disposition_error is not None:            # no compaction with a disposition that cannot be composed: never the legacy frame instead
+        await append_trace(port, cid, "error", {"event": "compaction_failed", "error": str(ctx.disposition_error)})
+        ctx.compaction_failed = True
+        return "failed"
     request = build_request(ctx.pilot, continuity, view, None, {"kind": "compaction", "instruction": COMPACTION_GUIDE},
-                            tools=tools, tool_choice="none" if tools else None,
+                            tools=tools, tool_choice="none" if tools else None, disposition=ctx.disposition,
                             cognitive=cognitive_section(ctx.cognitive_vocabulary, ctx.cognitive_unavailable, ctx.cognitive_instances))
     try:
         answer = await _infer(ctx, request)
@@ -744,6 +766,8 @@ async def _chain_step(ctx: Ctx, message_id: str, stimulus: Optional[Dict[str, An
 
     if ctx.capacity_ref is not None:
         return await _capacity_step(ctx, continuity, current, stimulus, group)
+    if ctx.disposition_error is not None:
+        raise ctx.disposition_error          # an explicit disposition that cannot be composed: no inference, the treatment fails (prompt_composition)
 
     # --- #cognition: projection, context, inference, validation (one correction at most) -------
     # The inference window: from the reading of the journal to the writing of the decision nothing else enters the continuity and no other
@@ -755,7 +779,7 @@ async def _chain_step(ctx: Ctx, message_id: str, stimulus: Optional[Dict[str, An
         await _record_perception(ctx, perceived)          # #evocation/#record: before the projection, so the evocation is the last line of the view
         dynamic = stimulus.get("projection_view") if stimulus and stimulus.get("kind") == "projection" else None
         view = dynamic or await _project(ctx, {}, "merge", None)
-        request = build_request(ctx.pilot, continuity, view, current, stimulus, user_messages=absorbed, tools=tools,
+        request = build_request(ctx.pilot, continuity, view, current, stimulus, user_messages=absorbed, tools=tools, disposition=ctx.disposition,
                                 mcp_unavailable=(ctx.mcp_projection or {}).get("unavailable") or None,
                                 cognitive=cognitive_section(ctx.cognitive_vocabulary, ctx.cognitive_unavailable, ctx.cognitive_instances))       # the model never sees the pressure of the context: compacting is a measured threshold, so code
         output, said = await _infer_valid(ctx, request, await _used_intention_ids(ctx))
@@ -872,6 +896,7 @@ OUTPUT_GUIDE = "\n".join([
     "- wait_group: only to wait. It waits for all the intentions of this same output with await_response true; list expected only to wait for a "
     "delegated continuity (type continuity, ref = its id). condition: all | any | first_success | n_of_m (with n), over what it waits for.",
     "- messages: to, kind, content (text, or JSON as text). kind user or pilot is recorded in the history; continuity delivers to another continuity (to = its id).",
+    "- A message sent with intentions whose Response you await never states their result: you know it only when the Response comes back.",
     "- Free values (parameters, content, intention_update) are JSON written as text, or a plain string.",
     "- projection_request: ask for another view of the history; alone. projection and correlation are JSON text.",
     "- intention_update: your new current intention. succession: continue in a new continuity from your summary; alone.",
@@ -895,14 +920,16 @@ def build_request(pilot: Dict[str, Any], continuity: Dict[str, Any], view: Dict[
                   stimulus: Optional[Dict[str, Any]], correction: Optional[Dict[str, Any]] = None,
                   user_messages: Optional[List[str]] = None, tools: Optional[List[Dict[str, Any]]] = None,
                   tool_choice: Optional[str] = None, mcp_unavailable: Optional[List[Dict[str, Any]]] = None,
-                  cognitive: Optional[str] = None) -> Dict[str, Any]:
+                  cognitive: Optional[str] = None, disposition: Optional[str] = None) -> Dict[str, Any]:
     """The request is the conversation, in this order: the stable system text (cognitive frame, pilot_definition, rules, guide, stable
     capacities, initial intention), the journal as messages with their roles, then what is new (the current intention and message, the
     active stimulus, the context pressure). What was sent at the previous inference is the start of what is sent now."""
     provider, model = _model_of(pilot)
     projection = view.get("projection", view)
     frame, history = conversation(projection, skip_kinds=EFFECT_KINDS)      # the cognitive frame opens the system text, once; the decisions say their effects
-    system = frame + [str(pilot.get("prompt", ""))]
+    # the legacy disposition is the pinned framework then the prompt; an explicit one (prompt_matters) takes the place of both: the framework
+    # line is still kept out of the history by conversation(), but not given to the model (prompt_composition)
+    system = [disposition] if disposition is not None else frame + [str(pilot.get("prompt", ""))]
     rules = pilot.get("rules") or []
     if rules:
         system.append("Rules:\n" + "\n".join(f"- {r}" for r in rules))

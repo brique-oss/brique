@@ -11,6 +11,7 @@ pub mod cas;
 pub mod continuity_store;
 pub mod controls;
 pub mod conversation;
+pub mod disposition;
 pub mod errors;
 pub mod event;
 pub mod evocation;

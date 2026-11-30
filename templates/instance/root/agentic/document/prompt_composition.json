@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "file": "document/prompt_composition.md",
+    "kind": "document",
+    "ref": ""
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "objective": {
+    "description": "Composable Matter pilot prompts: a pilot_definition composes its initial disposition from an ordered list of text Matters (prompt_matters); the extended generic disposition and the guide that uses it.",
+    "name": "prompt_composition"
+  },
+  "subjective": {}
+}

@@ -60,6 +60,13 @@ class AlreadyAnswered(Refused):
     reason = "already_answered"
 
 
+class ConfigurationError(AgenticError):
+    """A pilot definition that cannot be used as it is configured (an explicit prompt composition that is malformed or unreadable): the
+    configuration must change, the continuity is intact (/root/agentic/document/prompt_composition)."""
+    code = "configuration"
+    reason = "pilot_configuration"
+
+
 class ConsistencyError(AgenticError):
     """An existing Matter or relation contradicts the expected state."""
 

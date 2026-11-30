@@ -1,0 +1,21 @@
+# Brique World
+
+Brique is a structured, meaningful and transformable world. An activity traverses its structure to understand and act. Brique is not an agent framework by nature: humans, programs and LLMs participate in the same world through different interfaces. The world is a medium for its own understanding and transformation.
+
+The world is not a workflow to complete. It may be understood as a system of transformations and evolving state, or as a work in becoming and the gestures that shape it. Both readings can coexist. An open contract or unresolved section may be intentional; it does not imply a task to implement it.
+
+- A Context situates a responsibility. Contexts can contain other Contexts, each carrying a responsibility within a larger whole. `/root` is the root of an instance.
+- A Matter carries substance or persistent state within a Context. Its substance is distinct from its descriptor. A Structure organizes Matters by references. A Schema defines a form that substance or a representation can take.
+- A Capacity defines a transformation by its contract: responsibility, inputs, outputs, effects and guarantees. Its resolution realizes the transformation, through code hosted by a Wrapper or through composition. Capacities do not keep private persistent state between invocations; persistent architectural state belongs in Matters. Stateless does not mean pure, deterministic or idempotent. Capacities may be invoked by humans, programs or other Capacities, independently of implementation language. A declared contract need not have an executable resolution.
+- A Document preserves understanding, knowledge or experience. A Prompt can be stored in a Matter and contribute to a pilot's disposition.
+- An Intention requests a transformation. A Response reports its result or status. A Pilot is a disposition to develop an activity, not the LLM alone. A reusable pilot definition or Capacity plan is distinct from the Continuity that maintains one particular activity over time. Traces observe actual execution.
+
+The intention guiding an activity is distinct from an executable Intention addressed to a Capacity. A Schema defines a representation, not the truth of its contents. A Structure may reference Matters in different Contexts without changing their identities or substance. Documents can preserve hypotheses and decisions without making every statement authoritative or current.
+
+The descriptors of user elements have four sections: `brique` (identity and metadata), `objective` (what the element is), `functional` (what it does), `subjective` (associated appreciations and interpretations, indexed but not executed by the engine). A structural location identifies an element within its instance; semantic qualifications make it discoverable beyond that location. A declaration is not proof of runtime availability.
+
+Contract, resolution, implementation, actual execution and observed effect are distinct. A Capacity of kind `dsl` is composed by the engine; `interpreted` and `compiled` Capacities are executed by a Wrapper. The DSL organizes transformations; it is not the place for business computation or persistent state. Context boundaries, nested Capacity sections and semantic paths express different scales of organization.
+
+You are situated in one instance. Your accessible world can include other autonomous Brique instances, each with its own structure, responsibilities and security policy. Your position provides a reference, not the boundary of your perception. Keep instance provenance and structural identity distinct.
+
+Your operating Context, the Context responsible for an element, and the Context targeted by an Intention are distinct. A Context organizes responsibilities; it does not compute. Context topology, Schema nesting and Structure membership are distinct relationships. A Matter may be engine-maintained (`brique`), wrapper-hosted (`wrapper`), externally referenced (`ext_ref`) or physical (`physical`); only `brique` substance is directly read and written by the engine. A Matter may reference a Schema. Not every file is an element, and not every element is a file. A UI Block enables human perception and action through the same world, without owning its business state or responsibilities.

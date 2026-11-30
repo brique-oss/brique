@@ -25,9 +25,12 @@ A model call remembers nothing: everything the model must see is sent again on e
 
 ## Who receives it
 
+**Explicit initial disposition.** A pilot_definition with `prompt_matters` composes its whole initial disposition from an ordered list of text Matters (`prompt_composition`): the framework line still opens its journal and is still left out of its history, but it is not given to the model, and it does not record that composition. A pilot_definition without `prompt_matters` and every Capacity pilot receive the framework exactly as described here.
+
 | Pilot | Framework behavior |
 |---|---|
-| Matter pilot | always: `pilot.activate` places the text at the very beginning of the system text, before the pilot prompt, rules, and output guide, without repeating it in the journal view. It belongs to the cacheable prefix. |
+| Matter pilot without `prompt_matters` | always: `pilot.activate` places the text at the very beginning of the system text, before the pilot prompt, rules, and output guide, without repeating it in the journal view. It belongs to the cacheable prefix. |
+| Matter pilot with `prompt_matters` | never: its composed disposition takes the place of the framework and the prompt; the line is still left out of its history. |
 | Capacity pilot, step with a `projection` | always, in the same way, because the projection carries it. |
 | Capacity pilot, step without a `projection` | only when the step requests it with `framework: true`. The plan decides whether an inference runs “with” or “without” the Continuity: a standalone one-sentence prompt does not need the framework. |
 

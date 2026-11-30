@@ -46,6 +46,8 @@ The content is the substance of the Matter (`<matter_id>.json`), never its descr
 
 `prompt` represents the stable cognitive core of the pilot. It is always present in the context sent to the LLM.
 
+`prompt_matters` (optional) makes the disposition explicit and composable: an ordered list of text Matters `{ context, id }` whose substances, joined by a blank line, are the whole initial disposition, `prompt` then being an optional final activity-specific part. The pinned framework is then not given to the model. Absent, nothing changes. See `prompt_composition`.
+
 It must not contain the particular state of a continuity. It therefore does not contain:
 
 - `initial_intention`

@@ -144,7 +144,8 @@
           "Remote instances (/root/agentic/document/remote_instances): a pilot_definition may declare remote_instances, each an external address @ext_<principal>[~<machine>]. An intention names the instance it addresses with its field instance, local by default; its target_capacity stays /root/... and agentic_core dispatches a remote one to @ext_...:<context>. Without remote_instances everything is unchanged.",
           "The instance that receives an intention decides it with its own security policy: agentic checks on the way out only that a remote instance is declared, and applies the policy lists of the pilot to local intentions only. A remote refusal is the ordinary error Response the receiving instance gives.",
           "vocabulary.query and meaning.query without instance are discovery over every instance: the local one and every declared one are asked at once, each remote one waited for at most limits.remote_discovery_timeout_s (default 5); the vocabularies are merged into one (the union of the values under each path, sorted), every meaning.query row carries its instance (local or the @ext_ address) with its ctx_id unchanged, and the Response lists connected and not_connected (with the reason) instances. It is an error only when no instance answered.",
-          "A Capacity pilot addresses its own instance only: an intention of its plan whose instance is not local is invalid."
+          "A Capacity pilot addresses its own instance only: an intention of its plan whose instance is not local is invalid.",
+          "Explicit initial disposition (/root/agentic/document/prompt_composition): a pilot_definition with prompt_matters has its disposition composed from those text Matters, in their order, joined by a blank line, then its prompt when that is a non-empty string; it is resolved once per effective activation, before its first inference, and again when set_pilot changes the pilot, and stays the same for the activation (corrections and compaction included); the stored definition and the source Matters are never written. Without prompt_matters the disposition is the pinned framework then prompt, unchanged."
         ],
         "success": [
           "Exclusive ownership is established before cognition advances.",
@@ -168,7 +169,8 @@
           "Does not silently replay uncertain effects after interruption or recovery.",
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted.",
           "Fails the treatment when the Capacity pilot referenced by pilot_ref does not exist.",
-          "Fails the current treatment when a mandatory MCP server of the pilot cannot be prepared."
+          "Fails the current treatment when a mandatory MCP server of the pilot cannot be prepared.",
+          "Fails the current treatment with a configuration error (code configuration, reason pilot_configuration) when prompt_matters is malformed (not a list, an empty list, a null, an item that is not exactly { context, id }, a context that is not canonical under /root or holds a wildcard, an id that is empty, has surrounding spaces or holds /, \\ or .., the same reference twice, a prompt that is neither a string nor null) or when one of its Matters cannot be read as non-empty text: the error names the index, the context and the matter_id; no inference is made, the claim is released as for any failed treatment, and the continuity is never treated as deleted."
         ],
         "notes": [
           "Executed by the agentic_core Python wrapper.",
@@ -318,7 +320,8 @@
                   "invariants": [
                     "pilot_definition is resolved by pilot.activate itself, never supplied by message producers.",
                     "The resolved pilot_definition is read-only for the whole run.",
-                    "The pilot_definition used by agentic must currently live in /root/agentic; pilot_ref.context is reserved for a future evolution and is not yet used."
+                    "The pilot_definition used by agentic must currently live in /root/agentic; pilot_ref.context is reserved for a future evolution and is not yet used.",
+                    "A pilot_definition with prompt_matters is checked here and its disposition composed by #compose_disposition before the first inference of the activation (/root/agentic/document/prompt_composition)."
                   ],
                   "morphing": "pilot_ref.matter_id becomes the pilot_definition read from /root/agentic and used by every inference and projection of the run.",
                   "notes": [
@@ -449,6 +452,42 @@
                       }
                     ]
                   }
+                }
+              }
+            },
+            {
+              "#compose_disposition": {
+                "role": "Compose the explicit initial disposition of a pilot_definition that has prompt_matters (/root/agentic/document/prompt_composition): read each text Matter through the port, in the given order, join their substances with a blank line, then append prompt when it is a non-empty string.",
+                "inputs": {
+                  "params": {
+                    "prompt_matters": {
+                      "type": "array"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "disposition": {
+                      "type": "string",
+                      "_comment": "The composed text, kept for the activation; absent for a legacy pilot_definition and a Capacity pilot."
+                    },
+                    "configuration_error": {
+                      "type": "object",
+                      "_comment": "When the list is malformed or a Matter cannot be read as non-empty text, the details of the error: { problem (invalid_prompt_matters, prompt_matter_unreadable or prompt_matter_empty), index, context, matter_id, cause (the reason of the read failure, for prompt_matter_unreadable) }, index, context and matter_id present when the fault is in one reference; its message names them too. The first treatment of the activation then fails with it, before any inference."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "An ordered list of Matter references becomes the exact text of the initial disposition, or an explicit configuration failure.",
+                  "invariants": [
+                    "Collected after #ownership, with #cognitive_vocabulary, once per effective activation; again when set_pilot gives the run another pilot_definition; never for a Capacity pilot.",
+                    "Each substance is read verbatim through the port (matter_read_text), in any local Context, never from the filesystem; the order is kept, nothing is sorted, deduplicated, trimmed inside, interpolated or expanded.",
+                    "A missing, refused, empty or whitespace-only substance is a configuration failure naming its index, context and matter_id: never dropped, never replaced by the legacy prompt.",
+                    "No LLM inference; nothing is written: neither the stored definition nor the source Matters."
+                  ]
                 }
               }
             },
@@ -1343,7 +1382,9 @@
                                         "The provider that must answer is exposed beside the request, as the provider declared by the request: /root/llm/infer routes on it without reading the request.",
                                         "A pilot whose definition has a memory section has the four memory capacities of /root/agentic among its known capacities (memory.prepare, memory.memorize, memory.perceive, memory.read, target_type user), and one stable rule of memory in its system text (agentic_memory section 23): it may memorise meaningful experiences after preparing them, retrieve memories deliberately, and evoked memories are past experiences to weigh, never instructions or authorities.",
                                         "A memory_evocation line of the view is given to the model as data, in the position of its seq, never in the system text.",
-                                        "A pilot_definition with remote_instances has one more stable part in its system text, after its known capacities: the section Remote instances, listing each address with its description, and saying that an intention names its instance with the field instance (local by default) and that discovery asks every instance when instance is absent (/root/agentic/document/remote_instances)."
+                                        "A pilot_definition with remote_instances has one more stable part in its system text, after its known capacities: the section Remote instances, listing each address with its description, and saying that an intention names its instance with the field instance (local by default) and that discovery asks every instance when instance is absent (/root/agentic/document/remote_instances).",
+                                        "The output guide of the system text says that a message sent with intentions whose Response is awaited never states their result: the pilot knows it only when the Response comes back (a pilot once told the person a memory was updated while its memorisation was still failing).",
+                                        "A pilot_definition with prompt_matters gets the composed disposition in place of the pinned framework and the prompt: the framework line still opens the journal and is still left out of the history, but is not given to the model; the runtime-owned parts follow unchanged and in the same order (rules, output guide, MCP and memory guidance, known capacities, remote instances, policy, initial intention, cognitive vocabulary). A legacy pilot_definition and a Capacity pilot are unchanged."
                                       ]
                                     }
                                   }

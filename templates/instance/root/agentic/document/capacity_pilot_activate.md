@@ -387,6 +387,10 @@ At each turn, the Capacity receives `continuity_id`, `run_id`, `message` (the cu
 - `limits.max_inferences_per_message` (100 by default, never raised) and `limits.timeout_s` (600 by default) bound a turn.
 - The pilot can change nature along the way: the control `set_pilot` accepts both forms. It takes effect from the next inference of the same run: after a control applied at the safe point, the run reloads the pilot and its inference limit, instead of continuing with the old one until the next activation.
 
+## The disposition of a Matter pilot
+
+A pilot_definition without `prompt_matters` gets, at the start of its system text, the pinned framework of the continuity then its `prompt`. With `prompt_matters`, its disposition is composed once per effective activation (and again after `set_pilot`) from those text Matters, in order, joined by a blank line, then its `prompt` when non-empty; the framework is not given to it. A malformed list or an unreadable Matter fails the first treatment with a configuration error naming the index, the context and the matter_id, before any inference, never as a deletion of the continuity. The rest of the system text is unchanged. See `prompt_composition`.
+
 ## The policy of the pilot
 
 The definition of the pilot (or, for a Capacity pilot, its `pilot_ref`) can carry two lists of capacity reference patterns, where `*` replaces any text, `/` included:

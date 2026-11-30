@@ -36,6 +36,7 @@ const CLASSES: &[(&str, &str, &str, &str)] = &[
     ("RequestCancelled", "Refused", "refused", "cancelled"),
     ("RequestClosed", "Refused", "refused", "closed"),
     ("AlreadyAnswered", "Refused", "refused", "already_answered"),
+    ("ConfigurationError", "AgenticError", "configuration", "pilot_configuration"),
     ("ConsistencyError", "AgenticError", "conflict", "consistency_failure"),
     ("IdentityConflict", "ConsistencyError", "conflict", "identity_conflict"),
     ("ConcurrencyError", "AgenticError", "conflict", "concurrency_failure"),

@@ -17,6 +17,7 @@ use crate::substrate::controls::{apply_at_safe_point, parse_control, set_intenti
 use crate::substrate::conversation::conversation;
 use crate::substrate::port::SharedPort;
 use crate::substrate::remote;
+use crate::substrate::disposition;
 use crate::substrate::errors::{agentic, consistency, invalid, refused, Fault, Res};
 use crate::substrate::families::family_of;
 use crate::substrate::ids::{check_continuity_id, matter_ids, new_id, new_run_id, MatterIds, CONTEXT};
@@ -142,6 +143,10 @@ pub struct Ctx<'a> {
     cognitive_message: Option<String>,
     /// with remote instances: connected and not_connected of the collection
     cognitive_instances: Option<(Vec<String>, Map<String, Value>)>,
+    /// the explicit initial disposition of a pilot_definition with prompt_matters, composed once per effective activation and after
+    /// set_pilot (None: the legacy disposition); or the configuration failure that stops the first treatment before any inference
+    disposition: Option<String>,
+    disposition_error: Option<Fault>,
 }
 
 impl Ctx<'_> {
@@ -202,6 +207,8 @@ fn run_inner(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         cognitive_unavailable: None,
         cognitive_message: None,
         cognitive_instances: None,
+        disposition: None,
+        disposition_error: None,
     };
     if status_of(&continuity) == Some("archived") {
         // read-only history: nothing is ever activated on it
@@ -224,7 +231,9 @@ fn run_inner(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     liveness::mark_live(&cid, &run_id);
     let role = inference_window::enter_loop(&cid); // the writes of this loop pass a window reserved for it
     // #cognitive_vocabulary: after the acquisition, before the activity, once
-    let collected = if ctx.capacity_ref.is_none() { collect_cognitive_vocabulary(&mut ctx) } else { Ok(()) }; // for a pilot_definition only
+    // #compose_disposition: once per effective activation, kept for all of it
+    let collected =
+        if ctx.capacity_ref.is_none() { collect_cognitive_vocabulary(&mut ctx).and_then(|_| compose_disposition(&mut ctx)) } else { Ok(()) }; // for a pilot_definition only
     let driven = collected.and_then(|_| drive(&mut ctx, acquired == "recovered"));
     inference_window::leave_loop(role);
     inference_window::clear(&cid); // no reservation outlives the run: its requests become normal messages
@@ -330,6 +339,23 @@ fn reload_pilot(ctx: &mut Ctx) -> Res<()> {
         if ctx.capacity_ref.is_none() && ctx.cognitive_vocabulary.is_none() && ctx.cognitive_unavailable.is_none() {
             collect_cognitive_vocabulary(ctx)?; // a Capacity pilot gave way to a pilot_definition: its first collection of the activation
         }
+        compose_disposition(ctx)?; // the disposition of the new pilot, never the previous one's
+    }
+    Ok(())
+}
+
+/// #compose_disposition: the explicit disposition of a pilot_definition with prompt_matters, or nothing (legacy, Capacity pilot). A
+/// failure is kept, not raised: it fails the first treatment of the activation before any inference, and is never read as a deletion.
+fn compose_disposition(ctx: &mut Ctx) -> Res<()> {
+    ctx.disposition = None;
+    ctx.disposition_error = None;
+    if ctx.capacity_ref.is_some() {
+        return Ok(());
+    }
+    match disposition::compose(ctx.port, &ctx.pilot) {
+        Ok(composed) => ctx.disposition = composed,
+        Err(f) if f.is("ConfigurationError") => ctx.disposition_error = Some(f),
+        Err(f) => return Err(f),
     }
     Ok(())
 }
@@ -949,6 +975,12 @@ fn compact(ctx: &mut Ctx) -> Res<String> {
     let continuity = ctx.port.matter_read(&ctx.ids.continuity, None)?.content;
     let view = Value::Object(project(ctx, &json!({}), "merge", &Value::Null)?);
     let tools = ctx.mcp_projection.as_ref().map(|p| py::list(p.get("tools"))).filter(|t| !t.is_empty());
+    if let Some(f) = &ctx.disposition_error {
+        // no compaction with a disposition that cannot be composed: never the legacy frame instead
+        trace(ctx.port, &ctx.cid, "error", json!({"event": "compaction_failed", "error": f.text()}))?;
+        ctx.compaction_failed = true;
+        return Ok("failed".into());
+    }
     let request = build_request(
         &ctx.pilot,
         &continuity,
@@ -961,6 +993,7 @@ fn compact(ctx: &mut Ctx) -> Res<String> {
         if tools.is_some() { Some("none") } else { None },
         None,
         cognitive_of(ctx).as_deref(),
+        ctx.disposition.as_deref(),
     )?;
     let attempt = (|| -> Res<()> {
         let answer = infer(ctx, &request)?;
@@ -1013,6 +1046,9 @@ fn chain_step(ctx: &mut Ctx, message_id: &Value, stimulus: Option<Value>, group:
     if ctx.capacity_ref.is_some() {
         return capacity_step(ctx, &continuity, current.as_ref(), stimulus.as_ref(), group.as_ref());
     }
+    if let Some(f) = &ctx.disposition_error {
+        return Err(f.clone()); // an explicit disposition that cannot be composed: no inference, the treatment fails (prompt_composition)
+    }
     // --- #cognition: projection, context, inference, validation (one correction at most), inside the inference window -------
     let tools = mcp_tools(ctx)?; // outside the window: the gateway may take seconds to list a server
     let dynamic_asked = stimulus.as_ref().is_some_and(|s| s.get("kind").and_then(Value::as_str) == Some("projection") && py::truthy(s.get("projection_view")));
@@ -1046,6 +1082,7 @@ fn chain_step(ctx: &mut Ctx, message_id: &Value, stimulus: Option<Value>, group:
             None,
             unavailable.as_deref(),
             cognitive_of(ctx).as_deref(),
+            ctx.disposition.as_deref(),
         )?;
         let used = used_intention_ids(ctx)?;
         let (output, said) = infer_valid(ctx, &request, &used)?;
@@ -1183,6 +1220,7 @@ to you through a wait_group; false: fire and forget.\n\
 - wait_group: only to wait. It waits for all the intentions of this same output with await_response true; list expected only to wait for a \
 delegated continuity (type continuity, ref = its id). condition: all | any | first_success | n_of_m (with n), over what it waits for.\n\
 - messages: to, kind, content (text, or JSON as text). kind user or pilot is recorded in the history; continuity delivers to another continuity (to = its id).\n\
+- A message sent with intentions whose Response you await never states their result: you know it only when the Response comes back.\n\
 - Free values (parameters, content, intention_update) are JSON written as text, or a plain string.\n\
 - projection_request: ask for another view of the history; alone. projection and correlation are JSON text.\n\
 - intention_update: your new current intention. succession: continue in a new continuity from your summary; alone.";
@@ -1221,12 +1259,20 @@ fn build_request(
     tool_choice: Option<&str>,
     mcp_unavailable: Option<&[Value]>,
     cognitive: Option<&str>,
+    disposition: Option<&str>,
 ) -> Res<Value> {
     let (provider, model) = model_of(pilot);
     let projection = py::obj(Some(view.get("projection").unwrap_or(view)));
     let (frame, history) = conversation(&projection, EFFECT_KINDS); // the cognitive frame opens the system text, once
-    let mut system = frame;
-    system.push(py::str_of(pilot.get("prompt").unwrap_or(&json!(""))));
+    // the legacy disposition is the pinned framework then the prompt; an explicit one (prompt_matters) takes the place of both
+    let mut system = match disposition {
+        Some(d) => vec![d.to_string()],
+        None => {
+            let mut s = frame;
+            s.push(py::str_of(pilot.get("prompt").unwrap_or(&json!(""))));
+            s
+        }
+    };
     let rules = py::list(pilot.get("rules"));
     if !rules.is_empty() {
         system.push(format!("Rules:\n{}", rules.iter().map(|r| format!("- {}", py::str_of(r))).collect::<Vec<_>>().join("\n")));

@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Extended generic Prompt Matter: the possibilities of distributing cognition through accessible resources.",
+    "name": "distributed_cognition_extended"
+  },
+  "subjective": {}
+}

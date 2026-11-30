@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Extended generic Prompt Matter: the entry points of the native Capacities and their responsibilities.",
+    "name": "brique_native_capacities_extended"
+  },
+  "subjective": {}
+}

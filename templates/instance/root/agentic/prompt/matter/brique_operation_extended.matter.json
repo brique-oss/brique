@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Extended generic Prompt Matter: contract discovery, invocation, effects and routing across several instances.",
+    "name": "brique_operation_extended"
+  },
+  "subjective": {}
+}

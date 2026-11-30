@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Activity-specific Prompt Matter of the guide of the Brique world: its role, its restrictions, its reports and its delegated tasks.",
+    "name": "guide_brique_activity"
+  },
+  "subjective": {}
+}

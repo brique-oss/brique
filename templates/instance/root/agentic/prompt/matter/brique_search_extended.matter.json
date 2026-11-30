@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Extended generic Prompt Matter: structural and semantic discovery of the world.",
+    "name": "brique_search_extended"
+  },
+  "subjective": {}
+}

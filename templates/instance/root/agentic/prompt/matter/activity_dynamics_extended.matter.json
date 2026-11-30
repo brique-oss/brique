@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_framing": "bytes",
+    "substance_mode": "brique",
+    "substance_type": "text"
+  },
+  "functional": {
+    "format": "md"
+  },
+  "objective": {
+    "description": "Extended generic Prompt Matter: situated activity, intention, volition, fractality, recursion and direct resolution.",
+    "name": "activity_dynamics_extended"
+  },
+  "subjective": {}
+}
