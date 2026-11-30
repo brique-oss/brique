@@ -43,6 +43,7 @@
     "@types/ws": "^8.18.2",
     "@vscode/vsce": "^3.9.1",
     "electron": "^41.3.0",
+    "markdown-it": "^14.3.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^6.0.3"
   },
@@ -74,6 +75,7 @@
     "typecheck": "npm run generate:native-capacities && tsc -p tsconfig.json --noEmit",
     "build:brique": "node scripts/build-brique.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
+    "docs:build": "node scripts/build-docs.mjs",
     "publish:web": "npm run build && node scripts/publish-spark-web.mjs",
     "build:adapters": "node scripts/build-adapters.mjs",
     "build": "npm run generate:native-capacities && tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-adapters.mjs",

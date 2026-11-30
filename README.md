@@ -7,29 +7,37 @@
 
 # Brique
 
-Brique is an open-source executable architecture framework. It makes responsibilities, transformations, state and intentions explicit in a shared world that humans, software and language models can understand, operate and evolve.
-
-Think of workshops nested within workshops: each has its own responsibility, materials and possible gestures. Together, they make a larger work possible.
+Brique is an open-source framework for executable architecture. It lets humans, software and language models understand, operate and change a shared world of situated responsibilities, persistent state and possible transformations.
 
 > **Status: experimental.** Brique is under active development; its interfaces and formats may still change.
 
-## A world made of composable elements
-
-| Context | Matter | Capacity | Intention |
-| :--- | :--- | :--- | :--- |
-| Situates a responsibility. | Carries substance and state. | Expresses a possible transformation. | Addresses a Capacity and sets it in motion. |
-
-Contexts nest within one another, and every element carries meaning. A shared semantic vocabulary makes elements discoverable beyond their location.
-
 ## An executable world
 
-A Go engine brings this architecture into operation. It routes Intentions to situated Capacities, executes DSL compositions and delegates conventional computation through Wrappers; ready-made Wrapper libraries are provided for Python, Go, C++ and Rust. Instances communicate over signed HTTPS, under a security policy administered with Brique Sec.
+Imagine a music production world with separate **Mastering** and **Publication** Contexts nested under the same responsibility. The Mastering Context holds an audio mix as a **Matter** and offers a **Capacity** to normalize it. The Capacity's contract says what it accepts, returns and may change.
 
-The bundled agentic environment, itself built with Brique, provides **Pilots** and **Continuities**: language models inhabit this world through situated, persistent cognitive activities. External agents reach it through MCP.
+**A flow traverses a structure.** An **Intention** to prepare a master can mobilize normalization in Mastering, then a format check in Publication. The flow brings the two responsibilities together while each Capacity stays in its own Context.
 
-## Discover Brique
+**Documents** preserve understanding and decisions, **Schemas** describe representations, and **Structures** organize existing Matters. Elements can be qualified by meaning, so an actor can discover a resource without knowing its name or where it lives.
 
-[Discover the architecture, the agentic environment, and how to build with Brique →](https://brique-oss.github.io/brique/)
+The Go engine routes Intentions and executes compositions. Wrappers connect Capacity contracts to code, with libraries for Python, Go, C++ and Rust.
+
+## Work with a Brique instance
+
+**BriqueEditor**, supplied as a VS Code extension, lets you navigate Contexts, search by meaning, inspect elements and contracts, follow Capacity compositions, and operate a running instance. External clients can discover resources and address Capacities through MCP. The **Launcher** creates and supervises instances, and authorized instances can exchange Intentions over signed HTTPS.
+
+## Situated and distributed cognition
+
+Brique’s bundled agentic environment is built with the same architecture. A **Pilot** defines a cognitive disposition or a composed plan. A **Continuity** lets the activity persist across model inferences, wait for a response or human input, and delegate work to another activity with its own history.
+
+A Matter Pilot can assemble reusable **Prompt Matters** in order, combining shared knowledge of Brique with guidance for its activity. The activity's intention gives that disposition a concrete direction. Through semantic discovery, a Pilot can find relevant knowledge, experience, deterministic transformations or formal reasoning resources, including resources on declared instances where access is granted.
+
+Brique lets you hold a model fixed and vary the world it can work in, including its prompt composition, vocabulary, memory and available Capacities. Continuity journals and recorded Traces provide observations for comparing outcomes, costs and limits.
+
+## Documentation
+
+[Complete guide](https://brique-oss.github.io/brique/) · [First interaction](https://brique-oss.github.io/brique/#enter-and-interact)
+
+[Engine README](engine/README.md) · [Instance template README](templates/instance/README.md) · [Security](engine/SECURITY.md)
 
 ## Quick start
 
@@ -39,9 +47,10 @@ Requires Git, Node.js with npm and Go 1.26; Python 3 for Python-backed Capacitie
 git clone https://github.com/brique-oss/brique.git
 cd brique
 npm run setup
-npm run launcher
 ```
 
-`npm run setup` builds the engine, the launcher and the VS Code extension (`npm run setup -- --dry-run` lists what it would do). To create an instance and connect a language model, continue with [Bring a world into operation](https://brique-oss.github.io/brique/#bring-a-world-into-operation).
+`npm run setup` builds Brique, prepares a runtime package and opens the Launcher. It also builds the VS Code extension and attempts to install it. Use `npm run setup -- --dry-run` to preview the operations and `npm run launcher` to reopen the Launcher later.
 
-[Engine](engine/README.md) · [Security](engine/SECURITY.md) · [Apache 2.0](LICENSE)
+In the Launcher, select **Create an instance** to create a world from the supplied template, then start it. In VS Code, run **Brique: Open Context** and select the instance's `root/context.json`.
+
+[Apache 2.0](LICENSE)

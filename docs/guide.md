@@ -371,7 +371,7 @@ An actor retrieves information, interprets what it encounters and decides what t
 
 ### Cognition takes form
 
-Cognition is carried by the LLM; its relation to the world is materialized by Brique.
+Cognition takes place in an activity situated in a world. A model interprets and decides within that activity. Human participants, Documents, representations, Schemas, remembered experience, deterministic Capacities and other activities can each contribute. A resource can support reasoning by preserving an observation, structuring a problem or carrying out a calculation.
 
 #### The LLM decides. Brique materializes and executes.
 
@@ -380,7 +380,7 @@ Cognition is carried by the LLM; its relation to the world is materialized by Br
   <img alt="An LLM interprets information and sends an Intention to Normalize in the Music world; Brique executes the transformation." src="assets/readme/02-inhabit/h01-cognition.svg">
 </picture>
 
-The LLM carries the cognition. Brique carries persistence, addressing, transformation, orchestration, waiting, concurrency, resumption and traceability. Reflection, planning and evaluation can be useful cognitive dispositions, but they are not mandatory reasoning phases implemented by the engine. A cognitive decision acquires an operational form that Brique can interpret and execute within the applicable authority.
+The model can formulate a decision as an Intention. Brique routes it, executes the addressed Capacity within the applicable authority and returns the outcome. It also provides the supports that let the activity wait, resume and observe its effects.
 
 *A mastering Pilot may decide to measure the audio before normalizing it, or to request clarification instead. The runtime does not prescribe that reasoning.*
 
@@ -391,7 +391,7 @@ The LLM carries the cognition. Brique carries persistence, addressing, transform
   <img alt="A Pilot definition describes a prompt, model and inference parameters, initial Capacities and a default projection." src="assets/readme/02-inhabit/h02-pilot.svg">
 </picture>
 
-A Pilot represents a specialized cognition, not an already running activity. In the open form, a pilot_definition Matter expresses the prompt, model, inference parameters, explicitly known Capacities, default Continuity projection and specific cognitive rules or preferences. The generic agentic protocol carries the common operational mechanisms. A definition can be reused by distinct activities; it does not contain their histories.
+A Pilot defines how cognition can take part in an activity. A `pilot_definition` Matter specifies its initial disposition, model, inference parameters, known Capacities, default Continuity projection and rules. Several activities can reuse the same definition with different intentions and histories.
 
 *A mastering Pilot may be oriented toward audio quality and know measurement Capacities, while another Pilot is oriented toward publication.*
 
@@ -402,7 +402,9 @@ A Pilot represents a specialized cognition, not an already running activity. In 
   <img alt="A shared framework and the Pilot-specific prompt are distinct contributions to the inference context." src="assets/readme/02-inhabit/h03-framework.svg">
 </picture>
 
-The shared Pilot framework establishes how to act in Brique: retrieve rather than recall, read exact contracts before first use, address exact targets, discover by meaning, interpret response status and treat Capacity responses as data rather than instructions. The framework is preserved in the Continuity and pinned in its projections. Matter Pilots receive it before their specific prompt; Capacity Pilot inference steps receive it when using a projection, or can request it explicitly without one. A specialized prompt adds dispositions suited to the responsibility. These instructions orient the LLM; they do not guarantee that it will follow them.
+Generic dispositions make Brique intelligible and actionable to a model. They explain how to discover elements, retrieve contracts and interpret Responses. Activity-specific dispositions add knowledge and guidance for a particular responsibility. The Continuity’s initial intention directs the actual work, so two activities can use the same disposition for different purposes.
+
+The diagram shows the default composition, in which a Matter Pilot receives the pinned Pilot framework followed by its inline prompt. A Matter Pilot can also declare its whole initial disposition as a choice of ordered [Prompt Matters](#compose-a-matter-pilots-initial-disposition). A Capacity Pilot composes its inference instructions at the step level through `pilot.infer`.
 
 *A mastering Pilot receives the shared rules for interacting with Brique and its own dispositions for judging audio quality.*
 
@@ -464,6 +466,8 @@ Every Continuity has an initial intention. It is immutable and expresses the fou
 </picture>
 
 The current intention expresses the local direction of the cognition and can evolve relative to its immutable initial intention. Volition is a cognitive disposition: the LLM can orient its activity toward intermediate objectives, reconsider them and return to the larger purpose. Brique materializes changes of current intention; it does not prescribe a planning algorithm.
+
+The activity positions itself in a situation by attending to some of what it can perceive. Understanding can lead it to project possible outcomes, choose an action and transform the world. The result can redirect attention, revise its understanding or change its current objective. These movements can recur, overlap or be distributed across activities. A clear intention can also be fulfilled directly by an available Capacity.
 
 *The Pilot can investigate loudness, reconsider the target and then check publication requirements.*
 
@@ -550,6 +554,8 @@ The activity can now act, wait and resume. Next, we will see how it can distribu
 
 A Pilot is a resource situated in the same architecture as other elements. Its semantic qualifications can make it discoverable by responsibility, without requiring the caller to know its name in advance. Matter Pilots and Capacity Pilots share the launching mechanism, but differ in their form of cognition. Discovery does not grant authority to launch. Read the actual definition and launch contract before acting.
 
+The semantic field gives a second way into the world alongside structural navigation. Nested qualifications describe properties of elements, and the values actually used at each path form a vocabulary. A Matter Pilot receives the accessible branch under `objective.cognition` at each effective activation. This vocabulary describes possible kinds of resources already expressed in the world. It can change as a Context adds a qualified Matter, Capacity, Schema or disposition. The Pilot can query for matches, read the situated elements and decide whether their contracts suit the activity. Similar qualifications alone establish neither compatibility nor authority.
+
 *A mastering Pilot looks for a specialist in listening analysis rather than assuming a particular specialist exists.*
 
 #### Delegation gives a derived intention its own activity.
@@ -585,19 +591,20 @@ A child may encounter a responsibility that merits further delegation. Each resu
 
 *The listening specialist delegates a spectral investigation, then integrates its findings into its own assessment.*
 
+#### An activity can reach several autonomous instances.
+
+A Matter Pilot can declare remote instances alongside its own. Its cognitive vocabulary can include contributions from the instances that respond. Semantic search preserves the instance and Context of each result, so the Pilot can read a remote contract, address a Capacity there or launch a remote activity when authorized. Each instance retains its own structure, responsibilities and security policy. A timeout or refusal makes the current view partial. See [discovery across instances](#discover-and-act-across-instances).
 
 ### The world preserves experience
-
-**Design in progress — memory V1 is not implemented.** The following sequences describe a proposed architecture, not current runtime behavior.
 
 #### History, knowledge and experience have distinct responsibilities.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/02-inhabit/l01-distinction-dark.svg">
-  <img alt="A Continuity journal, a knowledge Document and a proposed experience Document are shown separately." src="assets/readme/02-inhabit/l01-distinction.svg">
+  <img alt="A Continuity journal, a knowledge Document and a memory Document are shown separately." src="assets/readme/02-inhabit/l01-distinction.svg">
 </picture>
 
-The journal preserves the course of a particular activity. A Document can preserve an established understanding independently of that activity. The proposed memory mechanism adds a specific use of Documents: preserving situated experiences so that later activities can encounter them. These responsibilities are complementary, not interchangeable.
+The journal preserves the course of a particular activity. A knowledge Document can preserve established understanding independently of that activity. The Memory Context uses Documents to preserve significant situated experiences that later activities can encounter.
 
 *The journal records the investigation; a knowledge Document explains the technique; an experience records what happened with this particular mix.*
 
@@ -608,7 +615,7 @@ The journal preserves the course of a particular activity. A Document can preser
   <img alt="One situated experience Document persists between two independent activities." src="assets/readme/02-inhabit/l02-world-memory.svg">
 </picture>
 
-In the memory design, the LLM that experiences an event formulates it. A deterministic Capacity validates the candidate and crystallizes it as a Document in one chosen Context. The experience is not owned by the originating Pilot or Continuity; it remains a resource of the world, available to later activities subject to authority. Its identity and situation are explicit.
+The Pilot formulates a candidate memory. The memory Capacities prepare it against the available semantic vocabulary and crystallize a valid candidate as a Document in a chosen Context. The Document persists independently of the originating Pilot and Continuity. Later activities can discover it subject to their own authority.
 
 *A later mastering activity can encounter a useful observation made during an earlier project.*
 
@@ -619,7 +626,7 @@ In the memory design, the LLM that experiences an event formulates it. A determi
   <img alt="Three nested representations show a short evocation, longer description and full factual experience." src="assets/readme/02-inhabit/l03-depths.svg">
 </picture>
 
-An experience is proposed to contain three stored depths: a brief evocation, a description that may be sufficient for many decisions, and the full factual account. The Pilot chooses whether to deepen its perception. The full account retains circumstances, observations, uncertainties and relevant conclusions without confusing them. A past observation is not automatically true of the present world.
+A memory offers three reading depths. An evocation is a short cue. A description gives more context. The full account retains circumstances, observations, uncertainties and conclusions. The Pilot decides how much to read and whether the experience applies to the present situation.
 
 *A short evocation mentions audible distortion; the full account preserves the mix, settings, circumstances and uncertainty.*
 
@@ -630,7 +637,7 @@ An experience is proposed to contain three stored depths: a brief evocation, a d
   <img alt="A single experience in Mastering has explicit associations with a Capacity and a Matter in other Contexts." src="assets/readme/02-inhabit/l04-associations.svg">
 </picture>
 
-The proposed Document carries nested semantic qualifications and explicit associations to existing Contexts, Capacities or Matters, including those outside its own Context. Its semantic meaning supports voluntary discovery, while associations identify relevant encounters. The Document is situated once; associations do not duplicate it or alter the topology. Vocabulary should be discovered and reused where appropriate.
+The memory Document carries nested semantic qualifications and can associate with Capacities or Matters in other Contexts of the same instance. Its own Context says where the memory belongs. The references say which elements it concerns. A memory can also name earlier memories it `revises`, `complements` or `contradicts`. These relations preserve the earlier accounts and make changes or disagreement explicit.
 
 *An experience in Mastering may refer to a publication format check and the original audio mix.*
 
@@ -641,7 +648,7 @@ The proposed Document carries nested semantic qualifications and explicit associ
   <img alt="Voluntary semantic search and a real element encounter lead to a short evocation; the Pilot may request deeper content." src="assets/readme/02-inhabit/l05-evocation.svg">
 </picture>
 
-Two modes are proposed: voluntary discovery through the existing vocabulary and meaning queries, and bounded automatic evocation when an activity actually encounters an associated element. Automatic evocation would expose short relevant cues before a subsequent inference, not load every search result or the full memory. The Pilot decides whether to read more. The V1 design envisages `memory.prepare`, `memory.memorize`, `memory.perceive` and `memory.read`, using existing architectural storage and semantic discovery rather than a separate memory database. Consolidation is future work.
+Voluntary recall can start from semantic filters, a Context or a known element. A Matter Pilot configured for automatic evocation can also receive bounded cues before an inference, based on qualifying encounters recorded in its activity, such as a Capacity call or a Matter read. A search result or a name mentioned in prose is insufficient to trigger evocation. A cue gives the Pilot a reference with which to read more.
 
 *Encountering the normalization Capacity can evoke an earlier distortion experience; the Pilot decides whether to examine its factual account.*
 
@@ -655,7 +662,7 @@ Two modes are proposed: voluntary discovery through the existing vocabulary and 
   <img alt="Several independent activities access knowledge Documents, transformation Capacities and persistent Matters in shared situated resources." src="assets/readme/02-inhabit/m01-distributed.svg">
 </picture>
 
-Cognitive work need not reside entirely in a model or its conversation. Documents preserve understanding, Capacities embody formalized know-how, Matters preserve substance, and semantic qualifications make resources discoverable. Independent actors can build upon these resources over time. The proposed experience mechanism extends this temporal distribution. This is an architectural interpretation of distributed cognition, not proof of improved reasoning.
+Documents preserve understanding, Capacities embody formalized know-how, Matters preserve substance, and semantic qualifications make resources discoverable. Independent actors can build upon these resources over time. The same model can encounter a different cognitive environment when these resources change. The effect on reasoning remains an experimental question.
 
 *A new mastering activity retrieves prior decisions and uses an existing measurement transformation rather than reconstructing them.*
 
@@ -666,7 +673,7 @@ Cognitive work need not reside entirely in a model or its conversation. Document
   <img alt="A Pilot discovers existing possibilities but encounters an unresolved responsibility and formulates a proposed requirement." src="assets/readme/02-inhabit/m02-limits.svg">
 </picture>
 
-An intention may be supported by existing transformations, by their composition, or may reveal a missing responsibility. The cognition should discover before creating and distinguish a genuine gap from incomplete understanding. It can formulate a requirement describing the missing possibility and its evidence. A requirement here is a proposed expression of need, not a new native element type or an automatic instruction to implement.
+An intention can reveal a missing resource or transformation after the activity examines what is already available. It can articulate the gap and its evidence as a Requirement Document in the responsible Context. Other actors can discover and examine the need. An authorized actor decides how to address it and when to record a resolution.
 
 *The mastering Pilot cannot find a transformation that compares the perceptual consequences of two masters, and articulates the missing responsibility.*
 
@@ -739,7 +746,7 @@ The supplied `/root/agentic` Context carries cognitive activity; `/root/llm` exp
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/03-enter/o01-instance-dark.svg">
-  <img alt="Architectural root and its four initial Contexts correspond to files inside an instance." src="assets/readme/03-enter/o01-instance.svg">
+  <img alt="Selected architectural Contexts and the files inside an instance." src="assets/readme/03-enter/o01-instance.svg">
 </picture>
 
 ```text
@@ -751,6 +758,7 @@ my-instance/
     mcp/
     web/
     projection/
+    reasoning/
   wrapper/       # wrapper runtime libraries
   security/      # policy source
   envs/          # wrapper Python requirements and environments
@@ -760,7 +768,7 @@ Architectural identity is not a filesystem address. `/root/agentic` is a Context
 
 #### The initial world already carries responsibilities.
 
-The template supplies the agentic, llm, mcp and web Contexts. Engine-native Capacities are available through their native routing families; user Capacities are situated in the instance and use the `user` family. Discover the effective world rather than assuming a template has remained unchanged.
+The template supplies the agentic, llm, mcp, web, projection and reasoning Contexts. Engine-native Capacities use their native routing families. User Capacities are situated in the instance and use the `user` family. Discover the effective world before addressing a resource.
 
 #### Sources, generated resources and private state differ.
 
@@ -818,7 +826,7 @@ For a source build, verify that `bin/brique`, `bin/brique-sec`, `bin/brique-laun
   <img alt="Copying the template creates an independent architectural world." src="assets/readme/03-enter/q01-create.svg">
 </picture>
 
-In VS Code, run `Brique: New Instance` and choose a new empty destination folder. This copies the template; then open its root with `Brique: Open Context` or use `Brique: Open Workspace Context` in the appropriate workspace. Do not assume creation itself starts the engine.
+In the Launcher, use **Create an instance** with a name and a parent folder, then start the new instance from the list. In VS Code, **Brique: New Instance** copies the template into a new empty destination folder. Open its `root/context.json` with **Brique: Open Context**, or use **Brique: Open Workspace Context** from the appropriate workspace.
 
 From a POSIX terminal, choose a new destination:
 
@@ -992,7 +1000,7 @@ With the provider configured, discover the shipped Guide Matter (`/root/agentic/
   }
 }
 ```
-Check the terminal Response, `treated` and `result`. A launch with `wait:false` does not return the Pilot's answer; without a message the new Continuity waits. Inspect its header, runtime, mailbox and journal using the contracts and references exposed in the agentic Context. To continue a conversation, retrieve `mailbox.send` and send a new message with the same Continuity ID and a new message ID. Do not repeat a launch with changed parameters under an existing ID. The Guide prompt contains older delegation wording; the current launch descriptor governs the actual `wait` behavior.
+Check the terminal Response, `treated` and `result`. Use `wait:true` to receive the outcome of the first message in the launch Response. With no message, the new Continuity waits. Inspect its header, runtime, mailbox and journal using the contracts and references exposed in the agentic Context. To continue, send a new message through `mailbox.send` with the same Continuity ID and a new message ID.
 
 #### Different entry points lead to the same world.
 
@@ -1330,6 +1338,41 @@ For launcher-managed publications, the browser extension and its native host, an
 
 A Pilot definition expresses a responsibility, prompt dispositions, inference model and parameters, initially known possibilities and default projection. Read the shipped Guide Matter using the earlier example and inspect its actual substance (`read_mode: data`) and descriptor before constructing a new Pilot. Do not encode attention or volition as mandatory runtime phases.
 
+#### Compose a Matter Pilot's initial disposition.
+
+The shipped [`guide_brique` definition](../templates/instance/root/agentic/prompt/matter/guide_brique.json) is a complete example. This is its ordered `prompt_matters` field.
+
+```json
+[
+  {"context": "/root/agentic/prompt", "id": "brique_world_extended"},
+  {"context": "/root/agentic/prompt", "id": "brique_operation_extended"},
+  {"context": "/root/agentic/prompt", "id": "brique_native_capacities_extended"},
+  {"context": "/root/agentic/prompt", "id": "brique_search_extended"},
+  {"context": "/root/agentic/prompt", "id": "distributed_cognition_extended"},
+  {"context": "/root/agentic/prompt", "id": "activity_dynamics_extended"},
+  {"context": "/root/agentic/prompt", "id": "pilot_activity_extended"},
+  {"context": "/root/agentic/prompt", "id": "memory_extended"},
+  {"context": "/root/agentic/prompt", "id": "requirement_extended"},
+  {"context": "/root/agentic/prompt", "id": "guide_brique_activity"}
+]
+```
+
+| Generic Prompt Matter | Responsibility |
+|---|---|
+| `brique_world_extended` | Understand the world, its elements and their responsibilities. |
+| `brique_operation_extended` | Read contracts, address transformations and interpret their effects. |
+| `brique_native_capacities_extended` | Recognize the native possibilities available for inspection and operation. |
+| `brique_search_extended` | Explore the topology and discover resources through meaning. |
+| `distributed_cognition_extended` | Recognize how accessible resources can contribute to cognition. |
+| `activity_dynamics_extended` | Relate intention, perception, choice and transformation within an evolving activity. |
+| `pilot_activity_extended` | Use the operational supports of a Pilot and its Continuity. |
+| `memory_extended` | Consider when to preserve, evoke or read an experience. |
+| `requirement_extended` | Express and discover needs for the world to evolve. |
+
+The final Matter, `guide_brique_activity`, supplies the Guide's own role and constraints. The Continuity's initial intention is provided separately at launch. Another Pilot can select a different combination and append an optional inline `prompt` for its activity.
+
+The runtime reads each Matter's text in order and joins the parts with blank lines. An explicit composition replaces the default framework and inline-prompt arrangement for that Matter Pilot. The Continuity still preserves its framework journal entry, and the runtime adds the rules, output guide, intention and cognitive vocabulary independently. The composition stays stable through an effective activation and is resolved again on a new activation or Pilot switch. Invalid references and missing, refused or empty text fail the treatment before inference. The current corpus is named *extended*. *Condensed* and *essential* are possible editorial depths, with no runtime selection mechanism. See the [composition contract](../templates/instance/root/agentic/document/prompt_composition.md).
+
 #### Compose cognition and deterministic transformations.
 
 <picture>
@@ -1337,7 +1380,18 @@ A Pilot definition expresses a responsibility, prompt dispositions, inference mo
   <img alt="Open and composed cognition coexist; neither is a mandatory phase of the other." src="assets/readme/04-operate/x02-forms.svg">
 </picture>
 
-A Matter Pilot allows an open decision process; a Capacity Pilot can embed inference steps within explicit transformations. Inspect the shipped Pilot framework and `pilot.infer` contract; the framework is not required in every isolated scripted inference. Use DSL for deterministic composition and prompt dispositions for cognitive choices.
+A Matter Pilot makes open decisions within a Continuity. A Capacity Pilot can embed inference steps within a DSL composition. Its `pilot.infer` steps can take inline instructions, prompt parts or ordered Matter bindings through the inference contract. That composition belongs to the step. The activation-wide `prompt_matters` field belongs to a Matter Pilot definition. See the [Capacity Pilot contract](../templates/instance/root/agentic/document/capacity_defined_pilot.md).
+
+#### Use formal reasoning resources.
+
+The supplied `/root/reasoning/prolog` and `/root/reasoning/z3` Contexts expose ordinary Capacities that humans, software and Pilots can address under the applicable policy. Prolog deduces consequences from facts and rules in a restricted fragment. Z3 checks satisfiability and solves supported constraint problems, including optimization. Browse qualifications under `objective.cognition` to discover their kinds and methods.
+
+| Context | Representation | Preparation Capacity Pilot | Deterministic Capacities |
+|---|---|---|---|
+| `/root/reasoning/prolog` | `logical_deduction` | `logic.prepare` | `logic.validate`, `logic.solve` |
+| `/root/reasoning/z3` | `constraint_problem` | `constraint.prepare` | `constraint.validate`, `constraint.solve` |
+
+Preparation can turn a problem stated in words into a candidate representation. It combines model formalization with deterministic validation and can ask a separate inference to assess fidelity to the wording. A valid representation can still express the wrong problem. Given an existing formal representation, pass it as `params.problem` to the corresponding solver Capacity. The solver validates it and computes over that representation. Consult the [Prolog example](../templates/instance/root/reasoning/prolog/document/reasoning_prolog.md#13-example--transitive-dependencies), the [Z3 example](../templates/instance/root/reasoning/z3/document/reasoning_z3.md#14-example--allocation-and-optimization) and the [instance prerequisites](../templates/instance/README.md#formal-reasoning).
 
 #### Establish and interact with a Continuity.
 
@@ -1381,7 +1435,20 @@ A parent can launch a child with `pilot.launch`, passing its own Continuity ID a
 
 #### Preserve and mobilize experience.
 
-**Design in progress — not an available API.** The proposed `memory.prepare`, `memory.memorize`, `memory.perceive` and `memory.read` would use situated Documents, semantic meaning and explicit associations to preserve and evoke experiences. The originating LLM formulates the candidate; deterministic Capacities validate and crystallize it. Voluntary discovery and encounter-based evocation are distinct. See Part II; no installation or invocation procedure is asserted for this design.
+In `/root/agentic/memory`, `memory.prepare` provides the material for formulating a candidate and `memory.memorize` validates and publishes it. `memory.perceive` retrieves short cues for voluntary recall. Use the returned `memory` reference in `memory.read` and choose `depth: "evocation"`, `"description"` or `"full"`. Set `relations: true` to retrieve declared and discoverable incoming relations. Discovery is bounded and subject to visibility. Relations and element associations are local to the instance. See the [Memory contracts and examples](../templates/instance/root/agentic/memory/document/agentic_memory.md).
+
+The following read-only Intention asks for memories situated in the Agentic Context itself. Change `contexts` to scope the request to another exact Context, or pass `elements` to find memories associated with known elements.
+
+```json
+{
+  "to": {"context": "/root/agentic/memory", "cap": "memory.perceive", "type": "user"},
+  "params": {"contexts": ["/root/agentic"], "limit": 5}
+}
+```
+
+#### Express an encountered need.
+
+The `/root/agentic/requirement` Context exposes `requirement.prepare` and `requirement.emit` to prepare and record a need, `requirement.perceive` and `requirement.read` to discover and examine it, and `requirement.resolve` to record its resolution. Requirement qualifications live under `objective.requirement.meaning`, so a missing resource does not appear in the cognitive vocabulary as an available possibility. Recording or resolving a Requirement describes the need and its treatment. An authorized architectural change is a separate action. See the [Requirement contracts](../templates/instance/root/agentic/requirement/document/agentic_requirement.md).
 
 ### Govern the world
 
@@ -1492,6 +1559,24 @@ git commit -m "Mount shared Context as a submodule"
 
 Use `@ext_alice:/root/tools` for a registered remote principal; a machine-specific address may use `@ext_alice~desk:/root/tools`. The receiving instance decides authority. A remote address does not itself grant rights. The same Intention model applies while external transport handles authentication and correlation.
 
+#### Discover and act across instances.
+
+A Matter Pilot lists peers in its `remote_instances` definition. These peers must also be configured, reachable and authorized. A restricted local wrapper needs a `send` grant for the peer. The receiving instance applies its own policy to the resulting request.
+
+Without an explicit `instance`, the Pilot's root `vocabulary.query` and `meaning.query` query the local instance and its declared peers. The vocabulary merges paths and values from answering instances. Each search result retains its `instance`, `ctx_id`, `element_id`, `element_type` and name. The Response reports which instances answered and which timed out or refused. Limits apply per instance. Use the returned provenance to inspect a remote element or invoke a remote Capacity.
+
+This example shows a Matter Pilot's read-only discovery decision, as carried by the `pilot_intention` schema. Adding `"instance": "local"` restricts the query to the local instance. Adding the address of a declared peer restricts it to that peer.
+
+```json
+{
+  "target_capacity": "/root/vocabulary.query",
+  "parameters": {"axis": "objective", "path": "cognition"},
+  "await_response": true
+}
+```
+
+Other Pilot calls default to the local instance. To launch a remote activity, address `/root/agentic/pilot.launch` with that peer in `instance`. Its Continuity lives on the receiving instance. Capacity Pilot plans execute locally. See the [remote instance contract](../templates/instance/root/agentic/document/remote_instances.md) for request addressing, provenance and partial results.
+
 #### Establish an authorized relationship.
 
 On both instances, establish an identity if not already configured, exchange the instance name, public signing key and HTTPS address. Example from the security specification, using placeholders and a POSIX shell function:
@@ -1547,7 +1632,7 @@ The repository contains a Go execution engine, native architectural operations, 
   <img alt="Three distinct statuses: implemented mechanisms, designs under development, and research hypotheses." src="assets/readme/05-explore/aa02-status.svg">
 </picture>
 
-An implemented mechanism has source code. Its validation requires observations, tests and a defined scope. An architectural design may be coherent without yet being implemented. The situated experience mechanism described in Part II is a proposed design; it is not an available memory service. Collective learning and improved cognitive performance are research hypotheses.
+The supplied instance implements Prompt Matter composition, situated memory, Requirements, distributed semantic discovery and formal reasoning resources. Each mechanism has its own contracts and validation scope. Collective learning and improved cognitive performance remain research hypotheses.
 
 The repository includes architectural tests and an [agentic contract coverage check](../templates/instance/root/agentic/code/agentic_core_python/tests/contract/test_zz_coverage.py). These are entry points for inspecting validation, not a blanket claim of correctness. Report the exact revision, environment, test scope and results when evaluating Brique.
 
@@ -1586,7 +1671,7 @@ This interpretation can be placed in dialogue with Edwin Hutchins, *Cognition in
   <img alt="The same model encounters an initial world, a world with experience, and a world enriched by a new Capacity." src="assets/readme/05-explore/ac01-same-model.svg">
 </picture>
 
-Can an activity become more effective through the evolution of the world it inhabits, without changing the model that carries its cognition? Compare worlds with the same model version, inference configuration and initial task conditions. An enriched world may help, hinder or leave performance unchanged; the outcome must be measured.
+Compare worlds with the same model version, inference configuration and initial task conditions. Vary prompt composition, semantic vocabulary, memory, formal reasoning resources, delegation or access to other instances. Use the Continuity journal to examine the course of the activity and configured Traces to observe executions and Responses. Measure whether the difference helps, hinders or leaves outcomes unchanged.
 
 #### How does architectural organization affect cognition?
 
@@ -1608,7 +1693,7 @@ Investigate whether persistent orientation, projections, specialized Pilots and 
   <img alt="A proposed experience and an authorized architectural addition enrich a later world." src="assets/readme/05-explore/ac04-learning.svg">
 </picture>
 
-Experience and reflexivity offer distinct forms of enrichment. An experience may preserve a relevant observation; an authorized architectural contribution may introduce new knowledge, a transformation or a cognitive disposition. Neither implies model training. The proposed memory mechanism must first be implemented and validated. Learning at the level of the world is a hypothesis about reuse and transfer, not an assertion of autonomous or guaranteed improvement.
+An experience can preserve a relevant observation. An authorized architectural contribution can introduce new knowledge, a transformation or a cognitive disposition. An experiment can keep model weights fixed and test whether later activities reuse these resources or transfer understanding to new tasks.
 
 #### Make the properties experimentally observable.
 
@@ -1628,7 +1713,7 @@ A possible factorial design separates the effects of memory and reflexive enrich
 
 Use identical starting snapshots, repeat tasks with independent runs, record model and configuration, and distinguish learning on repeated tasks from transfer to unseen tasks. Keep evaluation criteria independent of the tested activity. If architectural enrichment uses an additional architect model, record its inference costs, human review and time as part of the treatment. Record task success, repeated errors, inference tokens, wall time, transformation costs, reuse, and unauthorized effects. Preserve failed trials and uncertainty. Compare distributions rather than a single favorable run.
 
-This is a proposed protocol, not a completed benchmark. The memory-dependent conditions cannot be evaluated on the present implementation without adding the proposed mechanism.
+This protocol proposes conditions to compare. For a memory condition, record which memories were available, which the activity encountered or recalled, and whether it used them in its decisions.
 
 #### Brique can become the environment for experimenting with Brique.
 
@@ -1658,6 +1743,8 @@ Start from the responsibility you want to understand:
 #### Contribute to the world.
 
 Brique is open source under the [Apache License 2.0](../LICENSE); see also [NOTICE](../NOTICE). Contributions can take the form of conceptual clarification, architectural resources, code, experiments or observations. Use the repository to inspect and discuss changes. Distinguish proposed understanding from validated decisions, and provide evidence for changes to implemented behavior.
+
+For changes to this guide, edit `docs/guide.md`, run `npm run docs:build` and include the regenerated `docs/index.html`. Use `npm run docs:build -- --check` to verify that the published HTML matches its source.
 
 #### The world remains open.
 
