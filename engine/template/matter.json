@@ -1,5 +1,5 @@
 {
-  "_comment": "Canonical matter descriptor template (matter/<id>/matter.json). Documents every field the MatterLoop reads from the brique section, and what is opaque to the engine.",
+  "_comment": "Canonical matter descriptor template (matter/<id>.matter.json). Documents every field the MatterLoop reads from the brique section, and what is opaque to the engine.",
 
   "brique": {
     "_comment": "Required. The only section the MatterLoop reads from disk. Everything else is opaque to the engine.",
@@ -8,7 +8,7 @@
     "_kind_note": "Optional. The engine stamps 'matter' automatically when absent. Always 'matter' for matter descriptors.",
 
     "substance_mode": "brique",
-    "_substance_mode_note": "Required in practice. Accepted values: 'brique' (engine manages a local data.bin file — the only mode that supports inline or leased read/write), 'wrapper' (substance is delegated to an external wrapper — requires wrapper_name), 'ext_ref' (substance lives at an external URL or API — functional.external_retrieval.ext_ref describes how to fetch it), 'physical' (substance comes from a physical device — functional.external_retrieval.physical describes acquisition). The engine uses substance_mode to route matter.read and matter.write.",
+    "_substance_mode_note": "Required in practice. Accepted values: 'brique' (engine manages a local substance file (matter/<id>.<format>, extension data when functional.format is absent) — the only mode that supports inline or leased read/write), 'wrapper' (substance is delegated to an external wrapper — requires wrapper_name), 'ext_ref' (substance lives at an external URL or API — functional.external_retrieval.ext_ref describes how to fetch it), 'physical' (substance comes from a physical device — functional.external_retrieval.physical describes acquisition). The engine uses substance_mode to route matter.read and matter.write.",
 
     "wrapper_name": "",
     "_wrapper_name_note": "Required when substance_mode is 'wrapper'. Must match a wrapper_name declared in context.json engine_config.execution.wrappers. Empty for all other modes.",
@@ -17,7 +17,7 @@
     "_revision_note": "Engine-owned. Initialized on creation and advanced strictly on every committed mutation, even if the wall clock stalls or moves backward. Never set or patch it manually; use expected_revision when a mutation must be conditional.",
 
     "substance_type": "text",
-    "_substance_type_note": "Optional. Tells matter.read how to serialize data.bin content. Accepted values: 'text' (content is UTF-8 text — serialized as a plain JSON string), 'binary' (content is arbitrary bytes — serialized as base64). Defaults to 'text' when absent. Declare the specific format (markdown, json, png, etc.) in functional if needed — the engine does not read it.",
+    "_substance_type_note": "Optional. Tells matter.read how to serialize the content of the substance file. Accepted values: 'text' (content is UTF-8 text — serialized as a plain JSON string), 'binary' (content is arbitrary bytes — serialized as base64). Defaults to 'text' when absent. Declare the specific format (markdown, json, png, etc.) in functional if needed — the engine does not read it.",
 
     "substance_framing": "bytes",
     "_substance_framing_note": "Optional. Accepted values: 'bytes' (default) or 'lines'. In lines mode the engine only understands LF-delimited record boundaries; it never parses JSON, JSONL, CSV, or any other business format. Non-empty line-framed substance and every appended block must end with LF.",
@@ -37,7 +37,7 @@
   },
 
   "functional": {
-    "_comment": "How this matter works, never what it is (that belongs in 'objective'). Completely opaque to the engine. Describe business semantics, schema refs, and retrieval config here. No field in this section is read by MatterLoop during normal operation.",
+    "_comment": "How this matter works, never what it is (that belongs in 'objective'). Opaque to the engine except format, which names the extension of the substance file. Describe business semantics, schema refs, and retrieval config here.",
 
     "format": "md",
     "_format_note": "Optional. Describes the specific format of the substance content (e.g. 'md', 'json', 'png', 'mp4', 'csv'). Also used by the engine as the payload file extension (<matter_id>.<format>) — pair with substance_type in brique section for serialization.",

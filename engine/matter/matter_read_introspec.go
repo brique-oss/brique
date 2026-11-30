@@ -493,7 +493,7 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 // capMatterRead
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_read.json
+// - engine/matter/capacity/matter.read.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -583,7 +583,7 @@ func (l *MatterLoop) capMatterRead(msg circulation.Message) {
 // capMatterExists
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_exists.json
+// - engine/matter/capacity/matter.exists.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -607,7 +607,7 @@ func (l *MatterLoop) capMatterExists(msg circulation.Message) {
 // capMatterReadBatch
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_read_batch.json
+// - engine/matter/capacity/matter.read_batch.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -701,7 +701,7 @@ func (l *MatterLoop) capMatterReadBatch(msg circulation.Message) {
 // capStructureRead
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_read.json
+// - engine/matter/capacity/structure.read.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.

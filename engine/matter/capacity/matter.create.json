@@ -51,7 +51,7 @@
       },
       "effects": {
         "matter_descriptor": "A new local matter.json is written.",
-        "matter_substance": "A brique-managed data.bin may be created when the selected substance mode allows payload materialization.",
+        "matter_substance": "A brique-managed substance file (matter/<id>.<format>, extension data when functional.format is absent) may be created when the selected substance mode allows payload materialization.",
         "catalog": "The local matter catalog gains a new entry."
       },
       "transformation_contract": {
@@ -59,7 +59,7 @@
         "invariants": [
           "If matter_id is omitted, the capacity generates a fresh local matter identifier.",
           "When any canonical section is omitted, the engine adds it as an object so ordinary created descriptors remain eligible for meaning.rebuild and meaning.query.",
-          "When the resulting matter uses brique substance mode, the create path always leaves a local data.bin file present, either populated from payload or empty.",
+          "When the resulting matter uses brique substance mode, the create path always leaves a local substance file (matter/<id>.<format>, extension data when functional.format is absent) present, either populated from payload or empty.",
           "The descriptor records engine-owned substance_size_bytes and, for lines framing, substance_line_count without interpreting the business format.",
           "When the resulting matter does not use brique substance mode, payload materialization is refused."
         ],

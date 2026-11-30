@@ -73,7 +73,7 @@
       },
       "effects": {
         "matter_descriptor": "matter.json may be rewritten.",
-        "matter_substance": "data.bin may be replaced inline or via an HTTP lease when the matter stays in brique mode.",
+        "matter_substance": "The substance file (matter/<id>.<format>, extension data when functional.format is absent) may be replaced inline or via an HTTP lease when the matter stays in brique mode.",
         "subscriptions": "Local brique subscribers may be notified after a successful commit."
       },
       "transformation_contract": {

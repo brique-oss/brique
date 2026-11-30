@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "meaning.query",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_sqlite.go",
+    "file": "engine/reflexive/reflexive_meaning_query.go",
     "function": "capSQLiteMeaningQuery"
   },
   "objective": {
@@ -33,7 +33,7 @@
           },
           "limit": {
             "type": "integer",
-            "_comment": "Optional maximum number of results to return. Values above 1000 are clamped to 1000."
+            "_comment": "Optional maximum number of results to return. Defaults to 50; values above 1000 are clamped to 1000."
           },
           "offset": {
             "type": "integer",
@@ -49,7 +49,7 @@
         "payload": {
           "result": {
             "type": "array",
-            "_comment": "Matching projected elements. Each item: { element_kind (string — e.g. capacity, document, schema), name (string — element name within its context), ctx_id (string — absolute context path such as /root/workspace) }. The projection returns identity fields only; use read.meaning to retrieve full descriptor sections."
+            "_comment": "Matching projected elements. Each item: { element_id (string — the engine identity ctx:<ctx_id>:<element_type>:<name>), ctx_id (string — absolute context path such as /root/workspace), element_type (string — e.g. capacity, document, schema, matter, structure), name (string — element name within its context) }. The projection returns identity fields only; use read.meaning to retrieve full descriptor sections. The filter parameter element_kind selects on element_type."
           }
         }
       },

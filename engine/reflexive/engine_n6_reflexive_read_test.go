@@ -29,7 +29,7 @@ func TestEngine_N6_REF_11_ReadStructure(t *testing.T) {
 	h := newEngineN6Harness(t)
 
 	invalidResp := callN6Reflexive(t, h, n6WorkspaceID, "n6-read-structure-invalid-scope", "read.structure", map[string]any{
-		configuration.KeyScope: "chart_fr/editorial",
+		circulation.KeyScope: "chart_fr/editorial",
 	})
 	if invalidResp.Status != circulation.ValueStatusError || invalidResp.Error == nil || invalidResp.Error.Code != circulation.ValueCodeInvalid {
 		t.Fatalf("read.structure invalid nested scope should fail: %#v", invalidResp)
@@ -228,7 +228,7 @@ func TestEngine_N6_REF_20_ReadStructureScopeAndParamNormalization(t *testing.T) 
 	h := newEngineN6Harness(t)
 
 	notFoundResp := callN6Reflexive(t, h, n6WorkspaceID, "n6-read-structure-scope-not-found", "read.structure", map[string]any{
-		configuration.KeyScope: "does_not_exist",
+		circulation.KeyScope: "does_not_exist",
 	})
 	if notFoundResp.Status != circulation.ValueStatusError || notFoundResp.Error == nil || notFoundResp.Error.Code != circulation.ValueCodeNotFound {
 		t.Fatalf("read.structure missing scope should fail not_found: %#v", notFoundResp)

@@ -12,17 +12,25 @@
   "functional": {
     "#root": {
       "role": "Return only active React UIs whose Context is readable by the current admission.",
-      "inputs": { "params": {} },
+      "inputs": {
+        "params": {}
+      },
       "outputs": {
         "payload": {
-          "result": "array of {contextPath, uiName, url}, sorted by logical coordinate"
+          "result": {
+            "type": "array",
+            "_comment": "Each item { contextPath, uiName, url }, sorted by logical coordinate."
+          }
         }
       },
-      "invariants": [
-        "The static Spark catalog grants no access.",
-        "Internal editor UIs and inactive Contexts are absent.",
-        "No filesystem path is returned."
-      ]
+      "transformation_contract": {
+        "morphing": "The active UIs of the instance become the list of those whose Context the caller may read.",
+        "invariants": [
+          "The static Spark catalog grants no access.",
+          "Internal editor UIs and inactive Contexts are absent.",
+          "No filesystem path is returned."
+        ]
+      }
     }
   },
   "subjective": {}

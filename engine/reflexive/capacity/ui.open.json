@@ -14,18 +14,38 @@
       "role": "Resolve a logical UI coordinate without creating a session or triggering a build.",
       "inputs": {
         "params": {
-          "contextPath": "canonical logical Context path under /root",
-          "uiName": "exact UI name"
+          "contextPath": {
+            "type": "string",
+            "_comment": "Required. Canonical logical Context path under /root."
+          },
+          "uiName": {
+            "type": "string",
+            "_comment": "Required. Exact UI name."
+          }
         }
       },
       "outputs": {
-        "payload": "{contextPath, uiName, url}"
+        "payload": {
+          "contextPath": {
+            "type": "string"
+          },
+          "uiName": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "_comment": "Relative to the current instance origin."
+          }
+        }
       },
-      "invariants": [
-        "The Context must be active and readable by the admitted caller.",
-        "The URL is relative to the current instance origin.",
-        "No session or build is created."
-      ]
+      "transformation_contract": {
+        "morphing": "A logical UI coordinate becomes the URL of that active UI on this instance.",
+        "invariants": [
+          "The Context must be active and readable by the admitted caller.",
+          "The URL is relative to the current instance origin.",
+          "No session or build is created."
+        ]
+      }
     }
   },
   "subjective": {}

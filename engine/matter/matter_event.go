@@ -466,7 +466,7 @@ func (l *MatterLoop) getSub(matterID, subID string) (MatterSubscription, bool) {
 // capMatterSubscribe
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_subscribe.json
+// - engine/matter/capacity/matter.subscribe.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -674,7 +674,7 @@ func (l *MatterLoop) capMatterSubscribe(msg circulation.Message) {
 // capMatterUnsubscribe
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_unsubscribe.json
+// - engine/matter/capacity/matter.unsubscribe.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.

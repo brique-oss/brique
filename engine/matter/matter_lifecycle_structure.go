@@ -53,7 +53,7 @@ import (
 // capStructureCreate
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_create.json
+// - engine/matter/capacity/structure.create.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -161,7 +161,7 @@ func (l *MatterLoop) capStructureCreate(msg circulation.Message) {
 // capStructureDelete
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_delete.json
+// - engine/matter/capacity/structure.delete.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -209,7 +209,7 @@ func (l *MatterLoop) capStructureDelete(msg circulation.Message) {
 // capStructureClone
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_clone.json
+// - engine/matter/capacity/structure.clone.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -388,7 +388,7 @@ func (l *MatterLoop) capStructureClone(msg circulation.Message) {
 // capStructureDerive
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_derive.json
+// - engine/matter/capacity/structure.derive.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.

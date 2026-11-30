@@ -491,7 +491,7 @@ func TestReflexiveRead_N1_RRD_04_CapReadStructure(t *testing.T) {
 		Kind: circulation.ValueKindIntention,
 		Intention: circulation.Intention{
 			IntentionID: "i-struct-bad-scope",
-			Params:      map[string]any{configuration.KeyScope: "a/b"},
+			Params:      map[string]any{circulation.KeyScope: "a/b"},
 		},
 	})
 	m := recvReflexiveReadMsg(t, commCh, "read.structure bad scope")

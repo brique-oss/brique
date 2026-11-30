@@ -3,7 +3,7 @@
     "_comment": "Engine-native control-channel capacity. Not dispatched by ReflexiveLoop family routing — routed directly to the addressed context's control channel (to.type=\"control\") and handled by ContextLoop.run/RestartChildren.",
     "cap_name": "context.restart",
     "family": "control",
-    "file": "engine/context/context_loop.go",
+    "file": "engine/context/context_children.go",
     "function": "RestartChildren"
   },
   "objective": {
@@ -16,7 +16,7 @@
       "inputs": {
         "params": {
           "child": {
-            "type": "string | array of strings",
+            "type": "string | array",
             "required": true,
             "_comment": "Required. Name of the direct child context to restart, or an array of such names (single path segments). Each must already be loaded — use context.start for a child that has never run. Blank array entries are dropped."
           }

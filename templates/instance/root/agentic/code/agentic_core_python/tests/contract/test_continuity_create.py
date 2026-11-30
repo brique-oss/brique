@@ -21,7 +21,7 @@ class ContinuityCreateContract(CapacityContract):
         self.assertEqual(out, {"continuity_id": "c1", "created": True})
 
     @covers("A valid continuity always has exactly one associated mailbox.", "A valid continuity always has exactly one associated runtime.",
-            "initial_intention is present at creation.", "current_intention initially equals initial_intention.",
+            "initial_intention is present at creation.", "current_intention initially equals initial_intention, unless a succession",
             "pilot_ref is present at creation.", "The journal initially holds only the cognitive frame line.",
             "The first line of the journal is the cognitive frame, copied from its Matter at creation (kind framework);", "runtime initially has status idle.",
             "runtime initially has no run_id.", "runtime initially has no current_message_id.",

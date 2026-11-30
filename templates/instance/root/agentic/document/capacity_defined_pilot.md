@@ -152,7 +152,7 @@ A sub-continuity is not a separate mechanism: a pilot (Matter or plan) opens it 
 
 - Nested values resolve their references: `$item` (whole object), `$input.doc`, nested objects, literals.
 - `>for_each` returns `{ items: [payload…] }`, with a concurrency `limit`.
-- `$item_index` is rejected by the engine despite its documentation: the design does not depend on it, the key of a step is a content fingerprint.
+- The index of an iteration is `$index` (`$item_index` does not exist; the DSL reference said so by mistake and is corrected): the design does not depend on it, the key of a step is a content fingerprint.
 
 ## Invariants
 

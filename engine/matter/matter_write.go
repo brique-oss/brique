@@ -50,7 +50,7 @@ var errWriteLeaseStale = errors.New("write lease revision mismatch")
 // capMatterWrite
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_write.json
+// - engine/matter/capacity/matter.write.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -804,7 +804,7 @@ func (l *MatterLoop) finalizeWriteLeaseAfterUpload(lz *lease, nBytes int64) (int
 // capStructurePatch
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/structure_patch.json
+// - engine/matter/capacity/structure.patch.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.

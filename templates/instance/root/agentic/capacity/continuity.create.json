@@ -26,6 +26,22 @@
           },
           "parent_id": {
             "type": "string"
+          },
+          "current_intention": {
+            "type": "any",
+            "_comment": "Optional. Given by a succession: the current intention of the predecessor, carried over. Absent or null: the initial_intention."
+          },
+          "predecessor_id": {
+            "type": "string",
+            "_comment": "Optional. Given by a succession (continuity.succeed): the continuity this one continues."
+          },
+          "lineage_id": {
+            "type": "string",
+            "_comment": "Optional, with predecessor_id. The lineage of the predecessor; absent, the predecessor_id. A plain creation starts a new lineage: its own id."
+          },
+          "generation": {
+            "type": "integer",
+            "_comment": "Optional, default 1. A positive integer: the rank of this continuity in its lineage, given by a succession."
           }
         }
       },
@@ -74,7 +90,7 @@
           "A valid continuity always has exactly one associated mailbox.",
           "A valid continuity always has exactly one associated runtime.",
           "initial_intention is present at creation.",
-          "current_intention initially equals initial_intention.",
+          "current_intention initially equals initial_intention, unless a succession carries the current_intention of its predecessor.",
           "pilot_ref is present at creation.",
           "The journal initially holds only the cognitive frame line.",
           "The first line of the journal is the cognitive frame, copied from its Matter at creation (kind framework); a missing or empty frame refuses the creation before any effect.",
@@ -302,7 +318,7 @@
                           "role": "Construct the canonical initial values for the continuity header, mailbox, and runtime, and the Matter IDs of the continuity, its journal, mailbox, and runtime.",
                           "transformation_contract": {
                             "invariants": [
-                              "continuity_state carries initial_intention and matching current_intention.",
+                              "continuity_state carries initial_intention and current_intention (initial_intention, or the one a succession gives).",
                               "continuity_state carries pilot_ref.",
                               "continuity_state carries journal_ref and no messages.",
                               "mailbox_state continuity_id matches continuity_id.",
@@ -322,7 +338,7 @@
                 "role": "Validate the requested identity, pilot, founding intention, and optional relations and construct the initial states of the continuity header, mailbox, and runtime, and the identifier of the empty journal.",
                 "transformation_contract": {
                   "invariants": [
-                    "current_intention equals initial_intention.",
+                    "current_intention equals initial_intention, or the current_intention given by a succession.",
                     "children starts empty.",
                     "The journal starts empty.",
                     "mailbox entries starts empty.",

@@ -1,7 +1,10 @@
 {
   "brique": {
     "cap_name": "trace.user",
-    "_comment": "Native engine capability owned by the Trace family. Wrapper/runtime metadata fields do not apply here."
+    "_comment": "Native engine capability owned by the Trace family. Wrapper/runtime metadata fields do not apply here.",
+    "family": "trace",
+    "file": "engine/trace/trace_loop.go",
+    "function": "handleUserTraceIntention"
   },
   "objective": {
     "name": "trace.user",

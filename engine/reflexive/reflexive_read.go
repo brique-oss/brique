@@ -313,7 +313,7 @@ func (l *ReflexiveLoop) capReadStructure(msg circulation.Message) {
 	compact := false
 
 	if in.Params != nil {
-		if s, ok := in.Params[configuration.KeyScope].(string); ok {
+		if s, ok := in.Params[circulation.KeyScope].(string); ok {
 			scope = strings.Trim(strings.TrimSpace(s), "/")
 		}
 		if v, ok := anyToInt(in.Params[configuration.KeyDepth]); ok {

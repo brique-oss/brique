@@ -31,8 +31,6 @@ import (
 // -----------------------------
 
 type CommCfg struct {
-	Trust           map[string]any
-	Scope           map[string]any
 	Ifaces          []InterfaceCfg
 	WrapperBoundary []string
 
@@ -127,8 +125,6 @@ type InterfaceCfg struct {
 // Inputs:
 // - engineCfg map[string]any.
 // - config keys read directly:
-//   - `configuration.KeyTrust`
-//   - `configuration.KeyScope`
 //   - `configuration.KeyInterfaces`
 //   - per-interface: `configuration.KeyIntName`, `configuration.KeyIntType`, `configuration.KeyIntDriver`, `configuration.KeyIntConfig`
 //   - `configuration.KeyWrapBound`
@@ -143,8 +139,6 @@ type InterfaceCfg struct {
 
 func ParseCommCfg(engineCfg map[string]any) CommCfg {
 	cfg := CommCfg{
-		Trust:           map[string]any{},
-		Scope:           map[string]any{},
 		Ifaces:          []InterfaceCfg{},
 		WrapperBoundary: []string{},
 		AllowedScatter:  map[string]map[string]bool{},
@@ -167,13 +161,6 @@ func ParseCommCfg(engineCfg map[string]any) CommCfg {
 	}
 	cfg.BrowserBridge, cfg.BrowserBridgeError = parseBrowserBridgeCfg(engineCfg[configuration.KeyBrowserBridge])
 
-	// trust / scope
-	if t, ok := engineCfg[configuration.KeyTrust].(map[string]any); ok && t != nil {
-		cfg.Trust = t
-	}
-	if s, ok := engineCfg[configuration.KeyScope].(map[string]any); ok && s != nil {
-		cfg.Scope = s
-	}
 	// interfaces[]
 	if arr, ok := engineCfg[configuration.KeyInterfaces].([]any); ok && arr != nil {
 		out := make([]InterfaceCfg, 0, len(arr))

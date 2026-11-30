@@ -25,12 +25,6 @@ import (
 func TestParseCommCfg_N0_CMCFG_01_DefaultsOnNil(t *testing.T) {
 	cfg := ParseCommCfg(nil)
 
-	if cfg.Trust == nil || len(cfg.Trust) != 0 {
-		t.Fatalf("default Trust should be empty map")
-	}
-	if cfg.Scope == nil || len(cfg.Scope) != 0 {
-		t.Fatalf("default Scope should be empty map")
-	}
 	if len(cfg.Ifaces) != 0 || len(cfg.WrapperBoundary) != 0 {
 		t.Fatalf("default slices should be empty")
 	}
@@ -39,26 +33,6 @@ func TestParseCommCfg_N0_CMCFG_01_DefaultsOnNil(t *testing.T) {
 	}
 	if cfg.MaxScatterItems != 0 {
 		t.Fatalf("default MaxScatterItems = %d, want 0", cfg.MaxScatterItems)
-	}
-}
-
-func TestParseCommCfg_N0_CMCFG_02_03_TrustScopeParsing(t *testing.T) {
-	trust := map[string]any{"mode": "strict"}
-	scope := map[string]any{"internal": true}
-	cfg := ParseCommCfg(map[string]any{
-		configuration.KeyTrust: trust,
-		configuration.KeyScope: scope,
-	})
-	if cfg.Trust["mode"] != "strict" || cfg.Scope["internal"] != true {
-		t.Fatalf("trust/scope parsing failed: %#v %#v", cfg.Trust, cfg.Scope)
-	}
-
-	cfgInvalid := ParseCommCfg(map[string]any{
-		configuration.KeyTrust: "bad",
-		configuration.KeyScope: 123,
-	})
-	if len(cfgInvalid.Trust) != 0 || len(cfgInvalid.Scope) != 0 {
-		t.Fatalf("invalid trust/scope types should keep defaults")
 	}
 }
 

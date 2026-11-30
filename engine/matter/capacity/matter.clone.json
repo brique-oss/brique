@@ -72,7 +72,7 @@
         ],
         "success": [
           "On success, matter.clone returns ok=true, the source_matter_id, and the concrete target_matter_id.",
-          "Successful cloning writes a new target matter descriptor, registers the target in the local catalog, and reproduces a brique-mode data.bin when applicable."
+          "Successful cloning writes a new target matter descriptor, registers the target in the local catalog, and reproduces the brique-mode substance file (matter/<id>.<format>, extension data when functional.format is absent) when applicable."
         ],
         "failure": [
           "The capacity fails when source_matter_id is missing.",

@@ -55,10 +55,39 @@
             "type": "integer",
             "_comment": "Update duration in milliseconds."
           },
-          "sync_counts": {
-            "type": "object",
-            "_comment": "Only with sync: contexts_visited, directories_scanned, directories_skipped, added, changed, removed, unchanged, verify and duration_ms are returned at the payload top level instead of updated_elements_count."
-          }
+          "contexts_visited": {
+            "type": "integer",
+            "_comment": "Only with sync: Contexts walked."
+          },
+          "directories_scanned": {
+            "type": "integer",
+            "_comment": "Only with sync."
+          },
+          "directories_skipped": {
+            "type": "integer",
+            "_comment": "Only with sync."
+          },
+          "added": {
+            "type": "integer",
+            "_comment": "Only with sync: elements newly indexed."
+          },
+          "changed": {
+            "type": "integer",
+            "_comment": "Only with sync: elements re-indexed."
+          },
+          "removed": {
+            "type": "integer",
+            "_comment": "Only with sync: elements dropped from the index."
+          },
+          "unchanged": {
+            "type": "integer",
+            "_comment": "Only with sync."
+          },
+          "verify": {
+            "type": "boolean",
+            "_comment": "Only with sync: the verify option the pass ran with."
+          },
+          "_sync_note": "With sync, the payload is these counters and duration_ms, at its top level, instead of updated_elements_count, failed_count, failed_elements and affected_vocab_paths."
         }
       },
       "effects": {

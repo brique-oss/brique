@@ -59,7 +59,7 @@
       },
       "effects": {
         "matter_descriptor": "A new derived matter descriptor is written.",
-        "matter_substance": "A brique-managed data.bin may be created when the selected substance mode allows payload materialization.",
+        "matter_substance": "A brique-managed substance file (matter/<id>.<format>, extension data when functional.format is absent) may be created when the selected substance mode allows payload materialization.",
         "catalog": "The local matter catalog gains the derived matter."
       },
       "transformation_contract": {

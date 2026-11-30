@@ -8,7 +8,7 @@
     "_kind_note": "Required. Always 'structure'. The engine stamps this automatically when absent, but it must be explicitly set.",
 
     "revision": 1,
-    "_revision_note": "Managed by the engine. Set to 1 on creation. The engine increments this value (as a Unix nanosecond timestamp) on every structure.patch commit. Do not set or modify manually."
+    "_revision_note": "Engine-owned. Set on creation to the current Unix time in nanoseconds and advanced strictly on every structure.patch commit, even if the wall clock stalls or moves backward. Never set or patch it manually; use expected_revision when a patch must be conditional."
   },
 
   "objective": {

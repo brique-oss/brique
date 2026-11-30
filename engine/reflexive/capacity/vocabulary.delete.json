@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "vocabulary.delete",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_sqlite.go",
+    "file": "engine/reflexive/reflexive_vocabulary.go",
     "function": "capSQLiteVocabularyDeletePath"
   },
   "objective": {

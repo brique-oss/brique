@@ -27,8 +27,6 @@ const (
 	KeyCtxVersion    = "ctx_version"
 
 	// comm loop
-	KeyTrust                 = "trust"
-	KeyScope                 = "scope"
 	KeyInterfaces            = "interfaces"
 	KeyIngressBuffer         = "ingress_buffer"
 	KeyEgressBuffer          = "egress_buffer"

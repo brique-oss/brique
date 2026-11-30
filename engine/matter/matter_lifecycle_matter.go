@@ -276,7 +276,7 @@ func writeEmptyFileAtomic(dst string) error {
 // capMatterCreate
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_create.json
+// - engine/matter/capacity/matter.create.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -501,7 +501,7 @@ func (l *MatterLoop) capMatterCreate(msg circulation.Message) {
 // capMatterDelete
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_delete.json
+// - engine/matter/capacity/matter.delete.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -619,7 +619,7 @@ func (l *MatterLoop) capMatterDelete(msg circulation.Message) {
 // capMatterClone
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_clone.json
+// - engine/matter/capacity/matter.clone.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.
@@ -931,7 +931,7 @@ func (l *MatterLoop) capMatterClone(msg circulation.Message) {
 // capMatterDerive
 //
 // External interaction contract source of truth:
-// - engine/matter/capacity/matter_derive.json
+// - engine/matter/capacity/matter.derive.json
 //
 // Keep this header minimal.
 // Update the capacity descriptor when external behavior changes.

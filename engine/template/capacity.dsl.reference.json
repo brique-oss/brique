@@ -39,7 +39,7 @@
     "@capacity": "/root/ctx/cap.name | @ext_<principal_id>:/ctx/cap | $input.<field> | $alias",
     "_capacity_note": "Required.",
     "to_type": "user",
-    "_to_type_note": "Optional. The family the target capacity belongs to. Defaults to 'user' when absent — omit this field entirely when invoking a user-defined capacity (one that appears under a context's capacity/ directory). Set explicitly to 'reflexive', 'matter', 'execution', or 'control' to invoke an engine-native capacity by the same @capacity address form, e.g. @capacity: '/root/ctx/matter.create' with to_type: 'matter', or @capacity: '/root/ctx/context.start' with to_type: 'control'. The engine performs no other lookup to guess the family — an engine capacity invoked with the wrong or default to_type resolves to a nonexistent user capacity and fails with unknown_cap.",
+    "_to_type_note": "Optional. The family the target capacity belongs to. Defaults to 'user' when absent — omit this field entirely when invoking a user-defined capacity (one that appears under a context's capacity/ directory). Set explicitly to 'reflexive', 'matter', 'execution', 'control' or 'trace' (trace.user) to invoke an engine-native capacity by the same @capacity address form, e.g. @capacity: '/root/ctx/matter.create' with to_type: 'matter', or @capacity: '/root/ctx/context.start' with to_type: 'control'. The engine performs no other lookup to guess the family — an engine capacity invoked with the wrong or default to_type resolves to a nonexistent user capacity and fails with unknown_cap.",
     "with": {
       "_comment": "Optional. All values are resolved as runtime refs or passed as literals. Supported keys:",
       "<param_name>": "$input.<field> | $alias.payload.<field> | <literal>",
@@ -80,7 +80,7 @@
   ">parallel": {
     "_comment": "Execute all items concurrently. All branches share the parent alias scope at start. Aliases produced by successful branches are merged back into the parent scope after all branches complete. Returns { items: [ { status, payload, error }, ... ] } — one entry per branch in order. Fails on the first branch that returns an error (other branches still run to completion).",
     "limit": 4,
-    "_limit_note": "Optional. Maximum concurrent branches. Must be >= 0. When 0 or absent, all branches run fully concurrently.",
+    "_limit_note": "Optional. Maximum concurrent branches. Must be >= 0. When 0 or absent, at most 128 branches run at once (all of them when there are fewer); an explicit positive limit is respected as written.",
     "items": [
       { "_comment": "Each item is a DSL node object." }
     ]
@@ -135,9 +135,9 @@
     "collection": "$input.items | $alias.payload.list",
     "_collection_note": "Required. Must resolve to a JSON array.",
     "as": "item",
-    "_as_note": "Required. Alias name for the current element. Inside >do: '$item' is the element, '$item_index' is its zero-based index.",
+    "_as_note": "Optional and informative: the engine always binds the current element to '$item' and its zero-based index to '$index' inside >do, whatever this says; give 'item' or omit it. Any other name is not bound.",
     "limit": 3,
-    "_limit_note": "Optional. Maximum concurrent iterations. Must be >= 0. When 0 or absent, all items run concurrently.",
+    "_limit_note": "Optional. Maximum concurrent iterations. Must be >= 0. When 0 or absent, at most 128 iterations run at once (all of them when there are fewer); an explicit positive limit is respected as written.",
     "on_error": "fail",
     "_on_error_note": "Optional. Accepted values: 'fail' (default — stops on first iteration error), 'continue' (skips failed iterations, continues with remaining items).",
     ">do": { "_comment": "Required. A single DSL node object executed for each item." }
@@ -232,7 +232,7 @@
         ">do": {
           "invoke": {
             "@capacity": "/root/ctx/process",
-            "with": { "item": "$item", "index": "$item_index" },
+            "with": { "item": "$item", "index": "$index" },
             "as": "item_result"
           }
         }
