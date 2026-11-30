@@ -45,6 +45,9 @@ func accessLines(policy trust.Policy) map[string][]string {
 		for _, key := range principal.SigningKeys {
 			lines = append(lines, fmt.Sprintf("key %s %s", key.KeyID, key.Status))
 		}
+		for _, peer := range principal.Send {
+			lines = append(lines, "allow send @ext_"+peer) // a right too: diff shows it, apply installs its change
+		}
 		for _, scopeID := range principal.ScopeIDs {
 			if scope := scopes[scopeID]; scope != nil {
 				lines = append(lines, setLines("allow", scope.Allow)...)

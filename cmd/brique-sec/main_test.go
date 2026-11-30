@@ -465,3 +465,66 @@ func TestTLSCommandsMakeTheHTTPSInterfaceWork(t *testing.T) {
 		t.Fatal("private material was printed")
 	}
 }
+
+// A restricted wrapper calls another instance only with send on that peer (SECURITY.md §3.11).
+func TestSendLetsALocalPrincipalCallAPeer(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "security")
+	public, _, _ := ed25519.GenerateKey(nil)
+	key := base64.RawURLEncoding.EncodeToString(public)
+	mustOK(t, dir, "init", "--instance", "prod-a")
+	mustOK(t, dir, "principal", "add", "alice", "--kind", "instance", "--key", key)
+	mustOK(t, dir, "principal", "add", "local.pilot", "--kind", "local")
+	if out := mustOK(t, dir, "simulate", "local.pilot", "send", "@ext_alice"); !strings.HasPrefix(out, "DENIED") {
+		t.Fatalf("no send yet:\n%s", out)
+	}
+	mustOK(t, dir, "grant", "add", "local.pilot", "send", "@ext_alice")
+	if out := mustOK(t, dir, "simulate", "local.pilot", "send", "@ext_alice"); !strings.HasPrefix(out, "ALLOWED") || !strings.Contains(out, "right no. 1") {
+		t.Fatalf("simulate send:\n%s", out)
+	}
+	if out := mustOK(t, dir, "grant", "list", "local.pilot"); !strings.Contains(out, "1. send @ext_alice") {
+		t.Fatalf("grant list:\n%s", out)
+	}
+	if out := mustOK(t, dir, "apply"); !strings.Contains(out, "installed") {
+		t.Fatalf("apply:\n%s", out)
+	}
+	for _, args := range [][]string{
+		{"grant", "add", "alice", "send", "@ext_alice"},        // an instance never holds send
+		{"grant", "add", "local.pilot", "send", "@ext_nobody"}, // not a principal
+		{"grant", "add", "local.pilot", "send", "/root/x"},     // not a peer
+		{"simulate", "local.pilot", "send", "/root/x"},         // not a peer
+	} {
+		before := mustOK(t, dir, "grant", "list", "local.pilot")
+		if _, _, code := sec(t, dir, args...); code == 0 {
+			t.Fatalf("brique-sec %v must fail", args)
+		}
+		if after := mustOK(t, dir, "grant", "list", "local.pilot"); after != before {
+			t.Fatalf("a refused grant must leave the source unchanged:\n%s\n%s", before, after)
+		}
+	}
+}
+
+// Granting or withdrawing send is a change of access: diff shows it and apply installs it, so that a
+// withdrawal is never left out of the active generation.
+func TestSendIsAChangeOfAccess(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "security")
+	public, _, _ := ed25519.GenerateKey(nil)
+	mustOK(t, dir, "init", "--instance", "prod-a")
+	mustOK(t, dir, "principal", "add", "alice", "--kind", "instance", "--key", base64.RawURLEncoding.EncodeToString(public))
+	mustOK(t, dir, "principal", "add", "local.pilot", "--kind", "local")
+	mustOK(t, dir, "grant", "add", "local.pilot", "read", "/root/nowhere")
+	mustOK(t, dir, "apply")
+	mustOK(t, dir, "grant", "add", "local.pilot", "send", "@ext_alice")
+	if out := mustOK(t, dir, "diff"); !strings.Contains(out, "send @ext_alice") {
+		t.Fatalf("diff does not show the new send:\n%s", out)
+	}
+	if out := mustOK(t, dir, "apply"); !strings.Contains(out, "g000003 installed") {
+		t.Fatalf("granting send installs a generation:\n%s", out)
+	}
+	mustOK(t, dir, "grant", "remove", "local.pilot", "2")
+	if out := mustOK(t, dir, "diff"); !strings.Contains(out, "send @ext_alice") {
+		t.Fatalf("diff does not show the withdrawn send:\n%s", out)
+	}
+	if out := mustOK(t, dir, "apply"); !strings.Contains(out, "g000004 installed") {
+		t.Fatalf("withdrawing send installs a generation:\n%s", out)
+	}
+}

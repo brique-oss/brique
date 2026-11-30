@@ -273,6 +273,7 @@ func (l *CommLoop) routeIngressLocal(msg circulation.Message, endpoint string, i
 			toCtx = canon
 		}
 	}
+	originProjected := false
 	if strings.HasPrefix(toCtx, "@") && hasExternalAuthority(source...) {
 		released, sent := l.releaseGrantedEgress(msg, toCtx, source[0])
 		if !sent {
@@ -282,6 +283,7 @@ func (l *CommLoop) routeIngressLocal(msg circulation.Message, endpoint string, i
 			return
 		}
 		source = []junction.Delivery{released} // it leaves as an egress of the instance (SECURITY.md §3.11)
+		originProjected = true                 // the restricted admission already placed its origin in instance space
 	}
 
 	// -------- helpers (factorized) --------
@@ -484,7 +486,7 @@ func (l *CommLoop) routeIngressLocal(msg circulation.Message, endpoint string, i
 	// --------------------------------------
 	if endpoint == EndpointWrapper {
 		// Project wrapper-local origin into instance space by prepending boundary ctx_id to from.context.
-		if !hasExternalAuthority(source...) {
+		if !hasExternalAuthority(source...) && !originProjected {
 			switch msg.Kind {
 			case circulation.ValueKindIntention:
 				// Wrapper Ready Message

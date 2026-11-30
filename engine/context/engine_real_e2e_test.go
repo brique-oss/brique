@@ -546,6 +546,42 @@ func TestRealProcesses_TwoInstancesWrappersAndLocalPrincipals(t *testing.T) {
 		}
 	})
 
+	t.Run("with send on the peer, a restricted wrapper reaches it as the instance and gets the answer (D07)", func(t *testing.T) {
+		a.sec(t, "grant", "add", "local.front_py", "send", "@ext_instance-b")
+		if out := a.sec(t, "simulate", "local.front_py", "send", "@ext_instance-b"); !strings.HasPrefix(out, "ALLOWED") {
+			t.Fatalf("simulate send:\n%s", out)
+		}
+		a.apply(t)
+		_, inner := a.relay(t, "/root/front", "@ext_instance-b:/root/back", "e2e.echo", map[string]any{"message": "restricted with send"})
+		if inner["relayed_status"] != "ok" || mapAt(t, inner, "relayed_payload")["echo"] != "restricted with send" {
+			t.Fatalf("a restricted wrapper holding send did not reach the peer: %v", inner["relayed_error"])
+		}
+		// What the peer refuses this instance is still refused: send opens the route, not the other instance.
+		_, refused := a.relay(t, "/root/front", "@ext_instance-b:/root/back", "e2e.secret", map[string]any{"message": "x"})
+		if refused["relayed_status"] == "ok" {
+			t.Fatalf("send widened what the peer grants: %v", refused)
+		}
+	})
+
+	t.Run("send withdrawn while the engines run refuses the next call at once", func(t *testing.T) {
+		rank := ""
+		for _, line := range strings.Split(a.sec(t, "grant", "list", "local.front_py"), "\n") {
+			if strings.Contains(line, "send @ext_instance-b") {
+				rank = strings.TrimSuffix(strings.Fields(line)[0], ".")
+			}
+		}
+		if rank == "" {
+			t.Fatal("the send grant is not listed")
+		}
+		a.sec(t, "grant", "remove", "local.front_py", rank)
+		a.apply(t)
+		started := time.Now()
+		_, inner := a.relay(t, "/root/front", "@ext_instance-b:/root/back", "e2e.echo", map[string]any{"message": "send withdrawn"})
+		if inner["relayed_status"] == "ok" || time.Since(started) > 5*time.Second {
+			t.Fatalf("a withdrawn send was honored or waited for a timeout (%v): %v", time.Since(started), inner)
+		}
+	})
+
 	t.Run("a grant added while the engines run applies to the next call of a connected wrapper", func(t *testing.T) {
 		_, before := a.relay(t, "/root/front", "/root/back", "e2e.secret", map[string]any{"message": "before"})
 		if before["relayed_status"] == "ok" {

@@ -126,6 +126,18 @@ When remote instances are declared, the stable system text also lists them, with
 | The same calls made by a restricted agentic wrapper without `send` | `unauthorized`, journaled `egress_denied` by the sending instance | 0 s |
 | A stopped instance | no answer until the caller's own timeout | the timeout |
 
+**At the pilot level (30 November 2026).** A pilot on one instance, its agentic wrapper restricted and holding `send` (engine/SECURITY.md §3.11), the fake model, ten messages per line:
+
+| Declared remote instances | One message (median, max) | Each intention (median) |
+|---|---|---|
+| none | 121 ms, 128 ms | `vocabulary.query` 6 ms, `meaning.query` 7 ms |
+| one, answering | 164 ms, 173 ms | merged `vocabulary.query` 15 ms, tagged `meaning.query` 18 ms, a remote `logic.solve` 20 ms |
+| one answering, one that accepts and never answers (on its own outbound interface) | 4.2 s, 14.6 s | discovery 2 s (the bound), the answering one reported connected |
+
+* A peer that refuses the connection is reported `timeout` within the bound; a `send` withdrawn by a reload makes the next discovery report the peer `unauthorized` at once, and its intentions are refused at once.
+* A peer that accepts and never answers, on the shared `outerCtx` interface, holds back the sends to every other peer: the answering instance is then reported `timeout` too and a message takes 15 s. Give such a peer its own outbound interface (engine/SECURITY.md §11.3): the answering instance stays connected. With its default wait (5 s for a place in a full queue) the routing loops of the instance still wait for that peer and every message waits with them (up to 12 s for an intention to the answering instance, 23 s of waiting in all over ten messages); with a short wait on that interface (`"egress_wait_ms": 100`) its queue gives up at once: every message 4.2 s at most (the two bounds of 2 s, the collection of the activation and the discovery), an intention to the answering instance 209 ms at most.
+* A restricted agentic wrapper over its request budget (100 per second, burst 200 by default) has its requests dropped without an answer: an explicit intention then waits for its whole inactivity budget (60 s), a discovery for its bound. A pilot activation makes dozens of calls: give the agentic wrappers a budget that fits (`brique-sec principal limits local.agentic_core_python <rate> <burst>`).
+
 ### 10. Invariants
 
 1. A capacity reference written by a pilot is always `/root/...`; the instance is only ever in the field `instance`.
