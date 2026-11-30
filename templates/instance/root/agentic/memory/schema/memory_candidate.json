@@ -22,6 +22,11 @@
       "cardinality": "many"
     },
     "_associations_note": "Optional, possibly empty. The Capacities and Matters, in any Context, whose future encounter should evoke the memory.",
+    "relations": {
+      "schema_ref": "memory_relation",
+      "cardinality": "many"
+    },
+    "_relations_note": "Optional, possibly empty. The existing memories this experience adapts, each with its kind (revises, complements, contradicts): to adapt a memory, memorise a new one that relates to it, never rewrite it. At most 16, each memory once, never the memory itself (agentic_memory section 91).",
     "semantic": {},
     "_semantic_note": "Required, possibly empty. Free nested meanings (key-value pairs, nested objects) that qualify the experience, built relative to the existing memory vocabulary; reuse its paths and values when their meaning fits, extend them when it does not. Written under objective.memory.meaning by memory.memorize."
   },

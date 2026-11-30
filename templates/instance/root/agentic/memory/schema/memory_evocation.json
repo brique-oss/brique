@@ -29,7 +29,17 @@
         false
       ],
       "_semantic_note": "Required. True when semantic filters were given and the memory satisfies them."
-    }
+    },
+    "related_by": {
+      "schema_ref": "memory_related",
+      "cardinality": "many"
+    },
+    "_related_by_note": "Required, possibly empty. The ready memories that relate to this one (revise, complement or contradict it), each with its kind and evocation, at most 8, ordered by kind (revises, contradicts, complements) then Context then name. A memory related to by others is still evoked (agentic_memory section 93).",
+    "related_truncated": [
+      true,
+      false
+    ],
+    "_related_truncated_note": "Required. True when more memories relate to this one than related_by holds."
   },
   "subjective": {}
 }

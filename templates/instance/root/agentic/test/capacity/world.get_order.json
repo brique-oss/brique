@@ -41,7 +41,8 @@
           "Executed by the test_tools Python wrapper over a fixed in-memory shop world (test infrastructure, deterministic)."
         ],
         "failure": [
-          "order_id missing or order not found."
+          "invalid (order_id missing): reason missing_order_id.",
+          "not_found (no such order): reason order_not_found, the message names the order: a business answer, never a failure of the capacity."
         ]
       },
       "effects": {

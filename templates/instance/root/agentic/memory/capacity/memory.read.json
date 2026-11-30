@@ -22,6 +22,10 @@
           "depth": {
             "type": "string",
             "_comment": "Required. evocation | description | full. full is the three depths: { evocation, description, experience }."
+          },
+          "relations": {
+            "type": "boolean",
+            "_comment": "Optional, default false. true: each memory read also returns its own relations (as stored, memory_relation) and its related_by (memory_related, as for an evocation) (agentic_memory section 91). One level: a chain is followed deliberately."
           }
         }
       },
@@ -29,7 +33,7 @@
         "payload": {
           "results": {
             "type": "array",
-            "_comment": "One entry per reference, in the order given: { memory: element_ref, depth, content, ok: true } or { memory, ok: false, error: { code, message, reason } }. content is a string for evocation and description, an object { evocation, description, experience } for full."
+            "_comment": "One entry per reference, in the order given: { memory: element_ref, depth, content, ok: true } or { memory, ok: false, error: { code, message, reason } }. content is a string for evocation and description, an object { evocation, description, experience } for full. With relations true, each ok entry also carries relations and related_by (with related_truncated)."
           },
           "total": {
             "type": "integer",
@@ -47,7 +51,9 @@
           "Only the requested depth is returned.",
           "No persistent write, no LLM inference.",
           "A failure concerning one memory is reported in its own entry; the others are still returned (batch contract).",
-          "Only what the caller may read is returned: the reflexive reads run with the rights of the caller's route, never wider."
+          "Only what the caller may read is returned: the reflexive reads run with the rights of the caller's route, never wider.",
+          "relations false (the default): the results are exactly as before.",
+          "relations true: the relations come from the descriptor of the memory read, related_by from one meaning.query on the three lists, restricted to ready memories the caller can read; nothing is written."
         ],
         "failure": [
           "Fails with invalid when memories is absent or empty, an entry is not an element_ref of kind document, or depth is not evocation, description or full."
@@ -222,6 +228,28 @@
                 },
                 "transformation_contract": {
                   "morphing": "Decoded memories become the contents at the requested depth."
+                }
+              }
+            },
+            {
+              "#relations": {
+                "role": "With relations true: give each memory read its stored relations (from the descriptors already read) and its related_by (one meaning.query on revises_memory_id, contradicts_memory_id, complements_memory_id over /root, ready memories, then their evocations).",
+                "inputs": {
+                  "params": {
+                    "results": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "results": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Memories read become memories read with how they relate to others."
                 }
               }
             }

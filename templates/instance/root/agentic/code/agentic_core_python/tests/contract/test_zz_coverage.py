@@ -20,10 +20,10 @@ CAPS = {
     "pilot.infer": "test_pilot_infer.PilotInferContract",
     "input.request": "test_input_request.InputRequestContract",
     "input.answer": "test_input_request.InputAnswerContract",
-    "memory.read": "test_memory_read_memorize.MemoryReadContract",
-    "memory.memorize": "test_memory_read_memorize.MemoryMemorizeContract",
-    "memory.perceive": "test_memory_perceive_prepare.MemoryPerceiveContract",
-    "memory.prepare": "test_memory_perceive_prepare.MemoryPrepareContract",
+    "memory.read": "test_memory_read_memorize.MemoryReadContract|test_memory_relations.MemoryReadRelations",
+    "memory.memorize": "test_memory_read_memorize.MemoryMemorizeContract|test_memory_relations.MemoryMemorizeRelations",
+    "memory.perceive": "test_memory_perceive_prepare.MemoryPerceiveContract|test_memory_relations.MemoryPerceiveRelations",
+    "memory.prepare": "test_memory_perceive_prepare.MemoryPrepareContract|test_memory_relations.MemoryPrepareRelations",
     "requirement.prepare": "test_requirement.RequirementPrepareContract",
     "requirement.emit": "test_requirement.RequirementEmitContract",
     "requirement.perceive": "test_requirement.RequirementPerceiveContract",
@@ -73,9 +73,12 @@ def lines(cap):
 
 
 def collected(cap):
-    module, cls = CAPS[cap].split(".")
-    klass = getattr(importlib.import_module(f"tests.contract.{module}"), cls)
-    return [p for _, fn in inspect.getmembers(klass, inspect.isfunction) for p in getattr(fn, "_covers", ())]
+    found = []
+    for name in CAPS[cap].split("|"):                       # a capacity may be covered by several test classes
+        module, cls = name.split(".")
+        klass = getattr(importlib.import_module(f"tests.contract.{module}"), cls)
+        found += [p for _, fn in inspect.getmembers(klass, inspect.isfunction) for p in getattr(fn, "_covers", ())]
+    return found
 
 
 class ContractCoverage(unittest.TestCase):

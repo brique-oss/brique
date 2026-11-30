@@ -17,7 +17,7 @@
         "params": {
           "candidate": {
             "type": "object",
-            "_comment": "Required. A memory_candidate (/root/agentic/memory/schema/memory_candidate)."
+            "_comment": "Required. A memory_candidate (/root/agentic/memory/schema/memory_candidate), possibly with relations to existing memories (memory_relation)."
           }
         }
       },
@@ -56,14 +56,19 @@
           "The same candidate again is idempotent: a pending Document of the same candidate_hash is resumed, a ready one is confirmed (created false), and its substance is restored when the file is missing, empty or no longer this memory.",
           "The memory is reported ready only when its substance is written and valid and meaning.query finds the Document ready within a bounded wait (the projection is refreshed by the instance after an edit).",
           "The associated elements are never modified: the reverse search goes through meaning.query on objective.memory.associated_element_id.",
-          "The Context written must be allowed to the caller: for a pilot, its policy (allowed and forbidden contexts) is applied to candidate.context by agentic_core before the intention leaves, exactly as to a target; the engine's own rights then apply to the reflexive calls."
+          "The Context written must be allowed to the caller: for a pilot, its policy (allowed and forbidden contexts) is applied to candidate.context by agentic_core before the intention leaves, exactly as to a target; the engine's own rights then apply to the reflexive calls.",
+          "Relations (agentic_memory section 91): each names an existing ready memory the caller can read, once, never the memory itself, at most 16; they are turned into revises_memory_id, complements_memory_id and contradicts_memory_id of the descriptor (engine identities, never built by the LLM).",
+          "A related memory is never modified: the relation is carried by the new memory only, and the reverse search goes through meaning.query on the three lists.",
+          "The relations belong to the candidate: they enter candidate_hash, so the same id with other relations is a conflict."
         ],
         "success": [
           "The memory Document exists in candidate.context, its substance holds the three depths, objective.memory.state is ready and meaning.query finds it by Context, association and meaning."
         ],
         "failure": [
           "invalid: the candidate does not conform to memory_candidate (missing or mistyped property, invalid id, association that is not an element_ref of kind capacity or matter, semantic that is not a nested object of short values).",
+          "invalid: a relation that is not a memory_relation (not an element_ref of kind document, unknown kind), names the memory itself, names a memory twice, or more than 16 relations.",
           "not_found: candidate.context is not a Context of the instance.",
+          "not_found: a related memory does not exist, is not a memory, is not ready or may not be read by the caller (relation_not_found, with the relation in details): correctable.",
           "refused: the policy of the pilot forbids writing in candidate.context, or the caller may not create a Document there.",
           "conflict: a memory of the same id exists in candidate.context with another candidate_hash, or a Document of that name that is not a memory.",
           "A failure after the creation leaves a pending Document: it is never perceived nor read, and the same candidate resumes it."
@@ -191,6 +196,34 @@
                         }
                       },
                       {
+                        "#relations": {
+                          "role": "Check that each relation is a memory_relation: an element_ref of kind document with a canonical Context path and a known kind, not the memory itself, each memory once, at most 16.",
+                          "inputs": {
+                            "params": {
+                              "relations": {
+                                "type": "array"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "context": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "valid": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Proposed relations become well-formed memory relations or invalid."
+                          }
+                        }
+                      },
+                      {
                         "#semantic": {
                           "role": "Check that semantic is a nested object whose leaves are short scalar values the vocabulary can hold.",
                           "inputs": {
@@ -213,6 +246,42 @@
                         }
                       }
                     ]
+                  }
+                }
+              }
+            },
+            {
+              "#relate": {
+                "role": "Check that every related memory is a ready memory the caller can read: one read.meaning (objective section) per Context of the relations, with the rights of the caller's route.",
+                "inputs": {
+                  "params": {
+                    "relations": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "related": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Named memories become confirmed existing experiences, or relation_not_found.",
+                  "invariants": [
+                    "Nothing is written: the related memories are only read.",
+                    "A Document that is not a memory (no objective.memory branch) or a memory that is not ready is answered like an absent one: relation_not_found."
+                  ]
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "$context.ctx_id/read.meaning",
+                    "for_each": "$relations by Context",
+                    "with": {
+                      "input": "the related names of the Context, sections [objective]"
+                    },
+                    "to_type": "reflexive"
                   }
                 }
               }
@@ -278,8 +347,39 @@
                         }
                       },
                       {
+                        "#canonical_relations": {
+                          "role": "Turn the relations into three lists of engine identities ctx:<ctx_id>:document:<name>, one per kind, each deduplicated and sorted.",
+                          "inputs": {
+                            "params": {
+                              "relations": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "revises_memory_id": {
+                                "type": "array"
+                              },
+                              "complements_memory_id": {
+                                "type": "array"
+                              },
+                              "contradicts_memory_id": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Declared relations become canonical, indexable identities by kind.",
+                            "invariants": [
+                              "The same function builds element identities in memory.memorize and memory.perceive."
+                            ]
+                          }
+                        }
+                      },
+                      {
                         "#fingerprint": {
-                          "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted).",
+                          "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted, relations sorted by memory).",
                           "inputs": {
                             "params": {
                               "candidate": {
@@ -301,7 +401,7 @@
                       },
                       {
                         "#descriptor": {
-                          "role": "Build the memory_document descriptor: brique.file document/<id>.memory, objective.name id, objective.description the evocation, objective.memory { state pending, associated_element_id, candidate_hash, meaning: semantic }.",
+                          "role": "Build the memory_document descriptor: brique.file document/<id>.memory, objective.name id, objective.description the evocation, objective.memory { state pending, associated_element_id, revises_memory_id, complements_memory_id, contradicts_memory_id, candidate_hash, meaning: semantic }.",
                           "inputs": {
                             "params": {
                               "candidate": {
@@ -312,6 +412,10 @@
                               },
                               "candidate_hash": {
                                 "type": "string"
+                              },
+                              "relation_ids": {
+                                "type": "object",
+                                "_comment": "The three lists of #canonical_relations."
                               }
                             }
                           },

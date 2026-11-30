@@ -106,6 +106,10 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             ids = set((memory.memory_branch({"objective": objectives.get(name, (False, None))[1]}) or {}).get("associated_element_id") or [])
             holds[(ctx_id, name)] = [e for e in elements if memory.element_id(e) in ids]
 
+    # --- #related: the ready memories that revise, contradict or complement the selected ones (agentic_memory section 93) ---
+    related, missed = await memory.related_by(port, selected, SCAN)
+    unavailable.extend(missed)
+
     # --- #evoke: the evocations through memory.read, within the size bound ------------------------------------------------
     memories: List[Dict[str, Any]] = []
     if selected:
@@ -116,7 +120,8 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
                 unavailable.append({"kind": "memory", "ref": memory.ref_of(*m), "reason": (result.get("error") or {}).get("reason")})
                 continue
             entry = {"memory": memory.ref_of(*m), "evocation": result["content"],
-                     "matched_by": {"context": m in situated, "elements": holds.get(m, []), "semantic": bool(filters) and m in semantic}}
+                     "matched_by": {"context": m in situated, "elements": holds.get(m, []), "semantic": bool(filters) and m in semantic},
+                     **related[m]}
             used += len(json.dumps(entry, ensure_ascii=False).encode())
             if used > size and memories:
                 truncated = True

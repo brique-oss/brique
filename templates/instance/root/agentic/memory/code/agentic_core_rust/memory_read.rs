@@ -25,6 +25,9 @@ enum Target {
     Failed(String, String, String),
 }
 
+/// The most relating memories one search examines (as memory.perceive).
+const SCAN: i64 = 400;
+
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate: references and depth, grouped by Context -----------------------------------------------------
     let refs = match params.get("memories") {
@@ -37,6 +40,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         return Err(invalid("depth must be evocation, description or full", crate::details! {"depth": depth}));
     }
     let depth = py::str_of(&depth);
+    let with_relations = match params.get("relations") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => return Err(invalid("relations is a boolean", crate::details! {"relations": other})),
+    };
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for r in &refs {
         let (ctx, name) = (py::str_of(&r["ctx_id"]), py::str_of(&r["name"]));
@@ -51,6 +59,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     }
     // --- #resolve: at most two reflexive calls per Context, whatever the number of memories in it --------------------
     let mut resolved: HashMap<(String, String), Target> = HashMap::new();
+    let mut declared: HashMap<(String, String), Vec<Value>> = HashMap::new(); // the relations each memory declares, from its descriptor
     for (ctx_id, names) in &groups {
         let both = memory::read_objectives(port, ctx_id, names).and_then(|o| Ok((o, memory::read_targets(port, ctx_id, names)?)));
         let (objectives, targets) = match both {
@@ -73,6 +82,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             } else if branch.as_ref().and_then(|b| b.get("state")).and_then(Value::as_str) != Some(memory::READY) {
                 failed("refused", "not_ready", "this memory is not ready")
             } else {
+                declared.insert((ctx_id.clone(), name.clone()), memory::relations_of(branch.as_ref()));
                 match targets.get(name) {
                     Some((true, path)) => Target::Path(py::str_of(path)),
                     _ => failed("not_found", "not_found", "the substance of this memory cannot be resolved"),
@@ -109,6 +119,26 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             Ok(value) => {
                 let content = if depth == "full" { value.clone() } else { value[depth.as_str()].clone() };
                 results.push(json!({"memory": r, "depth": depth, "content": content, "ok": true}));
+            }
+        }
+    }
+    // --- #relations: only when asked, so that a reading without them is exactly as before ------------------------------------
+    if with_relations {
+        let mut keys: Vec<(String, String)> = Vec::new();
+        for r in results.iter().filter(|r| py::truthy(r.get("ok"))) {
+            let key = (py::str_of(&r["memory"]["ctx_id"]), py::str_of(&r["memory"]["name"]));
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let (related, _missed) = memory::related_by(port, &keys, SCAN);
+        for r in results.iter_mut().filter(|r| py::truthy(r.get("ok"))) {
+            let key = (py::str_of(&r["memory"]["ctx_id"]), py::str_of(&r["memory"]["name"]));
+            r["relations"] = json!(declared.get(&key).cloned().unwrap_or_default());
+            if let Some(Value::Object(extra)) = related.get(&key) {
+                for (k, v) in extra {
+                    r[k.as_str()] = v.clone();
+                }
             }
         }
     }

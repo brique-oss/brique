@@ -177,6 +177,9 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             holds.insert((ctx_id.clone(), name), s.elements.iter().filter(|e| ids.contains(&memory::element_id(e))).cloned().collect());
         }
     }
+    // --- #related: the ready memories that revise, contradict or complement the selected ones (agentic_memory section 93) ---
+    let (related, missed) = memory::related_by(port, &selected, SCAN);
+    unavailable.extend(missed);
     // --- #evoke: the evocations through memory.read, within the size bound ------------------------------------------------
     let mut memories: Vec<Value> = Vec::new();
     if !selected.is_empty() {
@@ -189,9 +192,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
                 unavailable.push(json!({"kind": "memory", "ref": reference, "reason": py::obj(result.get("error")).get("reason")}));
                 continue;
             }
-            let entry = json!({"memory": reference, "evocation": result["content"],
+            let mut entry = json!({"memory": reference, "evocation": result["content"],
                 "matched_by": {"context": situated.contains(m), "elements": holds.get(m).cloned().unwrap_or_default(),
                     "semantic": !s.filters.is_empty() && semantic.contains(m)}});
+            if let Some(Value::Object(extra)) = related.get(m) {
+                for (key, value) in extra {
+                    entry[key.as_str()] = value.clone();
+                }
+            }
             used += py::dumps(&entry, py::Dumps { sort_keys: false, ensure_ascii: false, compact: false }).len() as i64;
             if used > s.size && !memories.is_empty() {
                 truncated = true;

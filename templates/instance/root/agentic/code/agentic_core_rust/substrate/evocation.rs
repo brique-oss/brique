@@ -166,6 +166,20 @@ pub fn said(content: &Value) -> String {
         let r = py::or(m.get("memory"), json!({}));
         let show = |v: Option<&Value>| py::str_of(v.unwrap_or(&Value::Null));
         lines.push(format!("- {} / {}: {}", show(r.get("ctx_id")), show(r.get("name")), show(m.get("evocation"))));
+        for related in py::list(m.get("related_by")) {
+            // what adapted it since (agentic_memory section 93)
+            let other = py::or(related.get("memory"), json!({}));
+            let said = match related.get("kind").and_then(Value::as_str) {
+                Some("revises") => "revised by",
+                Some("contradicts") => "contradicted by",
+                Some("complements") => "complemented by",
+                _ => "related to",
+            };
+            lines.push(format!("  {said} {} / {}: {}", show(other.get("ctx_id")), show(other.get("name")), show(related.get("evocation"))));
+        }
+        if py::truthy(m.get("related_truncated")) {
+            lines.push("  (more memories relate to it; memory.read with relations finds them)".into());
+        }
     }
     if py::truthy(content.get("truncated")) {
         lines.push("(more memories matched than are shown; memory.perceive finds them)".into());

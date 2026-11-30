@@ -1,0 +1,24 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_related",
+    "description": "Defines one memory that relates to an evoked or read memory: the relating memory, how it relates, and its evocation (agentic_memory section 93)."
+  },
+  "functional": {
+    "memory": {
+      "schema_ref": "element_ref"
+    },
+    "_memory_note": "Required. The relating memory Document (element_kind document).",
+    "kind": [
+      "revises",
+      "complements",
+      "contradicts"
+    ],
+    "_kind_note": "Required. How it relates to the memory it names: revises, complements or contradicts.",
+    "evocation": [],
+    "_evocation_note": "Required. The stored evocation of the relating memory, unchanged."
+  },
+  "subjective": {}
+}

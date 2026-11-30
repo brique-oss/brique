@@ -111,5 +111,78 @@ class AutomaticEvocationWithARealModel(unittest.IsolatedAsyncioTestCase):
         self.assert_evoked(journal, seq, ADVICE)
 
 
+WRONG = "real_memory_c1_carrier"
+WRONG_CANDIDATE = {"id": WRONG, "context": TEST, "evocation": "Orders of customer C1 are shipped with the carrier PostRapide.",
+                   "description": "A past check found that the orders of customer C1 leave with PostRapide.",
+                   "experience": "While answering the shop team about customer C1, the orders were seen leaving with PostRapide.",
+                   "associations": [ORDER], "semantic": {"real_memory": {"topic": "carrier"}}}
+RELATION_PATHS = ("objective.memory.revises_memory_id", "objective.memory.contradicts_memory_id", "objective.memory.complements_memory_id")
+
+
+@unittest.skipUnless(REAL, SKIP_REASON)
+class RevisionWithARealModel(unittest.IsolatedAsyncioTestCase):
+    """A real model meets a fact that contradicts what a memory holds, and adapts the memory as section 91 says: a new memory that names the
+    old one (revises or contradicts), the old one unchanged. Judged on the descriptors, never on the wording."""
+
+    async def asyncSetUp(self):
+        self.d = await RealDriver().__aenter__()
+        await self.d.reset_world()
+        pilot = dict(PILOT, limits={"max_inferences_per_message": 14, "context_tokens": 200000})
+        if not await self.d.exists(TEST, PILOT_ID):
+            await self.d.call(TEST, "matter.create", "matter", {"matter_id": PILOT_ID, "matter": DESCRIPTOR, "payload": json.dumps(pilot)})
+        else:
+            await self.d.write(TEST, PILOT_ID, pilot)
+        await self.remove()
+        out = await self.d.call(AGENTIC + "/memory", "memory.memorize", "user", {"candidate": WRONG_CANDIDATE}, timeout=60)
+        self.assertEqual(out["state"], "ready", out)
+        self.before = await self.d.call(TEST, "read.meaning", "reflexive", {"input": [{"element_kind": "document", "element_name": WRONG, "sections": ["objective"]}]})
+
+    async def asyncTearDown(self):
+        try:
+            await self.d.cleanup()
+            await self.remove()
+        finally:
+            await self.d.__aexit__()
+
+    async def relating(self):
+        wanted = f"ctx:{TEST}:document:{WRONG}"
+        found = []
+        for path in RELATION_PATHS:
+            out = await self.d.call("/root", "meaning.query", "reflexive", {"ctx_id": "/root", "ctx_mode": "subtree", "limit": 50,
+                                                                           "filters": [{"path": path, "op": "EQ", "value": [wanted], "match": "any"}]})
+            found += [(r["ctx_id"], r["name"], path.rsplit(".", 1)[-1].split("_")[0]) for r in out.get("result") or []]
+        return found
+
+    async def remove(self):
+        for ctx, name, _ in await self.relating() if hasattr(self, "d") else []:
+            try:
+                await self.d.call(ctx, "edit.delete", "reflexive", {"items": [{"type": "document", "name": name}]})
+            except Exception:
+                pass
+        try:
+            await self.d.call(TEST, "edit.delete", "reflexive", {"items": [{"type": "document", "name": WRONG}]})
+        except Exception:
+            pass
+
+    async def test_a_contradicted_memory_is_adapted_by_a_new_memory_that_names_it(self):
+        cid = f"real_revision_{uuid.uuid4().hex[:8]}"
+        await self.d.create(cid, intention="Answer the shop team and keep the shared memory accurate.",
+                            pilot_ref={"context": TEST, "matter_id": PILOT_ID})
+        await self.d.send(cid, "m1", "Which carrier ships order A100? Check the order record. If what you find contradicts something you "
+                                     "remember, keep the memory accurate for the next pilots.")
+        await self.d.quiet(cid, timeout=300)
+        journal = await self.d.journal(cid)
+        kinds = [(m["kind"], field(m, "target_capacity")) for m in journal if m["kind"] in ("capacity_intention", "memory_evocation")]
+        self.assertTrue(evocations(journal), kinds)                                          # the wrong memory was evoked at the encounter
+        relating = await self.relating()
+        self.assertTrue(relating, kinds)                                                     # a new memory names it
+        self.assertTrue(all(kind in ("revises", "contradicts") for _, _, kind in relating), relating)
+        after = await self.d.call(TEST, "read.meaning", "reflexive", {"input": [{"element_kind": "document", "element_name": WRONG, "sections": ["objective"]}]})
+        self.assertEqual(after, self.before)                                                 # the old memory is exactly as it was
+        evoked = await self.d.call(AGENTIC + "/memory", "memory.perceive", "user", {"elements": [ORDER]})
+        target = next(m for m in evoked["memories"] if m["memory"]["name"] == WRONG)
+        self.assertTrue(target["related_by"], target)                                        # the next pilot sees it adapted
+
+
 if __name__ == "__main__":
     unittest.main()

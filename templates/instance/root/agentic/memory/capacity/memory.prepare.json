@@ -51,7 +51,7 @@
           },
           "referenced_schemas": {
             "type": "object",
-            "_comment": "Gabarits referenced by the candidate, by name (element_ref)."
+            "_comment": "Gabarits referenced by the candidate, by name: element_ref and memory_relation (the shape of a relation to an existing memory)."
           },
           "vocabulary": {
             "type": "object",
@@ -63,7 +63,7 @@
           },
           "memories": {
             "type": "array",
-            "_comment": "Existing memories of the Context and of the elements, as memory_evocation (/root/agentic/memory/schema/memory_evocation)."
+            "_comment": "Existing memories of the Context and of the elements, as memory_evocation (/root/agentic/memory/schema/memory_evocation). Each carries related_by: what was already revised, complemented or contradicted, so that a new memory relates to it instead of repeating it."
           },
           "truncated": {
             "type": "boolean"
@@ -87,7 +87,9 @@
           "The existing memory vocabulary is advisory and extensible.",
           "An empty memory is a normal situation: path_not_found on the memory vocabulary gives an empty vocabulary, not an error; any other error of the vocabulary is reported in unavailable.",
           "A bounded vocabulary or list of memories is reported as truncated, never as exhaustive.",
-          "The returned information respects applicable access policies."
+          "The returned information respects applicable access policies.",
+          "The existing memories come from memory.perceive and carry its related_by (agentic_memory section 91); to adapt one, the candidate names it in relations.",
+          "The perception, the disposition, the schemas and the vocabulary are all asked and awaited, whatever the others answer: nothing keeps running after the answer, and a failure is the first in that order, whatever the order in which they end."
         ],
         "failure": [
           "invalid: context missing or not an absolute canonical path, an element that is not an element_ref of kind capacity or matter.",

@@ -45,7 +45,7 @@
         "payload": {
           "memories": {
             "type": "array",
-            "_comment": "Ordered list of memory_evocation (/root/agentic/memory/schema/memory_evocation)."
+            "_comment": "Ordered list of memory_evocation (/root/agentic/memory/schema/memory_evocation), each with its related_by."
           },
           "truncated": {
             "type": "boolean",
@@ -70,7 +70,9 @@
           "Truncation is reported, never presented as exhaustive.",
           "The internal search examines at most a bounded number of candidates (setting) to fill the report; it never traverses the whole memory.",
           "Only evocations are returned; no persistent write, no LLM inference.",
-          "The canonical identities of the elements are built by the same function as in memory.memorize."
+          "The canonical identities of the elements are built by the same function as in memory.memorize.",
+          "Every evocation carries related_by (agentic_memory section 91, section 93): the ready memories that revise, contradict or complement it, each with its kind and evocation, at most 8 (related_truncated beyond), ordered by kind (revises, contradicts, complements) then Context then name.",
+          "A memory related to by others is still returned; the relating memories are named in its related_by, never added to the memories returned, and never subject to the limit."
         ],
         "failure": [
           "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose path is not under objective.memory.meaning, a limit out of bounds."
@@ -354,6 +356,32 @@
                       }
                     ]
                   }
+                }
+              }
+            },
+            {
+              "#related": {
+                "role": "Find the memories that relate to the selected ones: one meaning.query over /root (ctx_mode subtree), objective.memory.revises_memory_id, contradicts_memory_id or complements_memory_id EQ the identities of the selected memories (match any), objective.memory.state EQ ready; then read their evocations through memory.read.",
+                "inputs": {
+                  "params": {
+                    "selected": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "related_by": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The selected memories become memories with the experiences that adapted them.",
+                  "invariants": [
+                    "One search for all the selected memories, bounded like the others.",
+                    "A relating memory that cannot be read is left out of related_by and reported in unavailable (kind memory)."
+                  ]
                 }
               }
             },

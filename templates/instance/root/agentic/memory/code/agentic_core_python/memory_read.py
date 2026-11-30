@@ -7,6 +7,7 @@ from substrate.errors import AgenticError, InvalidRequest
 from substrate.port import BriquePort, resolve_params
 
 CAP = "memory.read"
+SCAN = 400                                     # the most relating memories one search examines (as memory.perceive)
 
 
 # <brique:capacity name="memory.read">
@@ -29,6 +30,10 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     refs = [memory.check_ref(r, ("document",), "a memory reference") for r in refs]
     if depth not in memory.READ_DEPTHS:
         raise InvalidRequest("depth must be evocation, description or full", details={"depth": depth})
+    with_relations = params.get("relations", False)
+    with_relations = False if with_relations is None else with_relations
+    if not isinstance(with_relations, bool):
+        raise InvalidRequest("relations is a boolean", details={"relations": with_relations})
     groups: Dict[str, List[str]] = {}
     for ref in refs:
         names = groups.setdefault(ref["ctx_id"], [])
@@ -37,6 +42,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
 
     # --- #resolve: at most two reflexive calls per Context, whatever the number of memories in it --------------------
     resolved: Dict[tuple, Any] = {}
+    declared: Dict[tuple, Any] = {}                                       # the relations each memory declares, from its descriptor
     for ctx_id, names in groups.items():
         try:
             objectives = await memory.read_objectives(port, ctx_id, names)       # #descriptors
@@ -55,6 +61,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             elif branch.get("state") != memory.READY:
                 resolved[(ctx_id, name)] = ("refused", "not_ready", "this memory is not ready")
             else:
+                declared[(ctx_id, name)] = memory.relations_of(branch)
                 has_path, path = targets.get(name, (False, None))
                 resolved[(ctx_id, name)] = path if has_path else ("not_found", "not_found", "the substance of this memory cannot be resolved")
 
@@ -80,4 +87,13 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             continue
         content = value if depth == "full" else value[depth]
         results.append({"memory": ref, "depth": depth, "content": content, "ok": True})
+
+    # --- #relations: only when asked, so that a reading without them is exactly as before ------------------------------------
+    if with_relations:
+        keys = list(dict.fromkeys((r["memory"]["ctx_id"], r["memory"]["name"]) for r in results if r.get("ok")))
+        related, _missed = await memory.related_by(port, keys, SCAN)
+        for result in results:
+            if result.get("ok"):
+                key = (result["memory"]["ctx_id"], result["memory"]["name"])
+                result.update(relations=declared.get(key, []), **related[key])
     return {"results": results, "total": len(results)}

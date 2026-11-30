@@ -3140,6 +3140,67 @@ Distinguish clearly what is designed, implemented, tested and experimentally obs
 
 ---
 
+# PART XIV — RELATIONS BETWEEN MEMORIES
+
+## 91. Adapting a memory without rewriting it
+
+An experience can be adapted: a later activity finds that what was retained was wrong, incomplete, or contradicted by what it lived.
+
+The memory that was crystallised is never rewritten (sections 5.1, 5.2). The adaptation is itself an experience, and it is crystallised as a new memory that names the memory it adapts, and says how:
+
+| Kind | Meaning |
+|---|---|
+| `revises` | this memory corrects or replaces the other one: what it retained is no longer to be relied on as it stands |
+| `complements` | this memory adds to the other one without calling it into question |
+| `contradicts` | what was lived here contradicts the other one, without deciding yet which is right |
+
+The history is kept: why a memory changed, and what was believed before, stay readable.
+
+## 92. Representation
+
+The relation is carried by the new memory, never written into the related one, for the reasons of section 13.2 (one write, no right needed on the related memory, no partial state).
+
+The candidate names the related memories (`relations`, schema `memory_relation`): each an `element_ref` of kind `document` and its `kind`. A memory relates at most once to a given memory, never to itself, and to at most 16 memories.
+
+`memory.memorize` turns them into three lists of engine identities in the descriptor, one per kind: `objective.memory.revises_memory_id`, `complements_memory_id`, `contradicts_memory_id`. Like `associated_element_id`, the suffix `_id` keeps them out of the memory vocabulary, and `meaning.query` finds them exactly: the reverse search (which memories revise this one?) goes through the projection.
+
+A related memory may be in any Context (relations cross Contexts, like associations). It must be a ready memory the caller can read when the new one is memorised: the pilot names an existing experience, and a wrong name is answered at once (`relation_not_found`), correctable. A related memory removed later leaves the relation in place; it is simply not found any more.
+
+The relations belong to the candidate: they enter its fingerprint. The same candidate with other relations is another memorisation.
+
+## 93. Evocation and reading
+
+A memory that is related to by others keeps being evoked: it is the experience that was lived. Every evocation (`memory_evocation`) carries `related_by`: the ready memories that relate to it, each with its kind and its evocation, ordered by kind (`revises`, then `contradicts`, then `complements`) then Context then name, at most 8 (`related_truncated` when there are more). A pilot that meets an experience therefore sees at once that it was revised, complemented or contradicted, and by what.
+
+The memories that relate to an evoked one are not added to the evoked memories: they are named in its `related_by`; the pilot reads them when it needs to.
+
+`memory.read` with `relations: true` adds, to each memory read, its own `relations` (as stored) and its `related_by` (as for an evocation). One level only: the pilot follows a chain deliberately.
+
+`memory.prepare` returns the existing memories as evocations: their `related_by` lets the pilot see what was already adapted before it memorises again.
+
+## 94. Disposition
+
+The disposition of memorisation (Matter `memory_memorize`) and the memory rule of the system text say it: to adapt an experience, memorise a new one that relates to it (`revises`, `complements` or `contradicts`); never try to rewrite a memory; weigh a revised memory with its revisions.
+
+## 95. Invariants
+
+1. A memory is never modified by a relation: neither by the memory that names it nor by any capacity.
+2. A relation is carried by the relating memory and found by the projection.
+3. A relation names an existing ready memory readable by the caller at memorisation time; never itself; at most once per related memory; at most 16.
+4. A memory related to by others is still evoked, with its `related_by`.
+5. No LLM inference, no new store, no new engine primitive: descriptors, the projection and the existing capacities.
+6. The Python and Rust implementations behave the same.
+
+## 96. Tests
+
+1. A candidate with `relations` to a ready memory: the three lists in the descriptor, the related memory unchanged byte for byte.
+2. A relation to an absent memory, a Document that is not a memory, a pending memory, the memory itself, the same memory twice, more than 16: refused before any write.
+3. The same candidate with different relations: another fingerprint (a conflict on the same id).
+4. Perception of a revised memory: still returned, `related_by` names the revision with its kind and evocation; the revision is not added to the memories.
+5. `memory.read` with `relations: true`: `relations` and `related_by`; without it, the result is unchanged.
+6. A relation across Contexts; a related memory deleted afterwards.
+7. More than 8 relating memories: 8 given, `related_truncated` true.
+
 # Architectural conclusion
 
 Brique's memory is not an infrastructure added beside the architectural world.

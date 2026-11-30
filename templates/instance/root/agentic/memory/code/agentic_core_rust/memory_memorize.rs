@@ -68,10 +68,43 @@ fn item(out: &Map<String, Value>) -> Value {
     py::list(out.get("result")).first().filter(|i| i.is_object()).cloned().unwrap_or(json!({}))
 }
 
+/// One read.meaning per Context of the relations, with the rights of the caller's route: a name that is absent, not a memory, not ready or
+/// not readable is relation_not_found, correctable by the pilot (agentic_memory section 92).
+fn check_related(port: &dyn Port, relations: &[Value]) -> Res<()> {
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for relation in relations {
+        let ctx = py::str_of(&relation["memory"]["ctx_id"]);
+        match groups.iter_mut().find(|(c, _)| *c == ctx) {
+            Some((_, members)) => members.push(relation.clone()),
+            None => groups.push((ctx, vec![relation.clone()])),
+        }
+    }
+    for (ctx_id, members) in groups {
+        let names: Vec<String> = members.iter().map(|r| py::str_of(&r["memory"]["name"])).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let objectives = match memory::read_objectives(port, &ctx_id, &names) {
+            Err(f) if f.is_agentic() => std::collections::HashMap::new(), // an unreachable or unreadable Context: none of its memories is found
+            other => other?,
+        };
+        for relation in members {
+            let (found, objective) = objectives.get(&py::str_of(&relation["memory"]["name"])).cloned().unwrap_or((false, Value::Null));
+            let branch = if found { memory::memory_branch(&json!({"objective": objective})) } else { None };
+            if branch.and_then(|b| b.get("state").and_then(Value::as_str).map(String::from)).as_deref() != Some(memory::READY) {
+                return Err(not_found(
+                    "a related memory is not a ready memory that can be read: name an existing memory",
+                    crate::details! {"problem": "relation_not_found", "relation": relation},
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate -------------------------------------------------------------------------------------------------
     let candidate = memory::check_candidate(params.get("candidate").unwrap_or(&Value::Null))?;
     let (ctx_id, name) = (py::str_of(&candidate["context"]), py::str_of(&candidate["id"]));
+    // --- #relate: every related memory is a ready memory the caller can read; nothing of it is written --------------------
+    check_related(port, &py::list(candidate.get("relations")))?;
     // --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
     let fingerprint = memory::candidate_hash(&candidate);
     let descriptor = memory::descriptor(&candidate, &fingerprint, memory::PENDING);

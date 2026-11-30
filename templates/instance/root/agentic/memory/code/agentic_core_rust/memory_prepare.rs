@@ -16,7 +16,8 @@ use crate::substrate::{memory, py};
 pub const CAP: &str = "memory.prepare";
 const PROMPT_CONTEXT: &str = "/root/agentic/prompt";
 const PROMPT: &str = "memory_memorize";
-const SCHEMAS: &[&str] = &["memory_candidate", "element_ref"];
+/// The candidate, then every gabarit it refers to.
+const SCHEMAS: &[&str] = &["memory_candidate", "element_ref", "memory_relation"];
 const DEFAULT_LIMIT: i64 = 20;
 const DEFAULT_VOCABULARY_BYTES: i64 = 8192;
 
@@ -86,7 +87,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             return Err(not_found("the schema memory_candidate of /root/agentic/memory is missing", Map::new()));
         }
         let gabarit = |n: &str| strip(&py::or(py::obj(by_name(n).unwrap_or(json!({})).get("descriptor")).get("functional"), json!({})));
-        Ok((gabarit("memory_candidate"), json!({"element_ref": gabarit("element_ref")})))
+        let mut referenced = Map::new();
+        for n in &SCHEMAS[1..] {
+            referenced.insert(n.to_string(), gabarit(n));
+        }
+        Ok((gabarit("memory_candidate"), Value::Object(referenced)))
     })();
     let vocabulary = match port.call_capacity("/root/vocabulary.query", &json!({"axis": "objective", "path": "memory.meaning"}), "reflexive", None) {
         Err(f) if f.is("NotFound") => Ok((json!({}), false)), // no memory has a meaning yet: the normal first memorisation

@@ -10,7 +10,7 @@ from substrate.port import BriquePort, resolve_params
 
 CAP = "memory.prepare"
 PROMPT_CONTEXT, PROMPT = "/root/agentic/prompt", "memory_memorize"
-SCHEMAS = ("memory_candidate", "element_ref")
+SCHEMAS = ("memory_candidate", "element_ref", "memory_relation")       # the candidate, then every gabarit it refers to
 DEFAULT_LIMIT = 20
 DEFAULT_VOCABULARY_BYTES = 8192
 
@@ -76,7 +76,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         if not (by_name.get("memory_candidate") or {}).get("ok"):
             raise NotFound("the schema memory_candidate of /root/agentic/memory is missing")
         gabarit = lambda n: _strip(((by_name.get(n) or {}).get("descriptor") or {}).get("functional") or {})   # noqa: E731
-        return gabarit("memory_candidate"), {"element_ref": gabarit("element_ref")}
+        return gabarit("memory_candidate"), {n: gabarit(n) for n in SCHEMAS[1:]}
 
     async def vocabulary():
         try:
@@ -89,7 +89,13 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         value = out.get("vocabulary")
         return _bounded(value if isinstance(value, dict) else {}, vocabulary_bytes)
 
-    perceived, prompt, (schema, referenced), (vocab, vocab_cut) = await asyncio.gather(perceive(), disposition(), schemas(), vocabulary())
+    # all four are asked and awaited whatever the others answer (no work left running after the answer), then the first failure in this
+    # order is the answer: the same, whatever the order in which they end
+    answers = await asyncio.gather(perceive(), disposition(), schemas(), vocabulary(), return_exceptions=True)
+    for answer in answers:
+        if isinstance(answer, BaseException):
+            raise answer
+    perceived, prompt, (schema, referenced), (vocab, vocab_cut) = answers
 
     # --- #assemble ------------------------------------------------------------------------------------------------------
     return {"context": context, "elements": elements, "prompt": prompt, "schema": schema, "referenced_schemas": referenced,

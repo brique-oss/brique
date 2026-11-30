@@ -60,6 +60,25 @@ async def _restore_substance(port, ctx_id: str, name: str, content: Dict[str, An
     memory.write_atomically(path, content)
 
 
+async def _check_related(port, relations) -> None:
+    """One read.meaning per Context of the relations, with the rights of the caller's route: a name that is absent, not a memory, not ready or not
+    readable is relation_not_found, correctable by the pilot (agentic_memory section 92)."""
+    groups: Dict[str, list] = {}
+    for relation in relations:
+        groups.setdefault(relation["memory"]["ctx_id"], []).append(relation)
+    for ctx_id, members in groups.items():
+        try:
+            objectives = await memory.read_objectives(port, ctx_id, sorted({r["memory"]["name"] for r in members}))
+        except AgenticError:
+            objectives = {}                                   # an unreachable or unreadable Context: none of its memories is found
+        for relation in members:
+            found, objective = objectives.get(relation["memory"]["name"], (False, None))
+            branch = memory.memory_branch({"objective": objective}) if found else None
+            if branch is None or branch.get("state") != memory.READY:
+                raise NotFound("a related memory is not a ready memory that can be read: name an existing memory",
+                               details={"problem": "relation_not_found", "relation": relation})
+
+
 def _item(out: Dict[str, Any]) -> Dict[str, Any]:
     items = out.get("result") or []
     return items[0] if items and isinstance(items[0], dict) else {}
@@ -70,6 +89,9 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     # --- #validate -------------------------------------------------------------------------------------------------
     candidate = memory.check_candidate(params.get("candidate"))
     ctx_id, name = candidate["context"], candidate["id"]
+
+    # --- #relate: every related memory is a ready memory the caller can read; nothing of it is written --------------------
+    await _check_related(port, candidate.get("relations") or [])
 
     # --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
     fingerprint = memory.candidate_hash(candidate)

@@ -1,0 +1,22 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "memory_relation",
+    "description": "Defines one relation a new memory declares to an existing memory: which memory, and how the new experience adapts it (agentic_memory section 91)."
+  },
+  "functional": {
+    "memory": {
+      "schema_ref": "element_ref"
+    },
+    "_memory_note": "Required. The related memory Document (element_kind document), in any Context: a ready memory the caller can read at memorisation time, never the memory being memorised.",
+    "kind": [
+      "revises",
+      "complements",
+      "contradicts"
+    ],
+    "_kind_note": "Required. revises: this memory corrects or replaces the other one; complements: it adds to it without calling it into question; contradicts: what was lived here contradicts it, without deciding which is right."
+  },
+  "subjective": {}
+}

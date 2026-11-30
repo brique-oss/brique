@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.w.close)
         self.w.local[memory.READ] = memory_read.run
         self.w.local[memory.PERCEIVE] = memory_perceive.run
-        for name in ("memory_candidate", "element_ref"):
+        for name in ("memory_candidate", "element_ref", "memory_relation"):
             with open(os.path.join(AGENTIC_DIR, "memory", "schema", f"{name}.json"), encoding="utf-8") as h:
                 self.w.schemas[("/root/agentic/memory", name)] = json.load(h)
         with open(os.path.join(AGENTIC_DIR, "prompt", "matter", "memory_memorize.txt"), encoding="utf-8") as h:
@@ -106,14 +106,14 @@ class MemoryPerceiveContract(Base):
         self.perceive(contexts=["/root/shop/orders"], elements=[PUBLISH])
         self.assertTrue(memory_perceive.SCAN <= 1000)
         queries = [c for c in self.w.calls if c[1] == "meaning.query"]
-        self.assertEqual(len(queries), 2)                                        # one per Context, one for all the elements together
+        self.assertEqual(len(queries), 2 + 3)                                    # one per Context, one for all the elements together, one per kind of relation
 
     @covers("Only evocations are returned; no persistent write, no LLM inference")
     def test_perception_writes_nothing_and_returns_only_evocations(self):
         before = json.dumps(sorted((k, v) for k, v in self.w.documents.items()), sort_keys=True)
         out = self.perceive(contexts=["/root/shop/orders", "/root/billing"])
         self.assertEqual(json.dumps(sorted((k, v) for k, v in self.w.documents.items()), sort_keys=True), before)
-        self.assertTrue(all(set(m) == {"memory", "evocation", "matched_by"} for m in out["memories"]))
+        self.assertTrue(all(set(m) == {"memory", "evocation", "matched_by", "related_by", "related_truncated"} for m in out["memories"]))
         self.assertFalse({"edit.create", "edit.patch_meaning", "meaning.update"} & {c for _, c in self.w.calls})
 
     @covers("The canonical identities of the elements are built by the same function as in memory.memorize")
@@ -143,6 +143,8 @@ class MemoryPrepareContract(Base):
         self.assertFalse(any(k.startswith("_") for k in out["schema"]))
         self.assertEqual(out["schema"]["associations"], {"schema_ref": "element_ref", "cardinality": "many"})
         self.assertIn("ctx_id", out["referenced_schemas"]["element_ref"])
+        self.assertEqual(sorted(out["referenced_schemas"]), ["element_ref", "memory_relation"])          # every gabarit the candidate refers to
+        self.assertIn("kind", out["referenced_schemas"]["memory_relation"])
         self.assertEqual(out["vocabulary"], {"execution": {"failure": ["unit_mismatch", "timeout"]}})
         self.assertEqual([m["memory"]["name"] for m in out["memories"]], ["billing_side", "unit_mismatch", "local_only"])
         self.assertEqual(out["memorize"], {"ref": "/root/agentic/memory/memory.memorize", "target_type": "user"})
@@ -167,13 +169,22 @@ class MemoryPrepareContract(Base):
             with self.subTest(params=params):
                 self.fails(lambda: self.prepare(**params), "invalid")
 
-    @covers("not_found: the disposition Matter or the memory_candidate Schema is missing")
+    @covers("not_found: the disposition Matter or the memory_candidate Schema is missing",
+            "The perception, the disposition, the schemas and the vocabulary are all asked and awaited")
     def test_a_missing_disposition_or_schema_is_not_found(self):
         del self.w.matter_texts[("/root/agentic/prompt", "memory_memorize")]
+        self.w.calls.clear()
         self.fails(lambda: self.prepare(context="/root/shop/orders"), "not_found")
+        self.assertEqual(sum(1 for _, c in self.w.calls if c == "meaning.query"), 1 + 3)     # the perception went to its end: none left running
         self.setUp()
         del self.w.schemas[("/root/agentic/memory", "memory_candidate")]
         self.fails(lambda: self.prepare(context="/root/shop/orders"), "not_found")
+        self.setUp()                                                                          # both missing: the disposition, first in the order
+        del self.w.matter_texts[("/root/agentic/prompt", "memory_memorize")]
+        del self.w.schemas[("/root/agentic/memory", "memory_candidate")]
+        with self.assertRaises(AgenticError) as both:
+            self.prepare(context="/root/shop/orders")
+        self.assertIn("disposition", str(both.exception))
 
 
 if __name__ == "__main__":

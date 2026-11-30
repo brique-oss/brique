@@ -6,6 +6,8 @@ Consider the memories already present in the intended Context and those associat
 
 Read their descriptions or complete contents when necessary to determine whether your experience brings something new.
 
+If your experience adapts an existing memory, do not try to rewrite it: memorize a new memory that relates to it. Name it in relations with the kind that says how: revises when what it retained is no longer to be relied on as it stands, complements when you add to it without calling it into question, contradicts when what you lived contradicts it and you cannot yet tell which is right. Look at what already relates to it (related_by) before you add another relation.
+
 Use the existing memory vocabulary to qualify the meaning of your experience.
 
 Reuse relevant semantic paths and values when they express the intended meaning. Extend the vocabulary when existing meanings are insufficient.
