@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -33,6 +34,8 @@ func creationFixture(t *testing.T, secScript string) (Store, CreateInstanceOptio
 		t.Skip("the fake brique-sec is a shell script")
 	}
 	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	t.Setenv(hostdir.Environment, "")
 	template := filepath.Join(base, "templates", "instance")
 	for path, content := range map[string]string{
 		"root/context.json":                    `{"brique":{}}`,
@@ -110,6 +113,52 @@ func TestCreateInstanceRemovesTheFolderWhenInitFails(t *testing.T) {
 	}
 	if registry, _ := store.List(); len(registry.Instances) != 0 {
 		t.Fatalf("registered after a failure: %+v", registry.Instances)
+	}
+}
+
+func TestCreateInstanceCanReuseAliasAfterRenameWithSeparateSecurity(t *testing.T) {
+	store, options, _ := creationFixture(t, "")
+	build := exec.Command("go", "build", "-o", options.SecurityBinary, "../cmd/brique-sec")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build brique-sec: %v\n%s", err, output)
+	}
+	ctx := t.Context()
+	original, err := store.CreateInstance(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMachine, err := hostdir.Default(options.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(oldMachine, secadmin.MessageKeyFile)
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Rename(options.Name, "old-demo"); err != nil {
+		t.Fatal(err)
+	}
+	options.ParentDirectory = filepath.Join(options.ParentDirectory, "others")
+	newInstance, err := store.CreateInstance(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := hostdir.InstanceID(newInstance.RootPath); err != nil || id != "demo-2" || newInstance.Alias != "demo" {
+		t.Fatalf("new instance alias %q, policy identity %q (%v)", newInstance.Alias, id, err)
+	}
+	if id, err := hostdir.InstanceID(original.RootPath); err != nil || id != "demo" {
+		t.Fatalf("original policy identity %q (%v)", id, err)
+	}
+	newMachine, err := hostdir.Resolve(newInstance.RootPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newKey, err := os.ReadFile(filepath.Join(newMachine.Machine, secadmin.MessageKeyFile)); err != nil || bytes.Equal(key, newKey) {
+		t.Fatal("the new instance did not receive a separate signing key")
+	}
+	if still, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(key, still) {
+		t.Fatal("the original signing key changed")
 	}
 }
 

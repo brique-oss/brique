@@ -17,11 +17,11 @@
     "_metadata_comment": "Optional free object describing the request for whoever observes it (for example the continuity and the step that asked). No provider adapter reads it: it is never sent to a provider.",
     "parameters": {
       "temperature": [],
-      "_temperature_comment": "Optional generation temperature when supported by the resolved model.",
+      "_temperature_comment": "Optional sampling preference. The SDK uses the selected model's default when the model requires default sampling.",
       "top_p": [],
-      "_top_p_comment": "Optional nucleus-sampling parameter when supported by the resolved model.",
+      "_top_p_comment": "Optional nucleus-sampling preference. The SDK uses the selected model's default when the model requires default sampling.",
       "max_output_tokens": [],
-      "_max_output_tokens_comment": "Optional maximum number of tokens requested for the generated output.",
+      "_max_output_tokens_comment": "Optional maximum number of generated tokens, mapped by the SDK to the protocol's output limit.",
       "stop": [],
       "_stop_comment": "Optional stop sequences."
     },
@@ -42,7 +42,7 @@
       "_schema_comment": "Optional structured-output contract when constrained structured generation is required."
     },
     "tools": [],
-    "_tools_comment": "Optional native tools offered to the model as {name, description, input_schema}. Names are provider-safe ([a-zA-Z0-9_-], at most 64 characters). The wrapper translates the tools for the connection protocol. A model or provider refusal is reported to the caller.",
+    "_tools_comment": "Optional native tools offered to the model as {name, description, input_schema}. Names are provider-safe ([a-zA-Z0-9_-], at most 64 characters). The SDK encodes the tools for the connection protocol. A model or provider refusal is reported to the caller.",
     "tool_choice": [],
     "_tool_choice_comment": "Optional, with tools or with a history of tool blocks: auto (default) lets the model call a tool; none forbids it, for a turn that must answer (a compaction) while keeping the same tools."
   },

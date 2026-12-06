@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "pilote_representatif_fake", "description": "Variante déterministe du pilote représentatif, conduite par le faux fournisseur des tests d'intégration.", "type": "pilot_definition"},
+  "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+  "subjective": {}
+}

@@ -1,0 +1,9 @@
+{
+  "commande_id": "CMD-1042",
+  "client_id": "C-17",
+  "statut": "expediee",
+  "expedition_id": "EXP-42",
+  "articles": [{"sku": "BAT-36", "quantite": 1}, {"sku": "CTRL-9", "quantite": 1}],
+  "total_eur": 849,
+  "revision": 3
+}

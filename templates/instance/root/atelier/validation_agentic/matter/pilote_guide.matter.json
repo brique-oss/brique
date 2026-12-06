@@ -1,0 +1,15 @@
+{
+  "brique": {
+    "kind": "matter"
+  },
+  "objective": {
+    "name": "pilote_guide",
+    "description": "Pilote Matter du monde atelier dont les capacités métier sont connues avec leurs paramètres exacts : isole la mécanique de la découverte.",
+    "type": "pilot_definition"
+  },
+  "functional": {
+    "format": "json",
+    "schema_ref": "/root/agentic/schema/pilot_definition_data"
+  },
+  "subjective": {}
+}

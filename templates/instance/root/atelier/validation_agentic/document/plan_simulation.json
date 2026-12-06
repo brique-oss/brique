@@ -1,0 +1,11 @@
+{
+  "brique": {"kind": "document"},
+  "objective": {
+    "name": "plan_simulation",
+    "description": "Plan exécutable mentalement du banc de validation agentic : état initial, conversations, appels Brique attendus, compactions, pannes et critères de décision avant automatisation."
+  },
+  "functional": {
+    "role": "Spécification de référence pour construire les scénarios automatisés P0 et P1 sans ambiguïté sur les effets attendus."
+  },
+  "subjective": {}
+}

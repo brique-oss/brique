@@ -171,7 +171,7 @@ fn truncated(message: &str) -> Error {
     typed("invalid", message, json!({"reason": "output_truncated"}))
 }
 
-fn parse_json_answer(raw_text: &str, stop_reason: Option<&Value>) -> Result<Value, Error> {
+pub fn parse_json_answer(raw_text: &str, stop_reason: Option<&Value>) -> Result<Value, Error> {
     json_loads(raw_text).map_err(|err| {
         if stop_reason.and_then(Value::as_str) == Some("max_tokens") {
             truncated("Anthropic stopped at max_tokens before the JSON answer was complete: raise parameters.max_output_tokens")

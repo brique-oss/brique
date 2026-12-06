@@ -1,0 +1,7 @@
+{
+  "client_id": "C-17",
+  "nom": "Camille Martin",
+  "niveau": "premium",
+  "commandes": ["CMD-1042", "CMD-2048"],
+  "canal_prefere": "email"
+}

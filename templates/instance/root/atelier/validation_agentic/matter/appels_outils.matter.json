@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "revision": 1796027221806526000,
+    "substance_framing": "bytes",
+    "substance_size_bytes": 210
+  },
+  "functional": {
+    "format": "json"
+  },
+  "objective": {
+    "description": "Journal observable des capacités simulées invoquées dans le monde de validation agentic.",
+    "name": "appels_outils"
+  },
+  "subjective": {}
+}

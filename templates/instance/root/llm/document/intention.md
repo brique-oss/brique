@@ -137,7 +137,11 @@ The `model_configuration` Matter in `/root/llm` starts as `{}`. Configure a prov
 
 In Brique Launcher's Models view, select a provider and choose model identifiers from Models.dev or enter a custom provider and model. Enter the base URL if the catalog omits it, then save the URL with its protocol and authentication mode. Each Wrapper uses that saved connection for inference and token counting. A model selection without a connection returns `missing_connection` when used for inference. Refreshing the catalog updates the available choices. It leaves saved connections and model selections intact. A connection can use an API key managed by BriqueSec through the same view. The authorized secret is bound to the provider, protocol and exact base URL. A changed URL requires a key authorized for that URL. The stored key can be replaced or removed, and the affected wrapper must be restarted to change the value in use.
 
-GenAI in Rust and LiteLLM in Python make the inference requests for Anthropic Messages, OpenAI Responses and OpenAI-compatible Chat Completions. The Wrapper translates the canonical request and normalizes the response. Native tools follow the connection protocol. `tokens.count` uses the Messages counting endpoint on an Anthropic connection.
+The Wrapper maps Brique messages, tools and generation options to the SDK's public interface. Rust uses GenAI. Python uses LiteLLM for Anthropic Messages and OpenAI Responses and its OpenAI client for OpenAI-compatible Chat Completions. Use native SDK options for sampling, token limits, stop sequences, reasoning effort and structured output wherever the SDK exposes them. The SDK adapts those options for the selected model. The Python 3.9 build uses an older LiteLLM release and keeps compatibility for Anthropic models whose sampling support that release cannot report.
+
+The connection determines the transport, including the exact base URL and authentication. In particular, a Chat Completions connection keeps that protocol even when a model identifier is also recognized by a native provider. Models.dev helps choose and configure a model. The selected model, endpoint and SDK govern the request at runtime.
+
+A model may use its default when it only supports default sampling. Preserve required features such as tools, the requested output format and the output token limit. A refusal by the SDK or provider remains an inference error. `tokens.count` uses the Messages counting endpoint on an Anthropic connection.
 
 `/root/llm/infer` selects the model from its parameters.
 
@@ -158,7 +162,7 @@ The Launcher indicates that a saved change takes effect after a Wrapper restart.
 
 ## Result
 
-`/root/llm` returns the response produced by inference.
+`/root/llm` projects the SDK result into the common inference response. It returns the generated content, ordered tool calls, resolved model, usage and stop reason. Use the SDK's normalized fields wherever they preserve that contract. Keep native blocks needed for a later turn as opaque provider data, in order and with their signatures intact. The SDK receives those blocks when replaying the assistant turn to the same provider. Responses can continue from these blocks with provider-side storage disabled.
 
 The transformation that requested the inference is responsible for understanding this response, transforming it, validating it against a domain contract, modifying Matters, or emitting new Intentions.
 

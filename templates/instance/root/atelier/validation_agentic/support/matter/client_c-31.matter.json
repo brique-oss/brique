@@ -1,0 +1,14 @@
+{
+  "brique": {
+    "kind": "matter"
+  },
+  "objective": {
+    "name": "client_c-31",
+    "description": "Client C-31 du monde de validation agentic."
+  },
+  "functional": {
+    "format": "json",
+    "role": "Source métier persistante ; sa substance doit être lue par matter.read, jamais supposée depuis son descripteur."
+  },
+  "subjective": {}
+}

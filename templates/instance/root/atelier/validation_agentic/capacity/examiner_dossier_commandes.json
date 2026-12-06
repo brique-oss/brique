@@ -1,0 +1,142 @@
+{
+  "brique": {
+    "cap_name": "examiner_dossier_commandes",
+    "kind": "dsl",
+    "wrapper": "",
+    "rel_ctx": "",
+    "lang": "brique_dsl"
+  },
+  "objective": {
+    "name": "examiner_dossier_commandes",
+    "description": "Pilote-Capacity : examine les commandes d'un client (recherche, lecture des Matters de commande) et en fait un triage.",
+    "agentic": {
+      "pilot": {
+        "subject": "commande"
+      }
+    }
+  },
+  "functional": {
+    "#root": {
+      "role": "Piloter une continuité d'enquête sur les commandes sans porter l'état de la conversation dans le plan.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "object"
+          },
+          "stimulus": {
+            "type": "object"
+          },
+          "max_inferences": {
+            "type": "integer"
+          },
+          "context_pressure": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "messages": {
+            "type": "array"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Une demande portant un client devient un triage fondé sur les commandes réellement lues dans des Matters.",
+        "invariants": [
+          "La liste des commandes vient d'une Capacity ordinaire.",
+          "Le contenu vient de matter.read, pas de la mémoire du modèle.",
+          "La seule décision cognitive passe par pilot.infer et reste dans le journal de la continuité."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "invoke": {
+                "@capacity": "/root/atelier/validation_agentic/commerce/commandes.rechercher",
+                "as": "references",
+                "with": {
+                  "client_id": "$input.message.content.client_id"
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/atelier/validation_agentic/commerce/commandes.lire",
+                "as": "commandes",
+                "with": {
+                  "matter_ids": "$references.payload.matter_ids"
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/pilot.infer",
+                "as": "triage",
+                "with": {
+                  "continuity_id": "$input.continuity_id",
+                  "run_id": "$input.run_id",
+                  "step": "triage-commandes",
+                  "framework": true,
+                  "model": {
+                    "provider": "fake",
+                    "model": "scripted",
+                    "parameters": {
+                      "max_output_tokens": 350
+                    }
+                  },
+                  "output_schema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commande_active",
+                      "constats",
+                      "prochaine_etape"
+                    ],
+                    "properties": {
+                      "commande_active": {
+                        "type": "string"
+                      },
+                      "constats": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "prochaine_etape": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "prompt_parts": [
+                    "Examine les commandes lues. Distingue strictement les dossiers et sélectionne celle qui nécessite une enquête logistique. N'invente aucun fait.",
+                    "$commandes.payload.items"
+                  ]
+                }
+              }
+            },
+            {
+              "output": {
+                "messages": [
+                  {
+                    "to": "user:1",
+                    "kind": "user",
+                    "content": "$triage.payload.output"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

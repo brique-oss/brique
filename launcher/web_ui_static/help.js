@@ -70,6 +70,7 @@ const REFERENCE = {
       ["Supervisor running", "The background process of the Launcher answers. Unavailable means the page cannot reach it: nothing can be started or stopped."],
       ["Create instance", "Initializes a world from the built-in template or a local checkout."],
       ["Add existing", "Registers a world that already exists on this computer, without changing it."],
+      ["Browser extension", "Lets web pages in your browser use your local instances, and sign their requests to other instances with one of them."],
       ["Local", "The instances registered on this computer, with their engine state (stopped, starting, ready, failed…). External means the engine was started outside the Launcher."],
       ["Remote", "Instances deployed on other machines and administered from here."],
       ["Add remote", "Registers a remote deployment: a Brique instance installed on another machine, to administer it from here."],
@@ -77,12 +78,12 @@ const REFERENCE = {
     ["Top bar", [
       ["Stop supervisor", "Stops the background process and every instance it started. Shown only while it runs."],
       ["Help", "Opens or closes this panel. Esc closes it."],
-      ["Settings", "Browser extension, connection diagnosis and appearance."],
+      ["Settings", "Connection diagnosis and appearance."],
     ]],
   ],
   overview: [
     ["Open instance", [
-      ["Web UI", "Opens the published interface of the instance in your browser, in the browser associated with it if there is one. It starts the engine first when needed. Disabled until the Web UI is published."],
+      ["Web UI", "Opens the published interface of the instance in the browser whose extension is associated with it. It starts the engine first when needed. Disabled until a browser extension is associated with the instance (Browser extension) and the Web UI is published."],
       ["Editor in VS Code", "Opens Brique Editor in the instance’s VS Code workspace and starts MCP Architect."],
       ["Editor standalone", "Opens Brique Editor in its own window and starts the instance when needed."],
     ]],
@@ -355,17 +356,18 @@ const REFERENCE = {
       ["Not available remotely", "Opening the source file, diagnosing a destination, rotating the signing key and the model keys of Models need the deployment's own administration on the server."],
     ]],
   ],
-  settings: [
+  extension: [
     ["Browser extension", [
-      ["Browsers", "The browsers found on this computer, and whether the extension of each is associated."],
-      ["Associated", "The local instances this browser may reach. Only instances that run from a runtime package can be associated."],
-      ["Signing identity", "The instance that signs the remote requests made from this browser."],
-      ["Open", "Opens that instance in this browser."],
-      ["Associate / Update", "Prepares the extension folder for the selected instances."],
-      ["Dissociate", "Removes the association with every instance."],
-      ["Extensions page", "Opens the browser's extensions page to load the prepared folder."],
-      ["Copy path", "Copies the folder to load as an unpacked extension."],
+      ["Browsers", "Chrome, Brave and Firefox, as found on this computer. Each has its own extension and its own association."],
+      ["Why this extension", "A web page cannot reach your computer and holds no key. The extension relays the page's requests to your instances; the page never sees a key."],
+      ["Local instances", "The instances this browser may reach. Only instances that run from a runtime package can be associated."],
+      ["Signing identity", "One per extension: the instance whose key signs every request this browser sends to another instance. It must be running when a page uses the extension."],
+      ["Associate / Update", "Prepares the extension folder for this browser and registers the extension with Brique. Untick every instance to stop using the extension."],
+      ["Copy path", "Copies the folder to load in the browser. It is the only thing to copy: nothing has to be pasted back into the Launcher."],
+      ["Open extensions page", "Opens the page of the browser where the folder is loaded (Load unpacked; in Firefox, Load Temporary Add-on)."],
     ]],
+  ],
+  settings: [
     ["Connection diagnosis", [
       ["Peer address", "A host and port, such as peer.example.org:8443."],
       ["Diagnose", "Checks DNS, the connection, the TLS certificate and the HTTP answer, step by step. It verifies no Brique identity, key or right."],
@@ -389,6 +391,7 @@ function overview(ctx) {
   if (i.publishing) now.push(tone("A publication is in progress. It stops and restarts the instance when needed."));
   else if (i.publication === "none") now.push(tone("The Web UI is not published yet: Publish builds its pages before it can be opened.", "alert"));
   else if (i.publication === "obsolete") now.push(tone("Interfaces changed since the last publication: Republish to see them in the Web UI.", "alert"));
+  if (!i.extension) now.push(tone("No browser extension is associated with this instance: Web UI stays greyed out until you associate one in Browser extension.", "alert"));
   if (i.workspaceFailed) now.push(tone("Brique Editor could not be opened. The message under the controls shows which step failed.", "alert"));
   if (i.running && ctx.mcp?.some((p) => p.name === "architect" && p.state === "running")) now.push(tone("The Architect profile is running: any connected agent has every right on this instance.", "alert"));
   return {
@@ -544,12 +547,21 @@ function add() {
 }
 
 function settings() {
-  return { title: "Settings", summary: "The browser extension, connection diagnosis and the appearance of the Launcher.", now: [],
+  return { title: "Settings", summary: "Connection diagnosis and the appearance of the Launcher.", now: [],
     steps: [
-      ["Use Brique from a browser", ["Select the browser, tick the instances it may reach and the one that signs its remote requests, then Associate.", "Load the prepared folder as an unpacked extension (Extensions page)."]],
       ["Diagnose a peer", ["Diagnose checks DNS, the connection, the TLS certificate and the HTTP answer. It verifies no Brique identity, key or right."]],
     ],
     reference: REFERENCE.settings, terms: [], links: [link.guide] };
+}
+
+function extension() {
+  return { title: "Browser extension", summary: "Use your Brique instances from web pages, yours or other people's.", now: [],
+    steps: [
+      ["Associate", ["Choose the browser, tick the local instances it may reach, choose the signing identity, then Associate."]],
+      ["Install once", ["Copy path, open the extensions page, turn on Developer mode, Load unpacked and choose the copied folder.", "In Firefox: about:debugging, This Firefox, Load Temporary Add-on, then the folder's manifest.json; load it again after each restart of Firefox."]],
+      ["Keep it current", ["After an Update here, reload the extension in the browser.", "Untick every instance to stop using it, then remove it from the browser."]],
+    ],
+    reference: REFERENCE.extension, terms: [], links: [link.guide] };
 }
 
 function deployment(ctx) {
@@ -609,7 +621,7 @@ export function helpFor(ctx) {
     if (ctx.tab === "Deployment") return deployment(ctx);
     return overview(ctx);
   }
-  return ({ create, add, settings, remote, remoteAdd }[ctx.view] || home)(ctx);
+  return ({ create, add, settings, extension, remote, remoteAdd }[ctx.view] || home)(ctx);
 }
 
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

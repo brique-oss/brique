@@ -1,0 +1,14 @@
+{
+  "commande_id": "CMD-3010",
+  "client_id": "C-23",
+  "statut": "expediee",
+  "expedition_id": "EXP-77",
+  "articles": [
+    {
+      "sku": "PED-2",
+      "quantite": 2
+    }
+  ],
+  "total_eur": 120,
+  "revision": 1
+}

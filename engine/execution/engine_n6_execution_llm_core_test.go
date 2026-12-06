@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ import (
 )
 
 // Exercise the real engine, the common model configuration and the two SDK wrappers
-// with an Anthropic Messages fixture. No external provider or real API key is used.
+// with fixtures for every configured protocol. No external provider or real API key is used.
 func TestEngine_N6_EXEC_LLMCoreAnswersAlikeInPythonAndRust(t *testing.T) {
 	requireCargo(t)
 	venv := strings.TrimSpace(os.Getenv("BRIQUE_TEST_LLM_VENV"))
@@ -88,14 +89,64 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/chat/completions" {
-			if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "" || request["model"] != "local-model" {
-				http.Error(w, "unexpected authentication or model", http.StatusBadRequest)
+			effort, explicitEffort := request["reasoning_effort"]
+			expectedModel := (request["model"] == "gpt-5.4" && effort == "low") ||
+				(request["model"] == "local-model-high" && !explicitEffort)
+			if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "" || !expectedModel ||
+				request["temperature"] != 0.2 || request["tools"] == nil ||
+				(request["max_tokens"] != 8.0 && request["max_completion_tokens"] != 8.0) {
+				http.Error(w, "compatible endpoint lost its model, options, or anonymous identity", http.StatusBadRequest)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "chat_fixture", "object": "chat.completion", "created": 123, "model": request["model"],
 				"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
 					"message": map[string]any{"role": "assistant", "content": "local answer"}}},
+			})
+			return
+		}
+		if r.URL.Path == "/v1/responses" {
+			reasoning, _ := request["reasoning"].(map[string]any)
+			output, _ := request["text"].(map[string]any)
+			format, _ := output["format"].(map[string]any)
+			include, _ := request["include"].([]any)
+			_, hasTemperature := request["temperature"]
+			_, hasTopP := request["top_p"]
+			if r.Header.Get("Authorization") != "" || request["model"] != "o3" || request["max_output_tokens"] != 128.0 ||
+				reasoning["effort"] != "low" || format["type"] != "json_schema" || request["tools"] == nil ||
+				request["store"] != false || !slices.Contains(include, "reasoning.encrypted_content") || hasTemperature || hasTopP {
+				http.Error(w, "Responses options or endpoint were lost", http.StatusBadRequest)
+				return
+			}
+			items, _ := request["input"].([]any)
+			var replayed, toolOutput bool
+			for _, item := range items {
+				block, _ := item.(map[string]any)
+				switch block["type"] {
+				case "reasoning":
+					replayed = block["id"] == "rs_fixture" && block["encrypted_content"] == "sealed-fixture"
+				case "function_call_output":
+					toolOutput = block["call_id"] == "call_fixture" && block["output"] == "done"
+				}
+			}
+			blocks := []map[string]any{
+				{"type": "reasoning", "id": "rs_fixture", "encrypted_content": "sealed-fixture", "summary": []any{}},
+				{"type": "function_call", "id": "fc_fixture", "call_id": "call_fixture", "name": "t", "arguments": "{}"},
+			}
+			if toolOutput {
+				if !replayed {
+					http.Error(w, "opaque Responses block was lost", http.StatusBadRequest)
+					return
+				}
+				blocks = []map[string]any{{"type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
+					"content": []map[string]any{{"type": "output_text", "text": `{"ok":true}`, "annotations": []any{}}}}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "resp_fixture", "object": "response", "model": request["model"], "created_at": 123,
+				"status": "completed", "output": blocks, "usage": map[string]any{
+					"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+					"input_tokens_details": map[string]any{"cached_tokens": 2},
+				},
 			})
 			return
 		}
@@ -111,7 +162,21 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 			http.Error(w, "wrong destination", http.StatusNotFound)
 			return
 		}
-		if request["model"] == "second" {
+		switch request["model"] {
+		case "claude-haiku-5-5":
+			_, hasTemperature := request["temperature"]
+			_, hasTopP := request["top_p"]
+			if hasTemperature || hasTopP {
+				http.Error(w, "model requires default sampling", http.StatusBadRequest)
+				return
+			}
+		case "claude-haiku-4-5-20251001":
+			if request["temperature"] != 0.0 || request["top_p"] != 0.9 {
+				http.Error(w, "supported sampling parameters were lost", http.StatusBadRequest)
+				return
+			}
+		}
+		if request["model"] == "claude-sonnet-4-6" {
 			output, _ := request["output_config"].(map[string]any)
 			if output["effort"] != "low" {
 				http.Error(w, "configured effort was lost", http.StatusBadRequest)
@@ -155,12 +220,15 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 	modelSettings := func(model string) map[string]any {
 		return map[string]any{"default_provider": "anthropic", "providers": map[string]any{
 			"anthropic":        map[string]any{"connection": connection, "levels": map[string]any{"fast": map[string]any{"model": model}}},
-			"mistral":          map[string]any{"connection": connection, "levels": map[string]any{"standard": map[string]any{"model": "second", "effort": "low"}}},
+			"mistral":          map[string]any{"connection": connection, "levels": map[string]any{"standard": map[string]any{"model": "claude-sonnet-4-6", "effort": "low"}}},
 			"fixture-provider": map[string]any{"connection": connection, "levels": map[string]any{}},
 			"fixture-no-key":   map[string]any{"connection": connection, "levels": map[string]any{}},
 			"openai":           map[string]any{"levels": map[string]any{"fast": map[string]any{"model": "old-model"}}},
 			"local-model-server": map[string]any{"connection": map[string]any{
 				"base_url": endpoint, "protocol": "openai-chat", "authentication": "none",
+			}, "levels": map[string]any{}},
+			"responses-fixture": map[string]any{"connection": map[string]any{
+				"base_url": endpoint, "protocol": "openai-responses", "authentication": "none",
 			}, "levels": map[string]any{}},
 		}}
 	}
@@ -254,6 +322,17 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 		return out
 	}
 
+	for _, model := range []string{"claude-haiku-4-5-20251001", "claude-haiku-5-5"} {
+		request := plain("anthropic")
+		request["model"] = model
+		parameters := request["parameters"].(map[string]any)
+		parameters["temperature"], parameters["top_p"] = 0.0, 0.9
+		answer := call("sampling-"+model, "infer", map[string]any{"provider": "anthropic", "request": request})
+		if answer.Status != circulation.ValueStatusOK {
+			t.Fatalf("sampling for %s: %+v error=%+v", model, answer, answer.Error)
+		}
+	}
+
 	for _, provider := range []string{"anthropic", "mistral", "fixture-provider"} {
 		request := withTools(provider)
 		request["output"] = map[string]any{"format": "json_schema", "schema": map[string]any{"type": "object"}}
@@ -286,8 +365,10 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 			t.Fatalf("%s wrong structured output: %+v", provider, output)
 		}
 	}
-	local := plain("local-model-server")
-	local["model"] = "local-model"
+	local := withTools("local-model-server")
+	local["model"] = "gpt-5.4"
+	local["requirements"] = map[string]any{"reasoning": "low"}
+	local["parameters"].(map[string]any)["temperature"] = 0.2
 	localAnswer := call("local-model-server", "infer", map[string]any{"provider": "local-model-server", "request": local})
 	if localAnswer.Status != "ok" {
 		t.Fatalf("anonymous compatible endpoint: %+v error=%+v", localAnswer, localAnswer.Error)
@@ -295,6 +376,43 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 	localResponse := mustExecutionPayloadMap(t, localAnswer.Payload["response"])
 	if mustExecutionPayloadMap(t, localResponse["output"])["content"] != "local answer" {
 		t.Fatalf("unexpected compatible endpoint answer: %+v", localResponse)
+	}
+	local["model"] = "local-model-high"
+	delete(local, "requirements")
+	aliasAnswer := call("literal-model-name", "infer", map[string]any{"provider": "local-model-server", "request": local})
+	if aliasAnswer.Status != circulation.ValueStatusOK {
+		t.Fatalf("compatible endpoint with a literal model name: %+v error=%+v", aliasAnswer, aliasAnswer.Error)
+	}
+	responses := withTools("responses-fixture")
+	responses["model"] = "o3"
+	responses["requirements"] = map[string]any{"reasoning": "low"}
+	responses["parameters"] = map[string]any{"max_output_tokens": 128, "temperature": 0.2, "top_p": 0.9}
+	responses["output"] = map[string]any{"format": "json_schema", "schema": map[string]any{
+		"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}},
+		"required": []string{"ok"}, "additionalProperties": false,
+	}}
+	first := call("responses-first", "infer", map[string]any{"provider": "responses-fixture", "request": responses})
+	if first.Status != circulation.ValueStatusOK {
+		t.Fatalf("Responses first turn: %+v error=%+v", first, first.Error)
+	}
+	firstResponse := mustExecutionPayloadMap(t, first.Payload["response"])
+	if usage := mustExecutionPayloadMap(t, firstResponse["usage"]); fmt.Sprint(usage["cached_input_tokens"]) != "2" {
+		t.Fatalf("Responses lost reported cache usage: %+v", usage)
+	}
+	firstOutput := mustExecutionPayloadMap(t, firstResponse["output"])
+	blocks, _ := firstOutput["assistant_content"].([]any)
+	if len(blocks) != 2 || mustExecutionPayloadMap(t, blocks[0])["provider"] != "responses-fixture" {
+		t.Fatalf("invalid Responses tool output: %+v", firstOutput)
+	}
+	responses["messages"] = append(responses["messages"].([]any), map[string]any{"role": "assistant", "content": blocks},
+		map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "call_id": "call_fixture", "content": "done"}}})
+	second := call("responses-follow-up", "infer", map[string]any{"provider": "responses-fixture", "request": responses})
+	if second.Status != circulation.ValueStatusOK {
+		t.Fatalf("Responses follow-up: %+v error=%+v", second, second.Error)
+	}
+	secondOutput := mustExecutionPayloadMap(t, mustExecutionPayloadMap(t, second.Payload["response"])["output"])
+	if mustExecutionPayloadMap(t, secondOutput["content"])["ok"] != true {
+		t.Fatalf("wrong Responses structured output: %+v", secondOutput)
 	}
 	count := call("tokens", "tokens.count", map[string]any{"request": plain("anthropic")})
 	if count.Status != "ok" || fmt.Sprint(count.Payload["input_tokens"]) != "25" {
@@ -349,7 +467,7 @@ func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
 	}
 	answer := mustExecutionPayloadMap(t, successful.Payload["response"])
 	if mustExecutionPayloadMap(t, answer["output"])["content"] != "loopback answer" ||
-		mustExecutionPayloadMap(t, answer["resolved"])["model"] != "second" {
+		mustExecutionPayloadMap(t, answer["resolved"])["model"] != "claude-sonnet-4-6" {
 		t.Fatalf("configured inference answer: %+v", answer)
 	}
 	failure := problem(call("unknown-level", "infer", map[string]any{"request": map[string]any{}, "level": "deep"}))

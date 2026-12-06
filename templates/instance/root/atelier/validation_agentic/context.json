@@ -1,0 +1,84 @@
+{
+  "brique": {
+    "children_list": [
+      "commerce",
+      "logistique",
+      "support",
+      "finance"
+    ],
+    "ctx_ext_name": "",
+    "ctx_name": "validation_agentic",
+    "ctx_version": "1",
+    "engine_config": {
+      "communication": {
+        "interfaces": [
+          {
+            "config": {
+              "egress_enabled": true,
+              "ingress_enabled": true,
+              "path": "/wrapper/atelier-validation-tools"
+            },
+            "driver": "ws",
+            "name": "validation_tools",
+            "type": "wrapper"
+          }
+        ],
+        "wrapper_boundary": [
+          "validation_tools"
+        ]
+      },
+      "execution": {
+        "wrappers": [
+          {
+            "mode": "interpreted",
+            "ready_timeout_ms": 5000,
+            "run": {
+              "cmd": [
+                "python3",
+                "main.py"
+              ],
+              "env": {
+                "BRIQUE_WRAPPER_NAME": "validation_tools"
+              },
+              "env_name": "env1",
+              "log": {
+                "enabled": true
+              },
+              "shell": false
+            },
+            "stop_timeout_ms": 1000,
+            "watch": [
+              "../../../../../wrapper/python/lib"
+            ],
+            "wrapper_name": "validation_tools"
+          }
+        ]
+      },
+      "matter": {},
+      "reflexive": {},
+      "trace": {
+        "enabled": false,
+        "flush_every_interval": 1000,
+        "flush_every_n": 256,
+        "level": "intentions",
+        "payloads": false,
+        "ring_capacity": 8192,
+        "segment_max_bytes": 16777216
+      }
+    },
+    "engine_version": "0.0.1"
+  },
+  "objective": {
+    "name": "validation_agentic",
+    "description": "Petit monde Brique déterministe pour valider des pilotes représentatifs : découverte sémantique, lecture de Matters, exécution contrôlée, refus, délégation et continuité cognitive."
+  },
+  "functional": {
+    "role": "worker",
+    "invariants": [
+      "Le monde ne dépend pas des Matters internes du contexte agentic.",
+      "Les effets métier sont simulés et chaque invocation est observable.",
+      "Une capacité découvrable peut être inaccessible au pilote qui la découvre."
+    ]
+  },
+  "subjective": {}
+}

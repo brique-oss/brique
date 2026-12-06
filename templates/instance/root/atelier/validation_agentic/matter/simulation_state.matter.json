@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "matter",
+    "revision": 1796027174392959000,
+    "substance_framing": "bytes",
+    "substance_size_bytes": 28
+  },
+  "functional": {
+    "format": "json"
+  },
+  "objective": {
+    "description": "Portes déterministes utilisées uniquement pour injecter une attente dans les profils P1 du monde de validation.",
+    "name": "simulation_state"
+  },
+  "subjective": {}
+}

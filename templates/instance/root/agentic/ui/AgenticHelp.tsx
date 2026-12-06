@@ -101,7 +101,7 @@ export function AgenticHelp() {
         <div ref={content} style={t.body}>
           {topic === "overview" && <section>
             <h2 style={t.h2}>An agent inhabits a world it can understand and transform</h2>
-            <p style={t.p}>In Brique, an agent is not limited to answering the current message. Its activity takes place in a structured world: <strong>Contexts</strong> give resources a place, <strong>Capacities</strong> describe possible transformations, <strong>Matters</strong> hold substance, and <strong>Documents</strong> preserve descriptions, understanding and situated experiences.</p>
+            <p style={t.p}>In Brique, an agent activity takes place in a structured world: <strong>Contexts</strong> give resources a place, <strong>Capacities</strong> describe possible transformations, <strong>Matters</strong> hold substance, and <strong>Documents</strong> preserve descriptions, understanding and situated experiences.</p>
             <WorldDiagram />
             <p style={t.p}>As it works, the agent can discover what exists by meaning, mobilize authorized resources, distribute a task into another Continuity, recall relevant experiences, and express what the world still needs through Requirements.</p>
             <div style={t.grid}>
@@ -144,7 +144,7 @@ export function AgenticHelp() {
 
           {topic === "memory" && <section>
             <h2 style={t.h2}>Memory: an experience remains in the world</h2>
-            <p style={t.p}>The Brique memory is not merely the text of an old conversation. A memory is a <strong>situated Document</strong> that preserves a concrete experience in the Context where it makes sense, with its own semantic qualifications and associations to relevant elements.</p>
+            <p style={t.p}>The Brique memory is a <strong>situated Document</strong> that preserves a concrete experience in the Context where it makes sense, with its own semantic qualifications and associations to relevant elements.</p>
             <div style={t.grid}>
               <Box label="Crystallize">A Pilot can prepare an experience for publication as a memory. Its content can preserve what happened, where and to which elements it relates.</Box>
               <Box label="Evocation">When a Context or a related element is mobilized, a short memory evocation may join the Pilot's inference context.</Box>

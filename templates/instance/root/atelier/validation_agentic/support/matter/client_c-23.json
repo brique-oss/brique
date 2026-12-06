@@ -1,0 +1,10 @@
+{
+  "client_id": "C-23",
+  "nom": "Alex Dupont",
+  "niveau": "standard",
+  "commandes": [
+    "CMD-3010",
+    "CMD-3011"
+  ],
+  "canal_prefere": "telephone"
+}

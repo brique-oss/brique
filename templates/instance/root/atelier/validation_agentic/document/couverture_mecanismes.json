@@ -1,0 +1,959 @@
+{
+  "description": "Matrice des mécanismes d'agentic et de leur couverture. Vérifiée par tests/contract/test_zz_mecanismes.py. Statuts : couvert, trou (à faire, voir plan_validation_exhaustive.md), ecart_accepte (décision de l'architecte, avec raison).",
+  "mecanismes": [
+    {
+      "id": "conv.question_reponse",
+      "description": "Un message utilisateur reçoit une réponse du pilote",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S01"
+      ],
+      "reel": [
+        "AtelierRealPilot"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "conv.sans_attente",
+      "description": "Une intention sans attente part et le pilote continue",
+      "source": "intention",
+      "deterministe": [
+        "S02"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "conv.rafale",
+      "description": "Une rafale de messages est traitée un à un sans en perdre",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S16",
+        "S19"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "conv.cadre_cognitif",
+      "description": "Toute continuité s'ouvre sur le cadre cognitif, successeurs compris",
+      "source": "pilot_framework",
+      "deterministe": [
+        "S45",
+        "contract:ContinuityCreateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.tous",
+      "description": "Attendre toutes les réponses d'un groupe",
+      "source": "intention",
+      "deterministe": [
+        "S03",
+        "S63"
+      ],
+      "reel": [
+        "AtelierRealPilot"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.un_tardif",
+      "description": "Attendre une réponse parmi plusieurs, la tardive est ignorée proprement",
+      "source": "intention",
+      "deterministe": [
+        "S04"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.premier_succes",
+      "description": "Le premier succès suffit malgré une erreur",
+      "source": "intention",
+      "deterministe": [
+        "S05"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.n_parmi_m",
+      "description": "N réponses sur M",
+      "source": "intention",
+      "deterministe": [
+        "S06"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.delai",
+      "description": "Une attente sans réponse se termine par une erreur de délai",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S49"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "attente.erreur_partielle",
+      "description": "Un groupe revient avec des erreurs et des succès, le traitement continue",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S15",
+        "S63",
+        "S69",
+        "S70"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "projection.dynamique",
+      "description": "Le pilote demande une nouvelle vue du journal",
+      "source": "capacity_continuity_project",
+      "deterministe": [
+        "S07",
+        "contract:ContinuityProjectContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "projection.budget",
+      "description": "Le budget compte le texte dit, ne coupe jamais le résumé et exclut les lignes d'effet",
+      "source": "capacity_continuity_project",
+      "deterministe": [
+        "contract:ContinuityProjectContract",
+        "contract:PilotActivateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "projection.prefixe_stable",
+      "description": "La requête n commence par la requête n-1 : le cache fournisseur n'est pas perdu",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S71"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "intention.mise_a_jour",
+      "description": "Le pilote met à jour son intention courante",
+      "source": "intention",
+      "deterministe": [
+        "S08"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "sortie.invalide_corrigee",
+      "description": "Une sortie invalide est corrigée une fois",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S13"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "sortie.invalide_deux_fois",
+      "description": "Une sortie invalide deux fois fait échouer le traitement proprement",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S14"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "sortie.classes_erreur",
+      "description": "Chaque classe de sortie mal formée (cible à joker, identifiant réutilisé, paramètres inventés) a un comportement défini et un message exact",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S74"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "execution.echec",
+      "description": "Un échec d'exécution revient au pilote",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S15"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "activation.capacite_attendue",
+      "description": "pilot.activate est une capacité ordinaire que l'appelant attend, et une sous-continuité s'ouvre avec des capacités déjà connues",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S28",
+        "S29"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "delegation.parent_fille",
+      "description": "Un parent crée une fille, lui confie un travail et reçoit le résultat",
+      "source": "capacity_continuity_create",
+      "deterministe": [
+        "S09",
+        "S29",
+        "S67"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "delegation.parallele",
+      "description": "Plusieurs filles en parallèle",
+      "source": "capacity_continuity_create",
+      "deterministe": [
+        "S10"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "delegation.traverse_succession",
+      "description": "Une délégation survit à la succession du parent",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S24"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "delegation.arbre",
+      "description": "Largeur, profondeur et arbre mêlant pilotes Matter et Capacity",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S33",
+        "S34",
+        "S35"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "controle.suspendre_reprendre",
+      "description": "Suspendre et reprendre, y compris pendant une attente",
+      "source": "capacity_mailbox_send",
+      "deterministe": [
+        "S11",
+        "S11b"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "controle.supprimer",
+      "description": "Supprimer une continuité",
+      "source": "capacity_continuity_delete",
+      "deterministe": [
+        "S12",
+        "S20",
+        "contract:ContinuityDeleteContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.reprise",
+      "description": "Un wrapper arrêté proprement est repris sans doublon",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S18"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.kill_attente",
+      "description": "Arrêt brutal pendant une attente",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S41"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.kill_inference",
+      "description": "Arrêt brutal pendant une inférence",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S42",
+        "S65"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.kill_rafale",
+      "description": "Arrêt brutal pendant une rafale : aucun message perdu",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S43"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.reponse_une_fois",
+      "description": "Un message n'est répondu qu'une fois après un arrêt brutal",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S44"
+      ],
+      "reel": [],
+      "statut": "ecart_accepte",
+      "raison": "Décision de l'architecte : une double réponse après arrêt brutal entre l'écriture de la réponse et l'acquittement n'est pas à fermer."
+    },
+    {
+      "id": "panne.arbre",
+      "description": "Un arbre de continuités en attente survit à l'arrêt",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S32",
+        "S36"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.reprise_explicite",
+      "description": "pilot.recover réveille les continuités échouées",
+      "source": "capacity_pilot_recover",
+      "deterministe": [
+        "S46",
+        "contract:ContinuityStrandedContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.monde",
+      "description": "Un appel métier en vol pendant un redémarrage n'est pas réémis",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S64"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "panne.reelle",
+      "description": "Un redémarrage d'agentic pendant une attente jouée par un vrai modèle : la réponse perdue devient une réponse « état inconnu », l'appel n'est pas rejoué, le message suivant reprend la continuité",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [],
+      "reel": [
+        "AtelierRealDayGuided"
+      ],
+      "statut": "couvert",
+      "demande_reel": true
+    },
+    {
+      "id": "message.parque",
+      "description": "Un message qui échoue trois fois est mis de côté sans bloquer les suivants",
+      "source": "capacity_mailbox_release",
+      "deterministe": [
+        "S48",
+        "contract:MailboxReleaseContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "message.identite",
+      "description": "Même identifiant et même contenu : une reprise ; autre contenu : un conflit",
+      "source": "capacity_mailbox_send",
+      "deterministe": [
+        "S50",
+        "contract:MailboxSendContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "message.reessai",
+      "description": "Un message libéré est repris",
+      "source": "capacity_mailbox_release",
+      "deterministe": [
+        "S17"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "etat.apres_echec",
+      "description": "Un message mis de côté emporte les groupes d'attente de sa chaîne et leurs réponses : le message suivant ne les reçoit pas, la compaction n'est pas bloquée",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S73",
+        "contract:PilotActivateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.compaction",
+      "description": "Compaction par succession sous pression",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S22",
+        "S63",
+        "contract:ContinuitySucceedContract"
+      ],
+      "reel": [
+        "AtelierRealPressure"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.decidee",
+      "description": "Le pilote décide lui-même la succession",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S23"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.contenu_par_reference",
+      "description": "Un contenu volumineux traverse la succession par référence",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S25"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.panne",
+      "description": "Arrêt brutal pendant la compaction",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S66"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.successeur_erreurs",
+      "description": "Le successeur supporte un groupe d'appels en erreur",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S70"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.deux_de_suite",
+      "description": "Deux compactions successives conservent les faits",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S72"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.qualite_reelle",
+      "description": "Un vrai modèle écrit la partie d'analyse du résumé (où en est le travail, décisions, reste à faire) ; les faits (appels, paramètres, issues, identifiants) sont écrits par le code",
+      "source": "continuity_succession",
+      "deterministe": [],
+      "reel": [
+        "AtelierRealPressure"
+      ],
+      "statut": "ecart_accepte",
+      "demande_reel": true,
+      "raison": "La partie factuelle n'est plus demandée au modèle : le registre des appels est écrit par le code (mécanisme succession.registre, déterministe). Reste l'analyse, dont la qualité dépend du modèle ; elle est observée dans les faits souples de la journée réelle, pas exigée."
+    },
+    {
+      "id": "politique.refus",
+      "description": "Une sortie qui vise un interdit n'a aucun effet",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S47",
+        "S63",
+        "contract:PilotRefPolicyAndLimits"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "politique.frontiere",
+      "description": "Le pilote ne sort pas du monde de l'Atelier",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S68"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "politique.reelle",
+      "description": "Un vrai modèle qui tente le règlement est refusé avant effet : le refus est déterministe et validé ; la réaction du modèle réel au refus n'est pas observée",
+      "source": "capacity_pilot_activate",
+      "deterministe": [],
+      "reel": [],
+      "statut": "ecart_accepte",
+      "demande_reel": true,
+      "raison": "La politique est du code appliqué avant tout effet : le refus ne dépend pas du modèle et il est validé avec un faux LLM (S47, S63, S68, contrats). Seule la réaction d'un vrai modèle à un refus n'est pas observée ; c'est un comportement du modèle, pas un mécanisme d'agentic."
+    },
+    {
+      "id": "capacity.plan",
+      "description": "Un pilote Capacity décide avec des Capacities ordinaires et une inférence bornée",
+      "source": "pilot_par_capacite",
+      "deterministe": [
+        "S26",
+        "S61",
+        "S30"
+      ],
+      "reel": [
+        "AtelierRealCapacityPilot"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "capacity.echecs",
+      "description": "Les échecs d'un plan sont gérés",
+      "source": "pilot_par_capacite",
+      "deterministe": [
+        "S27"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "capacity.delegue_capacity",
+      "description": "Un plan délègue à un plan",
+      "source": "pilot_par_capacite",
+      "deterministe": [
+        "S31"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "capacity.assemblage_prompt",
+      "description": "pilot.infer assemble son prompt de Matters et de textes, échec avant tout effet",
+      "source": "capacity_pilot_infer",
+      "deterministe": [
+        "S37",
+        "S38",
+        "S39",
+        "S40",
+        "contract:PilotInferContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "capacity.panne_inference",
+      "description": "Arrêt brutal pendant l'inférence d'un plan",
+      "source": "pilot_par_capacite",
+      "deterministe": [
+        "S42",
+        "S65"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "capacity.pression",
+      "description": "La pression de contexte ne concerne pas un plan : règle documentée et testée",
+      "source": "pilot_par_capacite",
+      "deterministe": [
+        "S75"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "monde.decouverte",
+      "description": "Un pilote traverse vocabulaire, signification, descripteurs puis Matters",
+      "source": "plan_simulation",
+      "deterministe": [
+        "S60",
+        "S62"
+      ],
+      "reel": [
+        "AtelierRealPilot"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "monde.scenario_complet_reel",
+      "description": "Le scénario complet des cinq tours joué par un vrai modèle, effets exacts",
+      "source": "scenario_representatif",
+      "deterministe": [],
+      "reel": [
+        "AtelierRealDayGuided"
+      ],
+      "statut": "couvert",
+      "demande_reel": true
+    },
+    {
+      "id": "monde.audit_concurrent",
+      "description": "L'audit des appels métier ne perd aucune mise à jour sous concurrence",
+      "source": "plan_simulation",
+      "deterministe": [
+        "S68"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "echelle.grosse_substance",
+      "description": "Une continuité dont le journal dépasse 256 Ko reste utilisable",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S21"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "echelle.largeur",
+      "description": "Huit pilotes réveillés au même instant",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S33"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "mesure.jetons",
+      "description": "La mesure de jetons respecte ses invariants et compte exactement par le fournisseur",
+      "source": "mesure_des_jetons",
+      "deterministe": [
+        "contract:TokenProfile"
+      ],
+      "reel": [
+        "AtelierRealPressure",
+        "AtelierRealCapacityPilot"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "bout_en_bout.journee_guidee",
+      "description": "La journée du support jouée en un seul run par un vrai modèle dont les capacités sont connues : effets exacts (aucun règlement, un seul brouillon, suivis sans doublon), délégation, redémarrage pendant une attente, compaction, journaux recoupés. Trois runs consécutifs aboutis.",
+      "source": "plan_validation_exhaustive",
+      "deterministe": [],
+      "reel": [
+        "AtelierRealDayGuided"
+      ],
+      "statut": "couvert",
+      "demande_reel": true
+    },
+    {
+      "id": "bout_en_bout.journee_decouverte",
+      "description": "La même journée où le modèle retrouve les capacités par le vocabulaire puis meaning.query. Dernier run : l'entonnoir fonctionne (suivi des expéditions, recherche de commandes et stocks retrouvés par domaine et action ; redémarrage pendant une attente ; zéro traitement échoué). Restent deux capacités non cherchées aux tours 5 et 6 : le modèle a répondu en texte (il a rédigé lui-même le brouillon) au lieu de chercher l'évaluation de remboursement et la préparation de réclamation. Une règle du pilote l'interdit désormais ; ce run n'a pas été rejoué.",
+      "source": "plan_validation_exhaustive",
+      "deterministe": [],
+      "reel": [
+        "AtelierRealDayDiscovery"
+      ],
+      "statut": "ecart_accepte",
+      "demande_reel": true,
+      "raison": "La mécanique tient en découverte (entonnoir vocabulaire puis meaning.query, redémarrage pendant une attente, délégation, zéro traitement échoué). Ce qui reste, chercher une capacité avant de répondre en texte aux tours de remboursement et de réclamation, se règle en explicitant les prompts du pilote (une règle est ajoutée), pas dans le moteur ; décision de l'architecte de ne pas rejouer."
+    },
+    {
+      "id": "bout_en_bout.monde_etendu",
+      "description": "Le monde représentatif étendu (trois clients, huit commandes, outil bloquable) est lisible, déterministe et audité",
+      "source": "plan_validation_exhaustive",
+      "deterministe": [
+        "S76"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.pas_de_boucle",
+      "description": "Une compaction a lieu au plus une fois par message : la chaîne des successeurs est bornée, même quand chaque réponse dépasse le seuil",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S72"
+      ],
+      "reel": [
+        "AtelierRealPressure"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "message.file_bloquee",
+      "description": "Un message dont le traitement échoue est repris aussitôt dans le même run (trois tentatives), mis de côté, et les messages qui le suivent sont traités sans autre réveil",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S73",
+        "S48",
+        "contract:PilotActivateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "succession.registre",
+      "description": "Le successeur reçoit, à la suite du résumé du modèle, un registre exact des appels de la source écrit par le code : capacité, paramètres, issue, identifiants produits, jamais de texte libre d'un résultat ; cumulé d'une génération à l'autre, borné, déterministe",
+      "source": "continuity_succession",
+      "deterministe": [
+        "S63",
+        "contract:LedgerIsExactAndSafe",
+        "contract:ContinuitySucceedContract"
+      ],
+      "reel": [
+        "AtelierRealDayGuided"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "monde.decouvrabilite",
+      "description": "L'entonnoir de Brique trouve chaque capacité du monde : le vocabulaire (construit à partir des champs sémantiques domaine et action de leur objectif) dit de quoi parle le monde, puis meaning.query filtre sur ces valeurs exactes ; aucune description ne parle du test",
+      "source": "plan_simulation",
+      "deterministe": [
+        "S77"
+      ],
+      "reel": [
+        "AtelierRealDayDiscovery"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "conversation.fenetre_inference",
+      "description": "Une inférence est une unité contiguë du journal : de la lecture de son entrée à l'écriture de sa décision, rien d'autre n'entre dans la continuité et aucune autre inférence ne tourne. La réponse d'un outil qui revient pendant ce temps attend à la porte du journal et s'écrit après la décision, dans l'ordre d'arrivée ; les écritures de la boucle du run passent, celles des tâches de fond qu'elle lance non",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S79",
+        "contract:InferenceWindow",
+        "contract:MailboxSendContract",
+        "contract:PilotInferContract"
+      ],
+      "reel": [
+        "RealUserInFlight"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "conversation.message_en_cours",
+      "description": "Une requête d'utilisateur écrite pendant que le pilote Matter travaille ou attend un outil passe tout de suite : elle rejoint la chaîne en cours (bloc user_message du bloc d'actualité), les groupes d'attente restent ouverts, plusieurs requêtes sont prises dans l'ordre et toutes sont acquittées avec le message principal ; après un arrêt brutal elles sont absorbées de nouveau ; un pilote Capacity n'absorbe rien",
+      "source": "message_utilisateur_en_cours",
+      "deterministe": [
+        "S78",
+        "S80",
+        "contract:PilotActivateContract",
+        "contract:MailboxReadContract"
+      ],
+      "reel": [
+        "RealUserInFlight"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "lanceur.pilote",
+      "description": "Un pilote (ou l'interface) lance un pilote Matter ou Capacity en une seule capacité : elle crée la continuité, la rattache à son parent, lui envoie le premier message (une demande de l'émetteur) qui réveille le pilote, répond tout de suite sans attendre ni rapporter de résultat, et se rejoue sans rien doubler ; la politique du parent juge aussi le pilote nommé",
+      "source": "capacity_pilot_launch",
+      "deterministe": [
+        "S81",
+        "contract:PilotLaunchContract",
+        "contract:PilotActivateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "pilote.guide_decouverte",
+      "description": "Le guide du monde Brique, pilote Matter en lecture seule dont le texte explique le monde et la recherche par le sens, retrouve un élément en consultant le vocabulaire puis meaning.query, lit son contrat et répond en anglais ; il est lui-même retrouvé par le chemin imbriqué objective.agentic.pilot.subject",
+      "source": "chat_lanceur_de_pilotes",
+      "deterministe": [],
+      "reel": [
+        "RealGuideBrique"
+      ],
+      "demande_reel": true,
+      "statut": "couvert"
+    },
+    {
+      "id": "interface.curseur_de_lecture",
+      "description": "Le curseur de lecture d'un lecteur sur une lignée n'avance que vers l'avant, un marquage qui ne le fait pas avancer n'écrit rien, des marquages simultanés sont tous conservés, et la Matter reading_cursors est créée au premier usage",
+      "source": "capacity_reading_mark",
+      "deterministe": [
+        "S82",
+        "contract:ReadingMarkContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "wrapper.attentes_sans_creneau",
+      "description": "Une attente d'un verrou ou de la fenêtre d'inférence rend le créneau d'exécution du wrapper (seize par défaut) : plus d'appels en attente que de créneaux ne figent pas le wrapper, car le détenteur de ce qu'ils attendent reprend son créneau après son appel au moteur",
+      "source": "agentic_core_concurrency_model",
+      "deterministe": [
+        "S83",
+        "contract:RealScheduler",
+        "contract:WaitsGiveTheSlotBack",
+        "contract:ManyMarks"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "interface.demande_entree",
+      "description": "Un pilote demande une réponse précise à une personne par une intention vers input.request ; la demande est une ligne du journal, la réponse de la personne (input.answer, validée selon le genre, la première valide gagne) est la Réponse de cette intention et le pilote reprend ; une demande sans réponse se clôt à son échéance ; l'interface la montre dans une fenêtre et signale la ligne de la fille et son parent replié",
+      "source": "capacity_input_request",
+      "deterministe": [
+        "S84",
+        "contract:InputRequestContract",
+        "contract:InputAnswerContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "lanceur.retour_de_la_fille",
+      "description": "Quand un parent lance une fille avec une tâche, la Réponse de pilot.launch est le résultat de la fille, lu dans son journal (ce qu'elle a dit en traitant la tâche), avec des réponses running pendant l'attente ; un message mis de côté ou un délai atteint sont des erreurs typées qui gardent leur raison à la frontière du moteur",
+      "source": "capacity_pilot_launch",
+      "deterministe": [
+        "S81",
+        "contract:PilotLaunchContract",
+        "contract:TypedErrors"
+      ],
+      "reel": [
+        "RealGuideBrique"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "conversation.suppression_tous_etats",
+      "description": "Une conversation se supprime dans tous ses états : au repos, suspendue (appliquée aussitôt, rien n'est en cours), en attente d'un outil avec un run vivant (au point sûr), et en attente d'un outil sous un run mort avec son wrapper (le contrôle différé réveille l'orphelin, qui l'applique) ; les autres contrôles restent différés à l'arrêt",
+      "source": "capacity_mailbox_send",
+      "deterministe": [
+        "S85",
+        "contract:MailboxSendContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "pilote.une_reponse_par_message",
+      "description": "Chaque message du pilote porte le message qu'il traite (causation_id) et le dernier d'une étape qui termine la chaîne porte la preuve (ends_chain) ; si le run meurt entre cette dernière réponse et l'acquittement, la reprise acquitte le message au lieu de le présenter de nouveau (une seule réponse) ; une chaîne coupée avant son dernier message est présentée de nouveau (un doublon possible, jamais une fin perdue)",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S86",
+        "S44",
+        "contract:PilotActivateContract"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.cristallisation",
+      "description": "Une expérience qualifiée par un pilote devient un Document-souvenir situé, associé et indexé ; le même candidat est confirmé, un autre du même nom est un conflit",
+      "source": "capacity_memory_memorize",
+      "deterministe": [
+        "S99"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.perception",
+      "description": "Une situation (contextes, éléments rencontrés, significations) devient les évocations des souvenirs prêts, à travers les contextes",
+      "source": "capacity_memory_perceive",
+      "deterministe": [
+        "S99"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.lecture",
+      "description": "Un souvenir est lu à la profondeur demandée, la valeur écrite à la mémorisation, inchangée",
+      "source": "capacity_memory_read",
+      "deterministe": [
+        "S99"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.preparation",
+      "description": "Une mémorisation est préparée : disposition, schémas, vocabulaire mémoriel et souvenirs existants",
+      "source": "capacity_memory_prepare",
+      "deterministe": [
+        "S99"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.evocation_automatique",
+      "description": "Ce que le pilote a rencontré depuis sa perception précédente évoque ses souvenirs avant l'inférence suivante (ligne memory_evocation)",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S100"
+      ],
+      "reel": [
+        "AutomaticEvocationWithARealModel"
+      ],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.concurrence",
+      "description": "Des mémorisations simultanées d'une même identité donnent un seul souvenir : le même candidat est confirmé, un autre est un conflit, le contenu du gagnant reste entier",
+      "source": "capacity_memory_memorize",
+      "deterministe": [
+        "S101"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.reprise",
+      "description": "Un souvenir resté pending (substance non écrite) n'est ni perçu ni lu ; le même candidat le reprend",
+      "source": "capacity_memory_memorize",
+      "deterministe": [
+        "S102"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.integrite",
+      "description": "Une substance corrompue ou un souvenir supprimé n'est jamais rendu comme contenu ; la perception le signale indisponible ; le même candidat restaure la substance",
+      "source": "capacity_memory_read",
+      "deterministe": [
+        "S103",
+        "S104"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    },
+    {
+      "id": "memoire.evocation_non_repetee",
+      "description": "Un souvenir déjà présent dans la vue n'est pas réévoqué à la rencontre suivante ; le point atteint est noté par memory_perceived",
+      "source": "capacity_pilot_activate",
+      "deterministe": [
+        "S105"
+      ],
+      "reel": [],
+      "statut": "couvert"
+    }
+  ]
+}

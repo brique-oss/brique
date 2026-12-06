@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "client_c-17", "description": "Dossier du client C-17 et références de ses commandes ; source de relation entre client et commandes."},
+  "functional": {"format": "json"},
+  "subjective": {}
+}

@@ -115,9 +115,11 @@ function localOverview(i) {
     action("Editor standalone", "editor-electron", "external", editorDisabled || electron.available === false, preferred === "electron",
       electron.available === false ? `title="${esc(electron.reason || "The standalone editor is unavailable")}"` : ""),
   ].join("");
-  const webDisabled = !published || !f.up || f.busy || f.foreign || f.opening || f.publishing;
+  // The Web UI opens in a browser whose extension is associated with this instance (Browser extension).
+  const noExtension = !i.browser;
+  const webDisabled = noExtension || !published || !f.up || f.busy || f.foreign || f.opening || f.publishing;
   const tools = listing.publish_tools || {};
-  return `<div class="overview"><div class="ov-command"><div class="ov-tools ov-access-tools"><span class="ov-tool-label">Open instance</span><div class="ov-launch">${action("Web UI", "web", "globe", webDisabled, false, !published ? 'title="Publish the Web UI first"' : "")}${editorButtons}</div></div><div class="ov-tools ov-runtime-tools"><span class="ov-tool-label">Engine controls</span><div class="ov-transport">${action(f.ready ? "Stop" : "Start", f.ready ? "stop" : "start", f.ready ? "stop" : "play", f.blocked)}<button class="btn ov-icon-action" data-operation="restart" title="Restart engine" aria-label="Restart engine" ${f.blocked || !f.ready ? "disabled" : ""}>${icon("refresh", 17)}</button></div><button class="btn ov-log-action" data-operation="logs" title="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-label="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-pressed="${!!s.logsOpen}">${icon("file", 16)} Logs</button></div></div>
+  return `<div class="overview"><div class="ov-command"><div class="ov-tools ov-access-tools"><span class="ov-tool-label">Open instance</span><div class="ov-launch">${action("Web UI", "web", "globe", webDisabled, false, noExtension ? 'title="No browser extension is associated with this instance"' : !published ? 'title="Publish the Web UI first"' : "")}${editorButtons}</div></div><div class="ov-tools ov-runtime-tools"><span class="ov-tool-label">Engine controls</span><div class="ov-transport">${action(f.ready ? "Stop" : "Start", f.ready ? "stop" : "start", f.ready ? "stop" : "play", f.blocked)}<button class="btn ov-icon-action" data-operation="restart" title="Restart engine" aria-label="Restart engine" ${f.blocked || !f.ready ? "disabled" : ""}>${icon("refresh", 17)}</button></div><button class="btn ov-log-action" data-operation="logs" title="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-label="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-pressed="${!!s.logsOpen}">${icon("file", 16)} Logs</button></div>${noExtension ? `<p class="ov-web-note">No browser extension is associated with this instance, so its Web UI cannot be opened. <button class="link-button" data-action="extension">Associate one in Browser extension</button></p>` : ""}</div>
  ${workspaceLine}
  <div class="ov-grid"><section class="ov-panel ov-engine">${heading("Engine", "Local execution", "green")}<div class="ov-metric">${chip(label(i), f.ready ? "on" : i.state === "failed" ? "alert" : "")}<span class="ov-caption">${f.foreign ? "Started outside the Launcher" : f.ready ? "Launcher managed" : esc(i.error || "")}</span></div><div class="ov-bottom"><label class="inline-check"><input type="checkbox" data-autostart ${i.autostart ? "checked" : ""}>Start automatically</label></div></section>
  <section class="ov-panel ov-web">${heading("Web publication", "Browser access", "blue")}<div class="ov-metric">${chip(pub.text, pub.kind)}</div>${pub.detail ? `<div class="ov-alert">${esc(pub.detail)}${i.publication === "obsolete" && (i.changed_interfaces || []).length ? `<ul>${i.changed_interfaces.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>` : ""}<div class="ov-bottom">${action(published ? "Republish" : "Publish", "publish", "refresh", !f.up || f.publishing || f.opening || !tools.available, pub.kind === "alert", tools.available ? "" : `title="${esc(tools.reason || "")}"`)}</div></section>
@@ -452,6 +454,14 @@ async function operateModel(op, i) {
   if (op === "model-connect") { m.draft.providers[id].connection = connectionDraft(id); void loadCredentials(alias); render(); return; }
   if (op === "model-key-edit") { m.keyEdit = true; render(); document.getElementById("provider-key")?.focus(); return; }
   if (op === "model-key-cancel") { m.keyEdit = false; render(); return; }
+  // The key is read before the render below: it rebuilds the page, and with it an empty key field.
+  let typedKey = "";
+  if (op === "model-key-save") {
+    const field = document.getElementById("provider-key");
+    typedKey = field?.value || "";
+    if (field) field.value = "";
+    if (!typedKey.trim()) { document.getElementById("provider-key")?.focus(); return done("Enter the API key.", true); }
+  }
   m.busy = true; m.feedbackError = false; render();
   try {
     if (op === "model-apply") {
@@ -482,9 +492,7 @@ async function operateModel(op, i) {
       catch (error) { m.verified.delete(id); return done(error.message, true); }
     }
     if (op === "model-key-save") {
-      const field = document.getElementById("provider-key");
-      if (!field?.value) return done("Enter the API key.", true);
-      const value = field.value; field.value = "";
+      const value = typedKey.trim(); typedKey = "";
       const result = await api(securityPath("model-credential"), "POST", { ...body(), value });
       m.keyEdit = false; m.verified.delete(id);
       if (result.applied) { m.review = null; m.pending = running(i); void loadCredentials(alias); return done(running(i) ? "Key stored and authorized · restart the LLM wrappers to use it." : "Key stored and authorized for the next start."); }
@@ -1071,17 +1079,55 @@ function browserDraft(b) {
   return settingsState.drafts.get(b.name);
 }
 function settingsView() {
-  const section = settingsState.section;
   const header = `<header class="view-heading accent-title"><div><h1>Settings</h1><span class="note">Launcher configuration</span></div></header>`;
+  const diagnosis = settingsState.diagnosis;
+  return `<div class="settings-shell">${header}<div class="settings-scroll"><section class="settings-diagnosis settings-first"><div class="settings-head"><div><h2>Connection diagnosis</h2></div></div><p class="note">Check a remote peer independently of the local instances: DNS, connection, TLS certificate and HTTP response. It does not verify a Brique identity, a key or a right.</p><form id="settings-diagnose"><input name="address" aria-label="Peer address" required placeholder="peer.example.org:8443" value="${esc(settingsState.address)}"><button class="btn primary" type="submit">${icon("play", 16)}Diagnose</button></form>${diagnosis ? `<dl class="deployment-checks">${(diagnosis.steps || []).map((s) => `<div><dt>${esc(s.name)}</dt><dd>${esc([s.status, s.duration_ms !== undefined ? s.duration_ms + " ms" : "", s.code || "", s.status === "ok" ? "" : s.message || ""].filter(Boolean).join(" · "))}</dd></div>`).join("")}</dl><p class="settings-feedback">${esc(diagnosis.ok ? "The peer answers. Its identity and signature are not verified." : diagnosis.error || "A step failed.")}</p>` : ""}</section><section class="settings-diagnosis"><div class="settings-head"><div><h2>Appearance</h2></div></div><div class="appearance-row"><label class="field">Theme<select data-theme-choice>${opts([["system", "Follow the system"], ["dark", "Dark"], ["light", "Light"]], theme())}</select></label><span class="note">Light and dark share the same layout. The choice is kept in this browser.</span></div></section></div></div>`;
+}
+
+// ---- Browser extension: why it exists, which instances it reaches, the one that signs, how to install it.
+
+function extensionInstallSteps(b) {
+  const copy = settingBtn("Copy path", "copy", "copy"), page = settingBtn(b.family === "firefox" ? "Open about:debugging" : "Open extensions page", "extensions", "external", false, !b.installed);
+  const folder = `<div class="settings-folder"><code>${esc(b.folder)}</code>${copy}</div>`;
+  if (b.family === "firefox") return `<ol class="extension-steps">
+    <li><strong>Copy the folder path.</strong> It is the only thing to copy: the Launcher has already registered the extension with Brique.${folder}</li>
+    <li><strong>Open the debugging page of Firefox</strong> (<code>about:debugging</code>), then <em>This Firefox</em>. ${page}</li>
+    <li><strong>Load Temporary Add-on…</strong>, go to the copied folder, and choose its <code>manifest.json</code>.</li>
+    <li><strong>Firefox removes a temporary add-on when it quits</strong>: load it again after each restart of Firefox.</li></ol>`;
+  return `<ol class="extension-steps">
+    <li><strong>Copy the folder path.</strong> It is the only thing to copy: the Launcher has already registered the extension with Brique.${folder}</li>
+    <li><strong>Open the extensions page</strong> of ${esc(b.label)} (<code>${b.name === "brave" ? "brave://extensions" : "chrome://extensions"}</code>). ${page}</li>
+    <li><strong>Turn on Developer mode</strong>, at the top right of that page.</li>
+    <li><strong>Load unpacked</strong>, then choose the copied folder.</li>
+    <li><strong>Check its identifier.</strong> The Brique extension appears with the identifier <code>${esc(b.extension_id)}</code>. If the browser shows another one, the folder loaded is not this one.</li>
+    <li><strong>After each Update here</strong>, select the reload arrow of the extension on that page.</li></ol>`;
+}
+
+function extensionView() {
+  const section = settingsState.section;
+  const header = `<header class="view-heading accent-title"><div><h1>Browser extension</h1><span class="note">Use your Brique instances from web pages</span></div></header>`;
   if (!section) { if (!settingsState.loading) void loadBrowsers(); return `<div class="settings-shell">${header}<p class="note">${esc(settingsState.feedback || "Loading…")}</p></div>`; }
   const browsers = section.browsers;
-  if (!browsers.some((x) => x.name === settingsState.selected)) settingsState.selected = browsers.find((x) => x.associated)?.name || browsers[0]?.name || "";
+  if (!browsers.some((x) => x.name === settingsState.selected)) settingsState.selected = browsers.find((x) => x.associated)?.name || browsers.find((x) => x.installed)?.name || browsers[0]?.name || "";
   const b = browsers.find((x) => x.name === settingsState.selected), draft = b ? browserDraft(b) : null;
   const dirty = draft && JSON.stringify([[...draft.instances].sort(), draft.identity]) !== JSON.stringify([[...b.instances].sort(), b.identity || ""]);
-  const rows = section.instances.map((alias) => `<tr><td>${esc(alias)}</td><td><input aria-label="Associate ${esc(alias)}" type="checkbox" data-browser-instance="${esc(alias)}" ${draft.instances.includes(alias) ? "checked" : ""}></td><td><input aria-label="Use ${esc(alias)} as identity" type="radio" name="browser-identity" data-browser-identity="${esc(alias)}" ${draft.identity === alias ? "checked" : ""} ${!draft.instances.includes(alias) ? "disabled" : ""}></td><td>${b.associated && b.instances.includes(alias) ? settingBtn("Open", "open:" + alias, "external", false, !b.installed) : ""}</td></tr>`).join("") || `<tr><td colspan="4" class="note">No instance runs from a runtime package (npm run setup).</td></tr>`;
-  const detail = !b ? '<p class="note">No browser detected.</p>' : `<div class="settings-head"><div><h2>${esc(b.label)}</h2></div><span class="note">${b.associated ? "● Associated" : "Not associated"}${b.installed ? "" : " · not detected on this computer"}</span></div><p class="note">Select the local instances accessible from this browser and the instance that signs remote requests on its behalf. Only instances that run from a runtime package can be associated.</p><table class="settings-table"><thead><tr><th>Local instance</th><th>Associated</th><th>Signing identity</th><th></th></tr></thead><tbody>${rows}</tbody></table>${b.associated ? `<div class="settings-folder"><code>${esc(b.folder)}</code>${settingBtn("Copy path", "copy", "copy")}</div>` : ""}<details class="settings-install"><summary>Install the browser extension</summary><ol><li>Associate the instances above.</li><li>Open the extensions page and enable developer mode.</li><li>Load the prepared extension folder using Load unpacked.</li></ol></details><div class="settings-feedback" role="status">${esc(settingsState.feedback || (dirty ? "Pending changes — select Associate or Update." : ""))}</div>`;
-  const diagnosis = settingsState.diagnosis;
-  return `<div class="settings-shell">${header}<nav class="settings-toolbar"><div class="settings-head" style="margin:0"><div><strong>Browser extension</strong></div></div><div class="action-row">${b ? settingBtn(b.associated ? "Update" : "Associate", "associate", "link", true, (!draft.instances.length && !b.associated) || !section.instances.length) + settingBtn("Dissociate", "dissociate", "stop", false, !b.associated) + settingBtn("Extensions page", "extensions", "external", false, !b.installed) : ""}</div></nav><div class="settings-scroll"><div class="settings-grid"><nav class="browser-nav" aria-label="Browsers"><span class="note">Browsers</span>${browsers.map((x) => `<button class="btn ${x === b ? "active" : ""}" data-browser="${esc(x.name)}"><span>${esc(x.label)}<small>${x.associated ? "Associated" : "Not associated"}</small></span></button>`).join("")}</nav><section class="settings-detail">${detail}</section></div><section class="settings-diagnosis"><div class="settings-head"><div><h2>Connection diagnosis</h2></div></div><p class="note">Check a remote peer independently of the local instances: DNS, connection, TLS certificate and HTTP response. It does not verify a Brique identity, a key or a right.</p><form id="settings-diagnose"><input name="address" aria-label="Peer address" required placeholder="peer.example.org:8443" value="${esc(settingsState.address)}"><button class="btn primary" type="submit">${icon("play", 16)}Diagnose</button></form>${diagnosis ? `<dl class="deployment-checks">${(diagnosis.steps || []).map((s) => `<div><dt>${esc(s.name)}</dt><dd>${esc([s.status, s.duration_ms !== undefined ? s.duration_ms + " ms" : "", s.code || "", s.status === "ok" ? "" : s.message || ""].filter(Boolean).join(" · "))}</dd></div>`).join("")}</dl><p class="settings-feedback">${esc(diagnosis.ok ? "The peer answers. Its identity and signature are not verified." : diagnosis.error || "A step failed.")}</p>` : ""}</section><section class="settings-diagnosis"><div class="settings-head"><div><h2>Appearance</h2></div></div><div class="appearance-row"><label class="field">Theme<select data-theme-choice>${opts([["system", "Follow the system"], ["dark", "Dark"], ["light", "Light"]], theme())}</select></label><span class="note">Light and dark share the same layout. The choice is kept in this browser.</span></div></section></div></div>`;
+  const why = `<section class="ov-panel extension-why"><div class="ov-heading heading-accent blue"><div><h2>Why this extension</h2></div></div>
+    <p>A web page cannot reach your computer and holds no key. Pages published by Brique instances, yours or other people's, need a bridge to talk to your instances: this extension.</p>
+    <ul><li>It lets a page in this browser send requests to the <strong>local instances</strong> you associate below.</li>
+    <li>When a page addresses another instance, the <strong>signing identity</strong> signs the request with its key, so that instance knows it comes from you and applies the rights it gave you.</li>
+    <li>The page never sees a key. The extension only relays; your instance checks the origin of the page before it answers.</li></ul>
+    <p class="note">Without the extension, web pages work on their own and cannot use your instances. The Launcher opens the Web UI of an instance only in a browser whose extension is associated with it: until then, Web UI stays greyed out in its Open instance.</p></section>`;
+  if (!b) return `<div class="settings-shell">${header}<div class="settings-scroll">${why}<p class="note">No supported browser (Chrome, Brave, Firefox) was found.</p></div></div>`;
+  const instances = section.instances.length ? section.instances.map((alias) => `<label class="extension-instance"><input type="checkbox" data-browser-instance="${esc(alias)}" ${draft.instances.includes(alias) ? "checked" : ""}><span>${esc(alias)}</span>${draft.identity === alias ? '<small class="count">signs</small>' : ""}</label>`).join("") : '<p class="note">No instance runs from a runtime package yet (npm run setup): only those can be associated.</p>';
+  const identity = draft.instances.length ? `<label class="field extension-identity">Signing identity<select data-browser-identity-select>${opts(draft.instances.map((alias) => [alias, alias]), draft.identity || draft.instances[0])}</select></label><p class="note">One signing identity per extension: the instance whose key signs every request this browser sends to other instances. It must be running when a page uses the extension.</p>` : '<p class="note">Tick at least one instance, then choose the one that signs.</p>';
+  const label = !b.associated ? "Associate" : draft.instances.length ? "Update" : "Stop using the extension";
+  const associate = `<section class="ov-panel"><div class="ov-heading heading-accent green"><div><h2>1 · Associate</h2><p>${b.associated ? "● Associated with " + esc(b.instances.join(", ")) : "Not associated yet"}</p></div></div>
+    <p class="note">Tick the local instances this browser may reach. Associate prepares the extension for ${esc(b.label)} and registers it with Brique.</p>
+    <div class="extension-instances">${instances}</div>${identity}
+    <div class="action-row">${settingBtn(label, "associate", "link", true, !dirty || (!b.associated && !draft.instances.length))}</div></section>`;
+  const install = `<section class="ov-panel"><div class="ov-heading heading-accent orange"><div><h2>2 · Install in ${esc(b.label)}</h2><p>${b.installed ? "Load the prepared folder once; the Launcher keeps it up to date." : "This browser was not found on this computer."}</p></div></div>
+    ${b.associated ? extensionInstallSteps(b) : '<p class="note">Associate first: it prepares the folder to load.</p>'}</section>`;
+  return `<div class="settings-shell">${header}<div class="settings-scroll"><div class="settings-grid"><nav class="browser-nav" aria-label="Browsers"><span class="note">Browsers</span>${browsers.map((x) => `<button class="btn ${x === b ? "active" : ""}" data-browser="${esc(x.name)}"><span>${esc(x.label)}<small>${x.associated ? "Associated" : x.installed ? "Not associated" : "Not installed"}</small></span></button>`).join("")}</nav><section class="settings-detail extension-detail">${why}${associate}${install}<div class="settings-feedback" role="status">${esc(settingsState.feedback || (dirty ? "Pending changes: select " + label + "." : ""))}</div></section></div></div></div>`;
 }
 
 async function settingOperate(op) {
@@ -1091,20 +1137,25 @@ async function settingOperate(op) {
   try {
     if (op === "associate") {
       const instances = draft.instances.filter((alias) => section.instances.includes(alias));
-      await api("/api/browser/associate", "POST", { browser: b.name, instances, identity: draft.identity && instances.includes(draft.identity) ? draft.identity : "" });
-      settingsState.drafts.delete(b.name);
-      settingsState.feedback = `Extension of ${b.label} associated. Load it from the folder shown, or reload it in the browser if it is already loaded.`;
-    } else if (op === "dissociate") {
-      if (!confirm(`Dissociate the extension of ${b.label} from every instance?`)) return;
-      await api("/api/browser/dissociate", "POST", { browser: b.name });
-      settingsState.drafts.delete(b.name);
-      settingsState.feedback = "Dissociated.";
+      if (!instances.length) {
+        // Unticking every instance ends the association: the extension then reaches no instance.
+        if (!confirm(`No instance is ticked: the extension of ${b.label} will no longer reach any instance. Continue?`)) return;
+        await api("/api/browser/dissociate", "POST", { browser: b.name });
+        settingsState.drafts.delete(b.name);
+        settingsState.feedback = `The extension of ${b.label} no longer reaches any instance. You can remove it from the browser.`;
+      } else {
+        const identity = draft.identity && instances.includes(draft.identity) ? draft.identity : instances[0];
+        await api("/api/browser/associate", "POST", { browser: b.name, instances, identity });
+        settingsState.drafts.delete(b.name);
+        settingsState.feedback = b.associated ? `Updated. Reload the extension in ${b.label} to apply it.` : `Associated. Now install it in ${b.label} (step 2).`;
+      }
     } else if (op === "extensions") {
       await api("/api/browser/open", "POST", { browser: b.name, target: "extensions" });
-    } else if (op.startsWith("open:")) {
-      await api("/api/browser/open", "POST", { browser: b.name, target: "instance", alias: op.slice(5) });
+      return;
     } else if (op === "copy") {
-      await navigator.clipboard.writeText(b.folder).then(() => { settingsState.feedback = "Path copied."; }, () => { settingsState.feedback = "Copy failed."; });
+      await navigator.clipboard.writeText(b.folder).then(() => { settingsState.feedback = "Folder path copied."; }, () => { settingsState.feedback = "Copy failed: select the path and copy it."; });
+      render();
+      return;
     }
   } catch (error) { settingsState.feedback = error.message; }
   settingsState.section = null;
@@ -1270,7 +1321,7 @@ async function stopSupervisor() {
 // ---- Rendering and navigation
 
 const views = {
-  add: registrationView, create: creationView, settings: settingsView, instance: instanceView, remote: remoteView, remoteAdd: remoteAddView,
+  add: registrationView, create: creationView, settings: settingsView, extension: extensionView, instance: instanceView, remote: remoteView, remoteAdd: remoteAddView,
   home: () => `<div class="home"><h1>Your Brique worlds</h1><p class="empty-message">${listing.instances.length ? "Select an instance or create a new Brique world." : "Welcome to Brique. Create or connect to a world in which information, knowledge and capacities can be structured, related and mobilized."}</p></div>`,
 };
 
@@ -1283,7 +1334,7 @@ function render(force = true) {
   const w = document.getElementById("workspace"), active = document.activeElement;
   if (!force && (popup || (w.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)))) return;
   const i = current();
-  w.classList.toggle("settings-active", state.view === "settings");
+  w.classList.toggle("settings-active", state.view === "settings" || state.view === "extension");
   w.classList.toggle("deployment-active", state.view === "instance" && state.tab === "Deployment" && !!i);
   w.classList.toggle("overview-active", state.view === "instance" && state.tab === "Overview" && !!i);
   w.classList.toggle("models-active", state.view === "instance" && state.tab === "Models" && !!i);
@@ -1314,7 +1365,7 @@ function leaveModels() {
 function navigate(view, selected = null, tab = "Overview") {
   if (!leaveModels()) return;
   state.view = view; state.selected = selected; state.tab = tab;
-  if (view === "settings") { settingsState.section = null; settingsState.feedback = ""; }
+  if (view === "settings" || view === "extension") { settingsState.section = null; settingsState.feedback = ""; }
   render();
   if (view === "instance" && tab === "Models" && catalogStatus === "idle") void loadCatalog();
   if (view === "instance" && selected) void refreshMcp(selected);
@@ -1370,8 +1421,8 @@ document.addEventListener("change", async (e) => {
     catch (error) { t.checked = !t.checked; feedback(i.alias, error.message, true); }
     t.disabled = false;
   }
-  else if (t.dataset.browserInstance) { const b = settingsState.section.browsers.find((x) => x.name === settingsState.selected), d = browserDraft(b), id = t.dataset.browserInstance; if (t.checked) d.instances.push(id); else { d.instances = d.instances.filter((x) => x !== id); if (d.identity === id) d.identity = ""; } render(); }
-  else if (t.dataset.browserIdentity) { const b = settingsState.section.browsers.find((x) => x.name === settingsState.selected); browserDraft(b).identity = t.dataset.browserIdentity; render(); }
+  else if (t.dataset.browserInstance) { const b = settingsState.section.browsers.find((x) => x.name === settingsState.selected), d = browserDraft(b), id = t.dataset.browserInstance; if (t.checked) { d.instances.push(id); if (!d.identity) d.identity = id; } else { d.instances = d.instances.filter((x) => x !== id); if (d.identity === id) d.identity = d.instances[0] || ""; } settingsState.feedback = ""; render(); }
+  else if (t.matches("[data-browser-identity-select]")) { const b = settingsState.section.browsers.find((x) => x.name === settingsState.selected); browserDraft(b).identity = t.value; settingsState.feedback = ""; render(); }
   else if (t.matches("[data-theme-choice]")) setTheme(t.value);
 });
 
@@ -1429,7 +1480,7 @@ function helpContext() {
   if (!["instance", "remote"].includes(state.view) || !i) return ctx;
   const s = per(i.alias);
   ctx.instance = { state: i.state, running: running(i), owned: i.owned, busy: BUSY.has(i.state), error: i.error, publication: i.publication,
-    publishing: i.publishing?.state === "running", workspaceFailed: i.workspace?.state === "failed" };
+    publishing: i.publishing?.state === "running", workspaceFailed: i.workspace?.state === "failed", extension: !!i.browser };
   ctx.mcp = mcp.get(i.alias)?.states;
   const m = s.models;
   if (state.tab === "Models") ctx.models = !m?.draft ? { loaded: false, error: m?.loadError } : {

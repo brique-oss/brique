@@ -1,0 +1,18 @@
+{
+  "commande_id": "CMD-4001",
+  "client_id": "C-31",
+  "statut": "expediee",
+  "expedition_id": "EXP-88",
+  "articles": [
+    {
+      "sku": "CADRE-M",
+      "quantite": 1
+    },
+    {
+      "sku": "CTRL-9",
+      "quantite": 1
+    }
+  ],
+  "total_eur": 610,
+  "revision": 1
+}

@@ -44,7 +44,7 @@
           "An explicit provider and model take the existing direct route. The router forwards that request as an opaque transit value.",
           "Configured selection resolves the chosen level on the chosen provider. The instance default supplies the provider when omitted. An entirely unqualified request uses both instance defaults.",
           "Configured selection supplies the concrete provider, model and optional configured provider effort to the canonical request. The inference content stays intact.",
-          "All real providers use the same inference Capacity. The Wrapper uses the SDK for the configured connection protocol.",
+          "All real providers use the same inference Capacity. The SDK adapts the canonical options for the resolved model on the configured connection.",
           "Inference requests and responses are transit values. Level resolution uses the configuration already loaded in the Wrapper."
         ],
         "success": [

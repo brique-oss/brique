@@ -33,7 +33,7 @@ var instanceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
 // CreateInstanceOptions describes a new local instance or the activation of an existing checkout.
 type CreateInstanceOptions struct {
-	// Name is the registry alias. It also names an instance whose policy has no assigned identity.
+	// Name is the registry alias and the preferred name for a new security identity.
 	Name string
 	// ParentDirectory is an absolute folder; the instance is created in <ParentDirectory>/<Name>.
 	ParentDirectory   string
@@ -142,7 +142,7 @@ func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions
 		}
 		return Instance{}, err
 	}
-	instance, err := s.copyAndInitialize(ctx, target, options)
+	instance, err := s.copyAndInitialize(ctx, target, options, registry)
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return Instance{}, err
@@ -150,11 +150,11 @@ func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions
 	return instance, nil
 }
 
-func (s Store) copyAndInitialize(ctx context.Context, target string, options CreateInstanceOptions) (Instance, error) {
+func (s Store) copyAndInitialize(ctx context.Context, target string, options CreateInstanceOptions, registered Registry) (Instance, error) {
 	if err := copyTemplate(options.TemplateDirectory, target); err != nil {
 		return Instance{}, fmt.Errorf("copy the template: %w", err)
 	}
-	return s.initializeInstance(ctx, filepath.Join(target, "root"), options, Registry{})
+	return s.initializeInstance(ctx, filepath.Join(target, "root"), options, registered)
 }
 
 func activationRoot(directory string) (string, error) {
@@ -211,6 +211,7 @@ func (s Store) initializeInstance(ctx context.Context, root string, options Crea
 	accessFile := filepath.Join(policyDir, hostdir.AccessFile)
 	seedOwner := true
 	instanceID := options.Name
+	fixedIdentity := false
 	if options.ExistingDirectory != "" {
 		if err := checkActivationPolicyPath(policyDir, accessFile); err != nil {
 			return Instance{}, err
@@ -228,15 +229,27 @@ func (s Store) initializeInstance(ctx context.Context, root string, options Crea
 		seedOwner = !hasOwner
 		if options.ExistingDirectory != "" && source.InstanceID != templateInstanceName {
 			instanceID = source.InstanceID
+			fixedIdentity = true
 			seedOwner = false
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Instance{}, fmt.Errorf("read instance security policy: %w", err)
 	}
-	if options.ExistingDirectory != "" {
-		if err := checkActivationIdentity(root, instanceID); err != nil {
+	if options.ExistingDirectory != "" && hostdir.CarriesGenerations(root) {
+		return Instance{}, errors.New("this checkout carries signed policies. Initialize it with its policy authority in BriqueSec, then use Add existing")
+	}
+	if fixedIdentity || os.Getenv(hostdir.Environment) != "" {
+		if err := checkUninitializedSecurity(instanceID); err != nil {
 			return Instance{}, err
 		}
+	} else {
+		var machine string
+		instanceID, machine, err = reserveSecurityIdentity(instanceID, registered.Instances)
+		if err != nil {
+			return Instance{}, err
+		}
+		// If setup aborts before BriqueSec writes anything, release the empty reservation.
+		defer func() { _ = os.Remove(machine) }()
 	}
 	steps := [][]string{{"init", "--instance", instanceID, "--solo"}}
 	// Older templates rely on the Launcher to add the owner's browser principal.
@@ -289,10 +302,7 @@ func checkActivationPolicyPath(policyDir, accessFile string) error {
 	return nil
 }
 
-func checkActivationIdentity(root, instanceID string) error {
-	if hostdir.CarriesGenerations(root) {
-		return errors.New("this checkout carries signed policies. Initialize it with its policy authority in BriqueSec, then use Add existing")
-	}
+func checkUninitializedSecurity(instanceID string) error {
 	machine := os.Getenv(hostdir.Environment)
 	if machine == "" {
 		var err error
@@ -309,6 +319,39 @@ func checkActivationIdentity(root, instanceID string) error {
 		}
 	}
 	return nil
+}
+
+// reserveSecurityIdentity claims a new default directory atomically. An old alias
+// can be reused while a detached or renamed instance keeps its original identity.
+func reserveSecurityIdentity(preferred string, registered []Instance) (string, string, error) {
+	assigned := make(map[string]bool, len(registered))
+	for _, instance := range registered {
+		if id, err := hostdir.InstanceID(instance.RootPath); err == nil {
+			assigned[id] = true
+		}
+	}
+	for number := 1; ; number++ {
+		id := preferred
+		if number > 1 {
+			suffix := fmt.Sprintf("-%d", number)
+			id = preferred[:min(len(preferred), 64-len(suffix))] + suffix
+		}
+		if assigned[id] {
+			continue
+		}
+		machine, err := hostdir.Default(id)
+		if err != nil {
+			return "", "", err
+		}
+		if err := os.MkdirAll(filepath.Dir(machine), 0o700); err != nil {
+			return "", "", fmt.Errorf("prepare the BriqueSec directory: %w", err)
+		}
+		if err := os.Mkdir(machine, 0o700); err == nil {
+			return id, machine, nil
+		} else if !errors.Is(err, fs.ErrExist) {
+			return "", "", fmt.Errorf("reserve a BriqueSec directory: %w", err)
+		}
+	}
 }
 
 // copyTemplate copies source files and refuses links. Generated build and

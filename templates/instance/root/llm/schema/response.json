@@ -4,7 +4,7 @@
   },
   "objective": {
     "name": "response",
-    "description": "Provider-agnostic contract of a successful inference result returned by this LLM context."
+    "description": "Common projection of a successful inference SDK result, including native continuation data when present."
   },
   "functional": {
     "output": {

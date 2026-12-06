@@ -1,12 +1,12 @@
 # LLM adapter vectors
 
-`llm_adapters.json` is the shared corpus of the two implementations of the LLM capacities: `code/llm_core_python` and
-`code/llm_core_rust`. For every case each implementation must give exactly the recorded answer, the key order of an object
-included (it is the JSON text a provider receives):
+`llm_adapters.json` is the shared corpus for `code/llm_core_python` and `code/llm_core_rust`. It fixes the outputs of the
+canonical mapping helpers, including object key order. The SDK integration tests in `engine/execution` exercise the actual
+HTTP requests, including model-specific options, endpoint identity and native tool continuation.
 
 | Section | What it fixes |
 |---|---|
-| `adapt` | the body sent to each provider for a canonical request (the requests `pilot.activate` really builds, native tools, the pairing rule of tool calls, every refusal) |
+| `adapt` | reference protocol fields for canonical requests, including the native tool blocks that must survive a round trip |
 | `normalize` | the canonical response built from each provider's answer (text, JSON, tool calls, truncation, usage) |
 | `token_count_body` | the body of the Anthropic token count |
 | `uses_native_tools` | when a request uses native tools |

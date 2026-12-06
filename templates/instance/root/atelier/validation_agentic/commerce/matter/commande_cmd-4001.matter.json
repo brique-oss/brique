@@ -1,0 +1,14 @@
+{
+  "brique": {
+    "kind": "matter"
+  },
+  "objective": {
+    "name": "commande_cmd-4001",
+    "description": "Commande CMD-4001 du client C-31, utile aux scénarios de validation agentic."
+  },
+  "functional": {
+    "format": "json",
+    "role": "Source métier persistante ; sa substance doit être lue par matter.read, jamais supposée depuis son descripteur."
+  },
+  "subjective": {}
+}

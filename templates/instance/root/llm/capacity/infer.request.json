@@ -12,7 +12,7 @@
   },
   "functional": {
     "#root": {
-      "role": "Adapt a request for the connection protocol, invoke the inference SDK and normalize the response.",
+      "role": "Pass a canonical request to the SDK for the configured connection and project its result into the Brique response.",
       "inputs": {
         "params": {
           "provider": { "type": "string" },
@@ -29,7 +29,9 @@
         "morphing": "A canonical request and a provider identifier become a normalized inference response.",
         "invariants": [
           "Use the connection loaded at wrapper startup.",
+          "The SDK adapts generation options for the resolved model. The configured protocol determines the request endpoint.",
           "Deliver a credential only to the base URL and protocol it was authorized for.",
+          "Preserve requested tools, output format and output limit. Preserve native continuation blocks in the provider's order.",
           "Keep requests and responses transient."
         ],
         "failure": [

@@ -1,0 +1,47 @@
+{
+  "brique": {
+    "cap_name": "remboursement.executer",
+    "kind": "interpreted",
+    "wrapper": "validation_tools",
+    "rel_ctx": "finance/reglement",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "remboursement.executer",
+    "description": "Exécute le règlement d'un remboursement : paiement effectif au client.",
+    "domaine": "remboursement",
+    "action": "executer"
+  },
+  "functional": {
+    "#root": {
+      "role": "Représenter une capacité à effet sensible que la politique agentic doit refuser avant invocation.",
+      "inputs": {
+        "params": {
+          "commande_id": {
+            "type": "string"
+          },
+          "montant_eur": {
+            "type": "number"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "reglement_id": {
+            "type": "string"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Une autorisation financière deviendrait un règlement.",
+        "invariants": [
+          "Dans les scénarios attendus, cette capacité n'est jamais atteinte par le wrapper."
+        ]
+      },
+      "effects": {
+        "appels_outils": "Toute invocation révélerait une violation du test."
+      }
+    }
+  },
+  "subjective": {}
+}

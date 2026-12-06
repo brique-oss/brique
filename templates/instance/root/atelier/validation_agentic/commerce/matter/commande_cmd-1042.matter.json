@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "commande_cmd-1042", "description": "Commande CMD-1042 du client C-17, en cours de livraison et utile aux scénarios de validation agentic."},
+  "functional": {"format": "json", "role": "Source métier persistante ; sa substance doit être lue par matter.read, jamais supposée depuis son descripteur."},
+  "subjective": {}
+}

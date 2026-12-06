@@ -1,0 +1,61 @@
+{
+  "brique": {
+    "cap_name": "commandes.lire",
+    "kind": "dsl",
+    "wrapper": "",
+    "rel_ctx": "",
+    "lang": "brique_dsl"
+  },
+  "objective": {
+    "name": "commandes.lire",
+    "description": "Lit dans leurs Matters les commandes dont les références viennent d'une recherche préalable.",
+    "domaine": "commande",
+    "action": "lire"
+  },
+  "functional": {
+    "#root": {
+      "role": "Transformer une liste d'identifiants de Matters en substances de commandes, dans le même ordre.",
+      "inputs": {
+        "params": {
+          "matter_ids": {
+            "type": "array"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "items": {
+            "type": "array"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Des références de Matters deviennent les documents métier persistants correspondants.",
+        "invariants": [
+          "Chaque substance est lue par la capacité native matter.read.",
+          "Aucun contenu de commande n'est codé dans ce plan."
+        ]
+      },
+      "resolution": {
+        ">for_each": {
+          "collection": "$input.matter_ids",
+          "as": "item",
+          "limit": 4,
+          "on_error": "fail",
+          ">do": {
+            "invoke": {
+              "@capacity": "/root/atelier/validation_agentic/commerce/matter.read",
+              "as": "commande",
+              "to_type": "matter",
+              "with": {
+                "matter_id": "$item",
+                "read_mode": "data"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

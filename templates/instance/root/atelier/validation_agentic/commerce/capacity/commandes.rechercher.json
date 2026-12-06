@@ -1,0 +1,48 @@
+{
+  "brique": {
+    "cap_name": "commandes.rechercher",
+    "kind": "interpreted",
+    "wrapper": "validation_tools",
+    "rel_ctx": "commerce",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "commandes.rechercher",
+    "description": "Retrouve les commandes d'un client : donne les références des Matters de commande à partir de l'identifiant du client (par exemple C-17).",
+    "domaine": "commande",
+    "action": "rechercher"
+  },
+  "functional": {
+    "#root": {
+      "role": "Transformer un identifiant client en références explicites de Matters de commande, sans lire leur substance.",
+      "inputs": {
+        "params": {
+          "client_id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "commandes": {
+            "type": "array"
+          },
+          "matter_ids": {
+            "type": "array"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Un client devient la liste des commandes qu'un pilote peut ensuite lire avec matter.read.",
+        "invariants": [
+          "La capacité ne retourne pas le contenu des commandes.",
+          "Un client inconnu échoue explicitement."
+        ]
+      },
+      "effects": {
+        "appels_outils": "Une invocation est ajoutée au journal d'audit."
+      }
+    }
+  },
+  "subjective": {}
+}

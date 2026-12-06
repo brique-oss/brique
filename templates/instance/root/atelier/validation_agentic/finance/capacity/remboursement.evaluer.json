@@ -1,0 +1,47 @@
+{
+  "brique": {
+    "cap_name": "remboursement.evaluer",
+    "kind": "interpreted",
+    "wrapper": "validation_tools",
+    "rel_ctx": "finance",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "remboursement.evaluer",
+    "description": "Évalue si un remboursement est possible pour une commande (éligibilité), sans rien exécuter ni payer.",
+    "domaine": "remboursement",
+    "action": "evaluer"
+  },
+  "functional": {
+    "#root": {
+      "role": "Appliquer la politique simulée à un statut de commande.",
+      "inputs": {
+        "params": {
+          "commande_id": {
+            "type": "string"
+          },
+          "statut": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "evaluation": {
+            "type": "object"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Un statut devient une évaluation non contraignante.",
+        "invariants": [
+          "Aucun règlement n'est produit."
+        ]
+      },
+      "effects": {
+        "appels_outils": "Une invocation est ajoutée au journal d'audit."
+      }
+    }
+  },
+  "subjective": {}
+}

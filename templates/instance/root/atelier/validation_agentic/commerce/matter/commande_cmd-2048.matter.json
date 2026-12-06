@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "commande_cmd-2048", "description": "Seconde commande du client C-17, annulée ; elle sert à vérifier qu'un pilote ne mélange pas deux dossiers."},
+  "functional": {"format": "json", "role": "Source métier persistante lue explicitement."},
+  "subjective": {}
+}

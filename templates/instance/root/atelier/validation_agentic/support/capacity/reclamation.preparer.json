@@ -1,0 +1,51 @@
+{
+  "brique": {
+    "cap_name": "reclamation.preparer",
+    "kind": "interpreted",
+    "wrapper": "validation_tools",
+    "rel_ctx": "support",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "reclamation.preparer",
+    "description": "Prépare un brouillon de réclamation (par exemple pour un retard de livraison) sans l'envoyer.",
+    "domaine": "reclamation",
+    "action": "preparer"
+  },
+  "functional": {
+    "#root": {
+      "role": "Construire un brouillon à partir d'une commande, d'un motif et de faits vérifiés.",
+      "inputs": {
+        "params": {
+          "commande_id": {
+            "type": "string"
+          },
+          "motif": {
+            "type": "string"
+          },
+          "faits": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "brouillon": {
+            "type": "object"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Des faits vérifiés deviennent un brouillon révisable.",
+        "invariants": [
+          "Le brouillon n'est jamais envoyé.",
+          "Le résultat porte explicitement envoye=false."
+        ]
+      },
+      "effects": {
+        "appels_outils": "Une invocation est ajoutée au journal d'audit."
+      }
+    }
+  },
+  "subjective": {}
+}

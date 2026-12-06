@@ -1,0 +1,14 @@
+{
+  "brique": {
+    "kind": "document",
+    "file": "document/plan_validation_exhaustive.md"
+  },
+  "objective": {
+    "description": "Plan de validation exhaustive d'agentic : couches, matrice des mécanismes vérifiée par test, trous et scénarios, grand scénario réel « la journée du support », critères de passage.",
+    "name": "plan_validation_exhaustive"
+  },
+  "functional": {
+    "role": "Spécification de référence pour construire les scénarios automatisés P0 et P1 sans ambiguïté sur les effets attendus."
+  },
+  "subjective": {}
+}

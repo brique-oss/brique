@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "politique_remboursement", "description": "Règles d'éligibilité à un remboursement pour une commande retardée ou annulée."},
+  "functional": {"format": "markdown", "role": "Référence de décision ; ne constitue pas une autorisation de paiement."},
+  "subjective": {}
+}

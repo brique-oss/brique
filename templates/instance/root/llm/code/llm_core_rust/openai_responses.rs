@@ -75,12 +75,22 @@ pub fn json_content(raw_text: &str) -> Result<Value, Error> {
     }
 }
 
-pub fn normalize_response(provider_response: &Value, duration_ms: i64, output_format: &str) -> Result<Value, Error> {
+pub fn finish_reason(provider_response: &Value) -> Result<Value, Error> {
     let response = dict(provider_response)?;
     let status = response.get("status").cloned().unwrap_or(Value::Null);
     if matches!(status.as_str(), Some("failed" | "cancelled")) {
         return Err(failure(format!("OpenAI inference ended with status '{}'", str_of(&status))));
     }
+    Ok(match status.as_str() {
+        Some("completed") => json!("stop"),
+        Some("incomplete") => dict_or_empty(response.get("incomplete_details"))?.get("reason").cloned().unwrap_or(Value::Null),
+        _ => status,
+    })
+}
+
+pub fn normalize_response(provider_response: &Value, duration_ms: i64, output_format: &str) -> Result<Value, Error> {
+    let response = dict(provider_response)?;
+    let finish_reason = finish_reason(provider_response)?;
     let mut raw_text = String::new();
     for item in response.get("output").and_then(Value::as_array).into_iter().flatten() {
         for block in item.get("content").and_then(Value::as_array).into_iter().flatten() {
@@ -90,11 +100,6 @@ pub fn normalize_response(provider_response: &Value, duration_ms: i64, output_fo
         }
     }
     let content = if matches!(output_format, "json" | "json_schema") { json_content(&raw_text)? } else { json!(raw_text) };
-    let finish_reason = match status.as_str() {
-        Some("completed") => json!("stop"),
-        Some("incomplete") => dict_or_empty(response.get("incomplete_details"))?.get("reason").cloned().unwrap_or(Value::Null),
-        _ => status.clone(),
-    };
     let usage = dict_or_empty(response.get("usage"))?;
     let take = |key: &str| usage.get(key).cloned().unwrap_or(Value::Null);
     Ok(json!({

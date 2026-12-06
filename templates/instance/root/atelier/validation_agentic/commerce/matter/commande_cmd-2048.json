@@ -1,0 +1,9 @@
+{
+  "commande_id": "CMD-2048",
+  "client_id": "C-17",
+  "statut": "annulee",
+  "expedition_id": null,
+  "articles": [{"sku": "CADRE-M", "quantite": 1}],
+  "total_eur": 420,
+  "revision": 1
+}

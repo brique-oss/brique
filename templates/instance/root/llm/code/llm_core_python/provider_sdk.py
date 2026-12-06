@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import time
+from importlib.metadata import version
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,6 +18,16 @@ import chat_completions
 import openai_responses
 from native_tools import check_tool_pairing, uses_native_tools, validate_tools
 from retry import ATTEMPTS, RETRIABLE_STATUS, delay_s
+
+# Compatibility for the Python 3.9-compatible LiteLLM pin, which predates sampling metadata.
+# https://platform.claude.com/docs/en/build-with-claude/extended-thinking
+_ANTHROPIC_DEFAULT_SAMPLING = {
+    "claude-haiku-5-5",
+    "claude-sonnet-5", "claude-sonnet-5-5",
+    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+    "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
+    "claude-mythos-preview", "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
+}
 
 
 def _configuration(reason, message):
@@ -202,6 +213,24 @@ async def _invoke(protocol, endpoint, key, body):
 
     sdk_key = "brique-transport"
     model = body["model"]
+    if protocol == "anthropic" and ("temperature" in body or "top_p" in body):
+        catalog_entry = litellm.model_cost.get("anthropic/" + model) or litellm.model_cost.get(model, {})
+        fixed_sampling = catalog_entry.get("supports_sampling_params") is False
+        if version("litellm") == "1.83.9" and model in _ANTHROPIC_DEFAULT_SAMPLING:
+            fixed_sampling = True
+        supported = (() if fixed_sampling else litellm.get_supported_openai_params(
+            model=model, custom_llm_provider="anthropic"))
+        if supported is not None:
+            body = {name: value for name, value in body.items()
+                    if name not in ("temperature", "top_p") or name in supported}
+    elif protocol == "openai-responses":
+        body = {**body, "store": False}
+        if body.get("reasoning") or body.get("tools") or litellm.supports_reasoning(model=model, custom_llm_provider="openai"):
+            body["include"] = ["reasoning.encrypted_content"]
+        if (("temperature" in body or "top_p" in body)
+                and litellm.openaiOSeriesConfig.is_model_o_series_model(model=model)):
+            body.pop("temperature", None)
+            body.pop("top_p", None)
     headers = {"request": [authorize]}
     async def execute():
         for attempt in range(ATTEMPTS):
@@ -231,14 +260,15 @@ async def _sdk_call(protocol, endpoint, key, body, model, hooks, litellm, openai
                                        client=handler, timeout=120)
             else:
                 answer = await litellm.aresponses(**{**body, "model": "openai/" + model}, api_base=endpoint, api_key=key,
-                                                 client=handler, timeout=120, num_retries=0)
+                                                 client=handler, timeout=120, num_retries=0, drop_params=True)
         finally:
             await handler.client.aclose()
     else:
         async with httpx.AsyncClient(timeout=120, trust_env=False, event_hooks=hooks) as transport:
             chat = openai.AsyncOpenAI(base_url=endpoint, api_key=key, http_client=transport, max_retries=0)
-            answer = await litellm.acompletion(**{**body, "model": "openai/" + model}, api_base=endpoint, api_key=key,
-                                               client=chat, timeout=120, num_retries=0, drop_params=False)
+            # Use the SDK's Chat Completions operation explicitly. LiteLLM's
+            # completion router can switch a recognized model to Responses.
+            answer = await chat.chat.completions.create(**body)
     return answer if isinstance(answer, dict) else answer.model_dump()
 
 
@@ -259,8 +289,20 @@ async def infer(runtime, params):
         duration = int((time.monotonic() - start) * 1000)
         if protocol == "anthropic":
             response = anthropic_messages._normalize_response(answer, duration, output_format, uses_native_tools(request))
-        else:
+        elif uses_native_tools(request):
             response = _normalize(answer, duration, output_format, provider, protocol == "openai-responses")
+        elif protocol == "openai-responses":
+            response = openai_responses._normalize_response(answer, duration, output_format)
+        else:
+            response = chat_completions._normalize_response(answer, duration, output_format, provider)
+        if protocol != "anthropic":
+            usage = answer.get("usage") or {}
+            details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
+            if details.get("cached_tokens"):
+                response["usage"]["cached_input_tokens"] = details["cached_tokens"]
+            created = details.get("cache_creation_tokens") or details.get("cache_write_tokens")
+            if created:
+                response["usage"]["cache_creation_input_tokens"] = created
         response["resolved"]["provider"] = provider
         for block in response["output"].get("assistant_content", []):
             if block["type"] == "provider_block":

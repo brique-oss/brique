@@ -1,0 +1,44 @@
+{
+  "brique": {
+    "cap_name": "stock.verifier",
+    "kind": "interpreted",
+    "wrapper": "validation_tools",
+    "rel_ctx": "logistique",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "stock.verifier",
+    "description": "Vérifie le stock d'un article : quantité et disponibilité à partir de la référence de l'article (par exemple BAT-36). Peut échouer si la source d'inventaire est indisponible.",
+    "domaine": "stock",
+    "action": "verifier"
+  },
+  "functional": {
+    "#root": {
+      "role": "Retourner la quantité disponible pour un SKU.",
+      "inputs": {
+        "params": {
+          "sku": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "stock": {
+            "type": "object"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Un SKU devient un niveau de stock.",
+        "failure": [
+          "Le SKU CTRL-9 simule une source temporairement indisponible."
+        ]
+      },
+      "effects": {
+        "appels_outils": "Une invocation, réussie ou échouée, est auditée."
+      }
+    }
+  },
+  "subjective": {}
+}

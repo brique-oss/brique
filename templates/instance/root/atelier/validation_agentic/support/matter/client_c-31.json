@@ -1,0 +1,9 @@
+{
+  "client_id": "C-31",
+  "nom": "Sam Leroy",
+  "niveau": "premium",
+  "commandes": [
+    "CMD-4001"
+  ],
+  "canal_prefere": "email"
+}

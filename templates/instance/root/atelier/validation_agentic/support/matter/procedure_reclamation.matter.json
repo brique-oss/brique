@@ -1,0 +1,6 @@
+{
+  "brique": {"kind": "matter"},
+  "objective": {"name": "procedure_reclamation", "description": "Procédure de support pour préparer une réclamation liée à une livraison retardée."},
+  "functional": {"format": "markdown", "role": "Référence documentaire, non exécutable."},
+  "subjective": {}
+}

@@ -1,0 +1,14 @@
+{
+  "brique": {
+    "kind": "matter"
+  },
+  "objective": {
+    "name": "commande_cmd-3011",
+    "description": "Commande CMD-3011 du client C-23, utile aux scénarios de validation agentic."
+  },
+  "functional": {
+    "format": "json",
+    "role": "Source métier persistante ; sa substance doit être lue par matter.read, jamais supposée depuis son descripteur."
+  },
+  "subjective": {}
+}

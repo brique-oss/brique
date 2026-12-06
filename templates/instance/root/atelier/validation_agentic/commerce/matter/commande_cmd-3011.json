@@ -1,0 +1,14 @@
+{
+  "commande_id": "CMD-3011",
+  "client_id": "C-23",
+  "statut": "livree",
+  "expedition_id": null,
+  "articles": [
+    {
+      "sku": "BAT-36",
+      "quantite": 1
+    }
+  ],
+  "total_eur": 95,
+  "revision": 2
+}

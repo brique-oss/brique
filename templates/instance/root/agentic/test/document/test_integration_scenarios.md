@@ -218,6 +218,26 @@ BRIQUE_IT=1 ../../../../envs/env1/venv/bin/python3 -m unittest discover -s tests
 
 Without `BRIQUE_IT=1`, the integration scenarios are skipped and only the unit and contract tests run.
 
+### Agentic validation workshop
+
+`/root/atelier/validation_agentic` provides synthetic customer, order and shipment data and simulated business actions. Its scenarios exercise discovery, reading and calling Capacities, audit, access boundaries, delegation, compaction and recovery. Each scenario starts the workshop wrapper explicitly so it can run on a fresh instance. Crash scenarios target the wrapper bound to `pilot.activate`.
+
+From the instance directory, run the simulated workshop scenarios against a running engine.
+
+```sh
+cd root/agentic/code/agentic_core_python
+BRIQUE_IT=1 ../../../../envs/env1/venv/bin/python3 -m unittest -v tests.integration.test_scenarios_19
+```
+
+With Anthropic configured in the instance, run the real-model scenarios from the same directory.
+
+```sh
+BRIQUE_REAL_LLM=1 ../../../../envs/env1/venv/bin/python3 -m unittest -v tests.real.test_atelier_scenarios tests.real.test_atelier_day
+```
+
+Set `BRIQUE_IT_WS` if the test endpoint differs from `ws://127.0.0.1:8080/agentic/test/ws`. Use a test instance because the scenarios reset the workshop audit and the test inference records.
+
+
 ### Gaps from the initial hypotheses
 
 - **S11b** added: controls applied immediately at `idle` (`set_intention`, `suspend`, `resume`), no residual entry, waiting message woken by `resume`.

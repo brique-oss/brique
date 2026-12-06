@@ -150,3 +150,23 @@
 .deployment-fields details label { margin-top: 10px; }
 .instance-alias-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}
 .instance-alias-controls input{width:min(220px,100%)}
+
+/* Browser extension view and its sidebar entry */
+.actions-tools{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.settings-diagnosis.settings-first{border-top:0;margin-top:0;padding-top:0}
+.extension-detail{display:grid;gap:14px}
+.extension-detail .ov-panel p,.extension-detail .ov-panel li{font-size:13px;line-height:1.5}
+.extension-why ul{margin:8px 0;padding-left:20px}
+.extension-why li+li{margin-top:5px}
+.extension-instances{display:grid;gap:6px;margin:12px 0}
+.extension-instance{display:flex;align-items:center;gap:9px;font-size:13px;padding:7px 9px;border:1px solid var(--c36);border-radius:7px}
+.extension-instance input{width:auto;accent-color:var(--c6)}
+.extension-instance small{margin-left:auto}
+.extension-identity{display:grid;gap:5px;max-width:360px;margin:4px 0 2px;font-size:12px}
+.extension-steps{margin:12px 0 4px;padding-left:22px;display:grid;gap:10px}
+.extension-steps .btn{margin-top:6px}
+.extension-steps code{overflow-wrap:anywhere}
+.extension-detail .action-row{margin-top:12px}
+.extension-identity select{background:var(--nav);color:var(--text);border:1px solid var(--c18);border-radius:var(--radius);height:34px;padding:5px 9px;font:inherit;font-size:13px;width:100%}
+.ov-web-note{flex-basis:100%;margin:6px 0 0;font-size:12px;color:var(--muted)}
+.link-button{background:none;border:0;padding:0;color:var(--c30);font:inherit;text-decoration:underline;cursor:pointer}

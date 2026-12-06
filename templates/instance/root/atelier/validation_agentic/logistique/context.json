@@ -1,0 +1,32 @@
+{
+  "brique": {
+    "children_list": [],
+    "ctx_ext_name": "",
+    "ctx_name": "logistique",
+    "ctx_version": "1",
+    "engine_config": {
+      "communication": {},
+      "execution": {},
+      "matter": {},
+      "reflexive": {},
+      "trace": {
+        "enabled": false,
+        "flush_every_interval": 1000,
+        "flush_every_n": 256,
+        "level": "intentions",
+        "payloads": false,
+        "ring_capacity": 8192,
+        "segment_max_bytes": 16777216
+      }
+    },
+    "engine_version": "0.0.1"
+  },
+  "objective": {
+    "name": "logistique",
+    "description": "Simule le suivi d'expédition, la disponibilité du stock et une source transporteur indisponible."
+  },
+  "functional": {
+    "role": "child"
+  },
+  "subjective": {}
+}
