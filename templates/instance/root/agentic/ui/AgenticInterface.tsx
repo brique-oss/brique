@@ -20,6 +20,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { PulseProvider, usePulse } from "@spark/pulse/react";
 import { PulseRuntime } from "@spark/pulse/runtime";
+import { AgenticHelp } from "./AgenticHelp.tsx";
 import { Draft, Conversation, IDENTITY, READER } from "./ConversationWindow.tsx";
 import { TRANSIENT_CONNECTION_ERROR, useConnection, useContinuityIds, useMatters } from "./hooks.ts";
 import { toView } from "./model/journal.ts";
@@ -137,7 +138,10 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
       <aside style={styles.side}>
         <div style={styles.sideHeader}>
           <span style={styles.title}>Conversations</span>
-          <button style={styles.ghost} onClick={() => { setDraft(true); setSelected(null); }}>+ New</button>
+          <div style={styles.sideActions}>
+            <AgenticHelp />
+            <button style={styles.ghost} onClick={() => { setDraft(true); setSelected(null); }}>+ New</button>
+          </div>
         </div>
         {connection === "disconnected" && <div style={styles.banner}>Engine connection lost. Reconnecting…</div>}
         <div style={styles.list}>

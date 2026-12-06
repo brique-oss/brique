@@ -105,23 +105,29 @@ func (s Store) SetBrowserAssociation(ctx context.Context, browser string, instan
 	if !slices.Contains(unique, identity) {
 		return BrowserAssociation{}, errors.New("the identity instance must be one of the associated instances")
 	}
-	for _, alias := range unique {
-		instance, err := s.Get(alias)
-		if err != nil {
-			return BrowserAssociation{}, err
-		}
-		if instance.RuntimePath == "" {
-			return BrowserAssociation{}, fmt.Errorf("instance %q runs from a bare engine: the browser bridge comes with the runtime package", alias)
-		}
-	}
-	identityInstance, _ := s.Get(identity)
-	if err := PrepareBrowserExtension(s.Directory, identityInstance.RuntimePath, browser); err != nil {
-		return BrowserAssociation{}, err
-	}
 	entry := BrowserAssociation{Browser: browser, ExtensionID: browserExtensionID(s.Directory, browser), Instances: unique, Identity: identity}
-	if err := s.updateBrowserAssociations(func(associations *BrowserAssociations) {
-		associations.Entries = slices.DeleteFunc(associations.Entries, func(existing BrowserAssociation) bool { return existing.Browser == browser })
-		associations.Entries = append(associations.Entries, entry)
+	if err := s.withLock(func(registry *Registry) error {
+		var identityRuntime string
+		for _, alias := range unique {
+			index := slices.IndexFunc(registry.Instances, func(instance Instance) bool { return instance.Alias == alias })
+			if index < 0 {
+				return fmt.Errorf("instance %q is not registered", alias)
+			}
+			instance := registry.Instances[index]
+			if instance.RuntimePath == "" {
+				return fmt.Errorf("instance %q runs from a bare engine: the browser bridge comes with the runtime package", alias)
+			}
+			if alias == identity {
+				identityRuntime = instance.RuntimePath
+			}
+		}
+		if err := PrepareBrowserExtension(s.Directory, identityRuntime, browser); err != nil {
+			return err
+		}
+		return s.updateBrowserAssociations(func(associations *BrowserAssociations) {
+			associations.Entries = slices.DeleteFunc(associations.Entries, func(existing BrowserAssociation) bool { return existing.Browser == browser })
+			associations.Entries = append(associations.Entries, entry)
+		})
 	}); err != nil {
 		return BrowserAssociation{}, err
 	}
@@ -146,6 +152,14 @@ func (s Store) ClearBrowserAssociation(ctx context.Context, browser string) erro
 }
 
 func (s Store) updateBrowserAssociations(change func(*BrowserAssociations)) error {
+	return s.withBrowserAssociations(func(directory string, current BrowserAssociations) error {
+		current.Revision++
+		change(&current)
+		return writeBrowserAssociations(directory, current)
+	})
+}
+
+func (s Store) withBrowserAssociations(operation func(string, BrowserAssociations) error) error {
 	directory, err := s.browserDirectory()
 	if err != nil {
 		return err
@@ -164,8 +178,10 @@ func (s Store) updateBrowserAssociations(change func(*BrowserAssociations)) erro
 	if err != nil {
 		return err
 	}
-	next := BrowserAssociations{Format: BrowserAssociationsFormat, Revision: current.Revision + 1, Entries: slices.Clone(current.Entries)}
-	change(&next)
+	return operation(directory, current)
+}
+
+func writeBrowserAssociations(directory string, next BrowserAssociations) error {
 	sort.Slice(next.Entries, func(i, j int) bool { return next.Entries[i].Browser < next.Entries[j].Browser })
 	raw, err := json.Marshal(next)
 	if err != nil {
@@ -232,21 +248,26 @@ func (s Store) readBrowserAssociations(directory string) (BrowserAssociations, e
 
 // associationFor builds what the native host needs for one extension.
 func (s Store) associationFor(extensionID string) (instanceselection.Association, error) {
-	entry, revision, err := s.BrowserAssociationFor(extensionID)
-	if err != nil {
-		return instanceselection.Association{}, err
-	}
-	result := instanceselection.Association{Revision: revision, Identity: entry.Identity}
-	for _, alias := range entry.Instances {
-		instance, err := s.Get(alias)
+	var result instanceselection.Association
+	err := s.withLock(func(registry *Registry) error {
+		entry, revision, err := s.BrowserAssociationFor(extensionID)
 		if err != nil {
-			continue // an instance that was removed from the registry is no longer vouched for
+			return err
 		}
-		result.Instances = append(result.Instances, instanceselection.Selection{Alias: alias, Revision: revision,
-			RootObject: instance.RootObject, RootPath: instance.RootPath, HasPublication: instance.PublicationPath != ""})
-	}
-	if _, ok := result.Instance(entry.Identity); !ok {
-		return instanceselection.Association{}, errors.New("the identity instance of this extension is no longer registered")
-	}
-	return result, nil
+		result = instanceselection.Association{Revision: revision, Identity: entry.Identity}
+		for _, alias := range entry.Instances {
+			index := slices.IndexFunc(registry.Instances, func(instance Instance) bool { return instance.Alias == alias })
+			if index < 0 {
+				continue
+			}
+			instance := registry.Instances[index]
+			result.Instances = append(result.Instances, instanceselection.Selection{Alias: alias, Revision: revision,
+				RootObject: instance.RootObject, RootPath: instance.RootPath, HasPublication: instance.PublicationPath != ""})
+		}
+		if _, ok := result.Instance(entry.Identity); !ok {
+			return errors.New("the identity instance of this extension is no longer registered")
+		}
+		return nil
+	})
+	return result, err
 }

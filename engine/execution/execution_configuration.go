@@ -59,6 +59,8 @@ type WrapperRuntimeCfg struct {
 	Name string
 	Mode string // compiled | interpreted
 
+	prepared bool // use the verified image command, not the development paths
+
 	ReadyTimeoutMs int // 0 => wait indefinitely
 
 	StopTimeoutMs int
@@ -106,6 +108,8 @@ type RunCfg struct {
 	// Secrets are the secrets the wrapper needs, each given in one environment variable at launch
 	// if the policy grants it (execution_wrapper_secrets.go).
 	Secrets []WrapperSecretNeed
+	// SecretPrefix opts into launch-time delivery of individually granted, named secrets.
+	SecretPrefix string
 	// Store asks for a private directory of the wrapper under the machine's protected directory,
 	// outside the instance, for state that changes at runtime (execution_wrapper_store.go).
 	Store bool
@@ -313,6 +317,7 @@ func ParseExecutionCfg(engineCfg map[string]any) ExecutionCfg {
 						r.Secrets = append(r.Secrets, WrapperSecretNeed{Name: name, Env: env, Optional: optional})
 					}
 				}
+				r.SecretPrefix, _ = rm[configuration.KeyWrpSecretPrefix].(string)
 				if store, ok := rm[configuration.KeyWrpStore].(bool); ok {
 					r.Store = store
 				}

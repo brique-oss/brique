@@ -87,6 +87,7 @@ export function toPulseUIIntentionInput(
 }
 
 function resolveCapabilityAddressType(capability: string): string {
+  if (capability === "intention.export" || capability === "intention.import") return "communication";
   if (capability.startsWith("matter.") || capability.startsWith("structure.")) return "matter";
   if (
     capability.startsWith("read.") ||

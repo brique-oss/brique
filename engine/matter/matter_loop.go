@@ -1607,11 +1607,16 @@ func (l *MatterLoop) runJob(msg circulation.Message) {
 		return
 	}
 
-	// An identifier becomes a file name in the context: one name, never a path.
+	// Routing and tracing can still read the incoming parameters. Normalize
+	// identifiers in the Matter job's own copy, including nested source guards.
+	if in.Params != nil {
+		in.Params = shared.DeepCloneMap(in.Params)
+	}
 	if key, bad := invalidObjectIdentifier(in.Params); bad {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid, map[string]any{circulation.KeyReason: "invalid_identifier", "param": key}, "identifier must be a single name"))
 		return
 	}
+	msg.Intention = in
 
 	// placeholder auth
 	if ok := l.authorize(in); !ok {

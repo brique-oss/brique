@@ -210,12 +210,7 @@ ${escapeScriptJson({ imports: payload.adapterImportMap })}
             path: input?.path
           });
         },
-        startFileDrag(input) {
-          sparkVsCodeApi?.postMessage({
-            kind: "spark.startFileDrag",
-            path: input?.path
-          });
-        }
+
       };
       const sparkTransportMessageSubscribers = new Set();
       const sparkTransportStateSubscribers = new Set();

@@ -270,4 +270,14 @@ func TestPublishIsRefusedWhenNothingChangedUnlessForced(t *testing.T) {
 	if err := ui.startPublish(instance, true); err != nil {
 		t.Fatalf("forced publication: %v", err)
 	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		status := ui.publisher.status(instance.Alias)
+		if status.State == "failed" && status.Step == "build" {
+			return // The background job has finished writing under t.TempDir.
+		}
+		if status.State != "running" || time.Now().After(deadline) {
+			t.Fatalf("forced publication did not finish in the build step: %#v", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

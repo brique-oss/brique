@@ -546,6 +546,31 @@ func TestEngine_N3_ENG_03_CommToReflexiveRoundTrip(t *testing.T) {
 	noEngineN3Msg(t, h.sinkCh, "single reflexive terminal emission")
 }
 
+func TestEngineReadCommunicationCapacityContractsFromChild(t *testing.T) {
+	h := newEngineN3Harness(t)
+	for _, name := range []string{"intention.export", "intention.import"} {
+		sendToContext(t, h, n3SandboxChildID, mkEngineN3Intention(
+			"read-"+name, n3SandboxChildID, "read.capacity", circulation.ValueTypeReflexive,
+			map[string]any{"cap_name": name, "detail": "full"},
+		))
+
+		out := recvEngineN3Msg(t, h.sinkCh, name)
+		if out.Kind != circulation.ValueKindResponse || out.Response.Status != circulation.ValueStatusOK {
+			t.Fatalf("read.capacity for %s failed: %#v", name, out)
+		}
+		descriptor, _ := out.Response.Payload["descriptor"].(map[string]any)
+		brique, _ := descriptor["brique"].(map[string]any)
+		if brique["family"] != "communication" || brique["cap_name"] != name {
+			t.Fatalf("unexpected descriptor for %s: %#v", name, descriptor)
+		}
+		functional, _ := descriptor["functional"].(map[string]any)
+		root, _ := functional["#root"].(map[string]any)
+		if root["transformation_contract"] == nil {
+			t.Fatalf("missing transformation contract for %s: %#v", name, root)
+		}
+	}
+}
+
 func TestEngine_N3_ENG_04_CommToExecutionWrapperCapacityExecution(t *testing.T) {
 	h := newEngineN3Harness(t)
 

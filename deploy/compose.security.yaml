@@ -1,0 +1,42 @@
+name: "${BRIQUE_PROJECT:?Set BRIQUE_PROJECT to the instance Compose project name}"
+
+x-security: &security
+  image: "${BRIQUE_IMAGE:?Set BRIQUE_IMAGE to the installed repository@sha256 digest}"
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    BRIQUE_IMAGE: "${BRIQUE_IMAGE}"
+    BRIQUE_DEPLOY_DIR: "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777"]
+  profiles: [maintenance]
+
+services:
+  brique-security:
+    <<: *security
+    entrypoint: ["/opt/brique/runtime/bin/brique-sec", "deployment-admin", "offline"]
+    volumes:
+      - &instance
+        type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/instance"
+        target: /var/lib/brique/instance
+        bind: {create_host_path: false}
+      - &machine
+        type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/machine"
+        target: /var/lib/brique/machine
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/deployment.json"
+        target: /etc/brique/deployment.json
+        read_only: true
+        bind: {create_host_path: false}
+  brique-security-init:
+    <<: *security
+    entrypoint: ["/opt/brique/runtime/bin/brique-sec", "deployment-admin", "provision"]
+    volumes:
+      - *instance
+      - *machine

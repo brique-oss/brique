@@ -52,6 +52,10 @@ expect local.ui write "/root/mcp/client/matter/Commande_CMD-1042" DENIED
 expect $agentic write "/root/agentic/matter/Commande_CMD-1042" ALLOWED
 done
 
+expect local.llm_core_rust read "/root/llm/matter/model_configuration" ALLOWED
+expect local.llm_core_rust call "/root/llm/capacity/infer" ALLOWED
+expect local.llm_core_rust call "/root/mcp/client/capacity/call" DENIED
+
 if [ "$failures" -ne 0 ]; then
 	echo "$failures failure(s)"
 	exit 1

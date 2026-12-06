@@ -1,0 +1,61 @@
+{
+  "brique": {
+    "cap_name": "infer.resolve",
+    "kind": "compiled",
+    "wrapper": "llm_core_rust",
+    "rel_ctx": "",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "infer.resolve",
+    "description": "Resolve the configured provider and model before a caller shapes a provider-dependent request."
+  },
+  "functional": {
+    "#root": {
+      "role": "Resolve the configured provider and model before a caller shapes a provider-dependent request.",
+      "inputs": {
+        "params": {
+          "provider": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string",
+            "_comment": "Present for an explicit connection. Identifies the API dialect when a caller must shape provider-specific input."
+          },
+          "effort": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "configuration_revision": {
+            "type": "integer"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Resolve the configured provider and model before a caller shapes a provider-dependent request.",
+        "invariants": [
+          "This internal operation reads the same startup snapshot as infer.configured. It performs no inference."
+        ],
+        "failure": [
+          "Invalid selection or missing configuration reports a configuration error."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

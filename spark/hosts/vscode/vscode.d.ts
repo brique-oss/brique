@@ -43,6 +43,7 @@ declare module "vscode" {
     webview: Webview;
     onDidDispose(callback: () => void): Disposable;
     dispose(): void;
+    reveal(viewColumn?: ViewColumn): void;
   };
 
   export type ExtensionContext = {
@@ -69,6 +70,8 @@ declare module "vscode" {
   }
 
   export namespace window {
+    export const state: { focused: boolean };
+    export function onDidChangeWindowState(callback: (state: { focused: boolean }) => void): Disposable;
     export function createWebviewPanel(
       viewType: string,
       title: string,
@@ -100,6 +103,9 @@ declare module "vscode" {
   }
 
   export namespace workspace {
+    export const workspaceFolders: readonly { uri: Uri & { scheme: string } }[] | undefined;
+    export const isTrusted: boolean;
+    export function onDidGrantWorkspaceTrust(callback: () => void): Disposable;
     export function findFiles(
       include: string,
       exclude?: string,

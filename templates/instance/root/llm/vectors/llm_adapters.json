@@ -12277,7 +12277,7 @@
    "expect": {
     "error": {
      "kind": "failure",
-     "message": "unsupported output.format for Mistral adapter: xml"
+     "message": "unsupported output.format for Chat Completions: xml"
     }
    }
   },
@@ -12304,7 +12304,7 @@
    "expect": {
     "error": {
      "kind": "failure",
-     "message": "unsupported output.format for Scaleway adapter: xml"
+     "message": "unsupported output.format for Chat Completions: xml"
     }
    }
   },
@@ -14005,7 +14005,7 @@
    }
   },
   {
-   "name": "refuses_declared_tools@openai",
+   "name": "declared_tools@openai",
    "provider": "openai",
    "request": {
     "provider": "openai",
@@ -14053,19 +14053,57 @@
     ]
    },
    "expect": {
-    "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'openai' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "openai"
-     }
+    "ok": {
+     "model": "claude-haiku-4-5",
+     "input": [
+      {
+       "role": "user",
+       "content": "x"
+      }
+     ],
+     "max_output_tokens": 512,
+     "text": {
+      "format": {
+       "type": "json_schema",
+       "name": "brique_response",
+       "schema": {
+        "type": "object",
+        "properties": {
+         "answer": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "answer"
+        ],
+        "additionalProperties": false
+       },
+       "strict": true
+      }
+     },
+     "tools": [
+      {
+       "type": "function",
+       "name": "crm__customer_read",
+       "description": "Read a customer.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "customer_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "customer_id"
+        ]
+       }
+      }
+     ]
     }
    }
   },
   {
-   "name": "refuses_tool_history@openai",
+   "name": "tool_history@openai",
    "provider": "openai",
    "request": {
     "provider": "openai",
@@ -14131,13 +14169,8 @@
    },
    "expect": {
     "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'openai' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "openai"
-     }
+     "kind": "failure",
+     "message": "Unsupported message block for the selected provider"
     }
    }
   },
@@ -14179,7 +14212,7 @@
    }
   },
   {
-   "name": "refuses_declared_tools@mistral",
+   "name": "declared_tools@mistral",
    "provider": "mistral",
    "request": {
     "provider": "mistral",
@@ -14227,19 +14260,58 @@
     ]
    },
    "expect": {
-    "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'mistral' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "mistral"
-     }
+    "ok": {
+     "model": "claude-haiku-4-5",
+     "messages": [
+      {
+       "role": "user",
+       "content": "x"
+      }
+     ],
+     "max_tokens": 512,
+     "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+       "name": "brique_response",
+       "schema": {
+        "type": "object",
+        "properties": {
+         "answer": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "answer"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "crm__customer_read",
+        "description": "Read a customer.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "customer_id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "customer_id"
+         ]
+        }
+       }
+      }
+     ]
     }
    }
   },
   {
-   "name": "refuses_tool_history@mistral",
+   "name": "tool_history@mistral",
    "provider": "mistral",
    "request": {
     "provider": "mistral",
@@ -14305,13 +14377,8 @@
    },
    "expect": {
     "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'mistral' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "mistral"
-     }
+     "kind": "failure",
+     "message": "Unsupported message block for the selected provider"
     }
    }
   },
@@ -14348,7 +14415,7 @@
    }
   },
   {
-   "name": "refuses_declared_tools@scaleway",
+   "name": "declared_tools@scaleway",
    "provider": "scaleway",
    "request": {
     "provider": "scaleway",
@@ -14396,19 +14463,58 @@
     ]
    },
    "expect": {
-    "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'scaleway' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "scaleway"
-     }
+    "ok": {
+     "model": "claude-haiku-4-5",
+     "messages": [
+      {
+       "role": "user",
+       "content": "x"
+      }
+     ],
+     "max_tokens": 512,
+     "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+       "name": "brique_response",
+       "schema": {
+        "type": "object",
+        "properties": {
+         "answer": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "answer"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "crm__customer_read",
+        "description": "Read a customer.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "customer_id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "customer_id"
+         ]
+        }
+       }
+      }
+     ]
     }
    }
   },
   {
-   "name": "refuses_tool_history@scaleway",
+   "name": "tool_history@scaleway",
    "provider": "scaleway",
    "request": {
     "provider": "scaleway",
@@ -14474,13 +14580,8 @@
    },
    "expect": {
     "error": {
-     "kind": "typed",
-     "code": "invalid",
-     "message": "provider 'scaleway' is not qualified for native tools",
-     "details": {
-      "reason": "tools_not_supported",
-      "provider": "scaleway"
-     }
+     "kind": "failure",
+     "message": "Unsupported message block for the selected provider"
     }
    }
   },

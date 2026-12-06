@@ -1,0 +1,51 @@
+{
+  "brique": {
+    "file": "engine/communication/comm_intention_file.go",
+    "function": "importIntentionFile",
+    "cap_name": "intention.import",
+    "family": "communication"
+  },
+  "objective": {
+    "name": "intention.import",
+    "description": "Open a recipient-encrypted file and admit its signed external Intention."
+  },
+  "functional": {
+    "#root": {
+      "role": "Open the file with a local recipient key, verify the signed envelope and admit its Intention under the authenticated sender identity.",
+      "inputs": {
+        "params": {
+          "envelope": {
+            "type": "string | object",
+            "required": true,
+            "_comment": "Encrypted Intention file read from disk. Pass its JSON text to preserve strict validation of the original file."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {}
+      },
+      "effects": {
+        "external_admission": "Reserves an anti-replay record before dispatching the admitted Intention.",
+        "ui_feedback": "Emits an intention.file.result Intention to the originating UI block, correlated by parent_intention_id, with action, ok and reason on refusal."
+      },
+      "transformation_contract": {
+        "morphing": "An encrypted file becomes an authenticated external Intention eligible for dispatch in the recipient instance.",
+        "invariants": [
+          "An authorized local UI invokes the Capacity at the instance root when a file is dropped. An admitted local.ui principal needs root control.",
+          "Both the import call and the embedded Intention use await_response=false. A local true acknowledges the trigger only.",
+          "The file opens with the recipient's active or retained message key. The signed file profile has no expiry. Earlier files carrying the signed envelope directly remain importable.",
+          "Admission checks current trust, the recipient instance, inner content protection and the sender's rights using the external admission path.",
+          "The durable anti-replay key is the recipient instance, sender principal and Intention identifier. A recorded admission by file or HTTP prevents dispatch again. Admission records survive restarts and are included in backups. Replay comparison uses the inner signed envelope hash."
+        ],
+        "success": [
+          "A newly admitted Intention is dispatched under the authenticated external principal."
+        ],
+        "failure": [
+          "An invalid, unauthorized, duplicate or conflicting envelope causes no dispatch.",
+          "If the anti-replay record cannot be reserved durably, the Intention is not dispatched."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

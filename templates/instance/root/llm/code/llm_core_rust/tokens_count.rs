@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use brique_wrapper::{json, Error, HandlerResult, Map, Params, Value};
 
-use crate::infer_anthropic::{adapt_request, request_of, ANTHROPIC_VERSION};
-use crate::py::{dict, failure, json_loads, or, str_of};
+use crate::anthropic_messages::{adapt_request_for, request_of, ANTHROPIC_VERSION};
+use crate::model_configuration::Snapshot;
+use crate::provider_sdk::connection_for;
+use crate::py::{dict, failure, json_loads};
 use crate::retry::{post_with_retry, sleep_s, Https, ATTEMPTS};
-
-pub const API_URL: &str = "https://api.anthropic.com/v1/messages/count_tokens";
 
 /// The counting endpoint takes what is read as input; the generation limits are not part of it.
 pub fn body_of(provider_request: &Value) -> Result<Value, Error> {
@@ -32,26 +32,32 @@ pub fn with_count_defaults(request: &Value) -> Result<Value, Error> {
 }
 
 // <brique:capacity name="tokens.count">
-pub fn tokens_count(params: &Params) -> HandlerResult {
+pub fn tokens_count(params: &Params, snapshot: &Snapshot) -> HandlerResult {
     // the same adaptation as the inference: what is counted is what would be sent
     let request = request_of(params)?;
-    let provider = or(dict(&request)?.get("provider"), &json!("anthropic")).clone();
-    if provider != "anthropic" {
-        return Err(failure(format!("tokens.count does not count for provider '{}'", str_of(&provider))));
+    let request_provider = request["provider"].as_str();
+    let provided = params.get("provider").and_then(Value::as_str);
+    let provider = request_provider.or(provided).filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| failure("tokens.count requires a provider"))?;
+    if provided.is_some_and(|name| name != provider) {
+        return Err(failure("The request and counting providers differ"));
     }
-    let api_key = std::env::var("ANTHROPIC_API_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
-        .ok_or_else(|| failure("ANTHROPIC_API_KEY is unavailable"))?;
-    let body = body_of(&adapt_request(&with_count_defaults(&request)?)?)?;
-    let headers = [
-        ("x-api-key", api_key),
+    let connection = connection_for(params, snapshot, provider)?;
+    if connection.protocol != "anthropic" {
+        return Err(failure(format!("tokens.count does not count for provider '{provider}'")));
+    }
+    let body = body_of(&adapt_request_for(&with_count_defaults(&request)?, provider)?)?;
+    let mut headers = vec![
         ("anthropic-version", ANTHROPIC_VERSION.to_string()),
         ("Content-Type", "application/json".to_string()),
     ];
-    let answer = post_with_retry(&Https { timeout: Duration::from_secs(60) }, API_URL, &headers, &body, ATTEMPTS, &mut sleep_s)?;
-    if answer.status >= 400 {
-        return Err(failure(format!("Anthropic token count failed ({}): {}", answer.status, answer.body)));
+    if let Some(key) = connection.key(provider)? {
+        headers.push(("x-api-key", key));
+    }
+    let url = format!("{}/messages/count_tokens", connection.base_url.trim_end_matches('/'));
+    let answer = post_with_retry(&Https { timeout: Duration::from_secs(60) }, &url, &headers, &body, ATTEMPTS, &mut sleep_s)?;
+    if !(200..300).contains(&answer.status) {
+        return Err(failure(format!("Anthropic token count failed ({})", answer.status)));
     }
     let counted = json_loads(&answer.body)?;
     let input_tokens = counted.get("input_tokens").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).unwrap_or(0);

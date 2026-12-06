@@ -8,7 +8,7 @@
 // then the Matter proxy probe and the mandatory failure checks of the M4
 // qualification (Matter proxy without Docker).
 //
-//   node scripts/campaign/matter-proxy-m4.mjs --runtime <runtime-package> [--keep]
+//   node scripts/campaign/matter-proxy-m4.mjs --runtime <runtime-package> [--keep] [--profile-q [--q-calls 500]]
 //
 // What this proves, and what it does not: server and client run on the SAME
 // machine, the client reaching the proxy through the machine's LAN address. It
@@ -25,6 +25,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { sleep, waitFor } from "./cdp.mjs";
+import { qualificationContext, writeQualificationWorkload } from "./deployment-fixture.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const options = parseArguments(process.argv.slice(2));
@@ -101,6 +102,9 @@ const checks = {};
 let caFile = "";
 
 try {
+  if (options.profileQ) {
+    for (const name of ["GOPATH", "GOCACHE"]) env[name] = run("go", ["env", name], { env: process.env }).trim();
+  }
   evidence.caddy = run(caddy, ["version"]).trim().split(" ")[0];
   evidence.node = process.version;
   evidence.runtimeId = JSON.parse(readFileSync(path.join(options.runtime, "brique-runtime.json"), "utf8")).runtime_id;
@@ -109,7 +113,8 @@ try {
   // Instance: a root with two Brique-mode text Matters seeded on disk.
   const root = path.join(home, "inst", "root");
   await mkdir(path.join(root, "matter"), { recursive: true });
-  await writeFile(path.join(root, "context.json"), JSON.stringify(rootContext(), null, 2));
+  if (options.profileQ) await writeQualificationWorkload(root, rootContext());
+  else await writeFile(path.join(root, "context.json"), JSON.stringify(rootContext(), null, 2));
   const readBody = textFixture(READ_BYTES);
   const writeBody = textFixture(WRITE_BYTES);
   await seedMatter(root, READ_ID, readBody);
@@ -132,6 +137,11 @@ try {
   sec("principal", "add", "public.web", "--kind", "public");
   sec("grant", "add", "public.web", "read", "/root/**");
   sec("grant", "add", "public.web", "write", "/root/**");
+  if (options.profileQ) {
+    for (const capacity of ["qualification.compose", "go.echo", "python.echo"]) {
+      sec("grant", "add", "public.web", "call", `${qualificationContext}/capacity/${capacity}`);
+    }
+  }
   sec("apply");
 
   // The launcher server profile is part of what is qualified here.
@@ -180,6 +190,19 @@ https://${authority} {
   await waitFor(() => existsSync(caFile), 20000, "Caddy local CA");
   await waitFor(async () => (await httpsGet("/", { ca: readFileSync(caFile) })).status === 200, 20000, "proxied web host");
   const ca = readFileSync(caFile);
+
+  const loadProfileQ = (...clientsAndCalls) => JSON.parse(run(process.execPath,
+    ["scripts/campaign/deployment-load.mjs", origin, ...clientsAndCalls], {
+      cwd: repository, env: { ...process.env, NODE_EXTRA_CA_CERTS: caFile },
+    }));
+  if (options.profileQ) {
+    evidence.profileQ = loadProfileQ("2", String(options.qCalls ?? 32));
+    evidence.nativeResources = {
+      resident_kib_after_load: processTreeRSS([supervisor.pid, proxy.pid]),
+      instance_kib: Number(run("du", ["-sk", root]).trim().split(/\s/u)[0]),
+      publication_kib: Number(run("du", ["-sk", publication]).trim().split(/\s/u)[0]),
+    };
+  }
 
   // Handles by the normal Intentions, through the proxy, as a public visitor.
   const session = await PublicSession.open(ca);
@@ -267,6 +290,32 @@ https://${authority} {
   evidence.checks = checks;
   evidence.notRun = ["33rd transfer at the default ceiling (mechanism verified at 3)", "a second physical host", "a publicly trusted certificate"];
   ceilingSession.close();
+  if (options.profileQ) {
+    const handle = await session.matterHandle("matter.read", { matter_id: BIG_ID, read_mode: "data" }, (payload) => payload?.data?.http);
+    const transfer = await holdTransfer(handle, ca);
+    const stopStarted = performance.now();
+    try {
+      const state = JSON.parse(launcher("instance", "stop", "m4", "--json"));
+      assert(state.state === "stopped", "instance did not stop with an active Matter transfer");
+      evidence.nativeShutdown = { stop_ms: Number((performance.now() - stopStarted).toFixed(3)) };
+    } finally {
+      transfer.release();
+    }
+    const restartStarted = performance.now();
+    const restart = JSON.parse(launcher("instance", "start", "m4", "--json"));
+    assert(restart.state === "ready", "instance did not return to readiness");
+    evidence.nativeShutdown.ready_ms = Number((performance.now() - restartStarted).toFixed(3));
+    loadProfileQ("1", "2");
+    const restoredSession = await PublicSession.open(ca);
+    try {
+      const restored = await restoredSession.matterHandle("matter.read", { matter_id: WRITE_ID, read_mode: "data" },
+        (payload) => payload?.data?.http);
+      assert((await httpsFetch(restored, { ca })).body.equals(writeBody), "written Matter changed across restart");
+    } finally {
+      restoredSession.close();
+    }
+    evidence.nativeShutdown.composition_and_persistent_matter = true;
+  }
   session.close();
   console.log(JSON.stringify({ campaign: "matter-proxy-m4", result: "passed", ...evidence }, null, 2));
 } catch (error) {
@@ -333,6 +382,19 @@ function rawRequest({ path: requestPath, method = "GET", headers = {}, ca, body 
     request.end(body);
   });
 }
+function processTreeRSS(roots) {
+  const processes = run("ps", ["-ax", "-o", "pid=,ppid=,rss="]).trim().split("\n")
+    .map((line) => line.trim().split(/\s+/u).map(Number));
+  const included = new Set(roots);
+  while (true) {
+    const before = included.size;
+    for (const [pid, parent] of processes) {
+      if (included.has(parent)) included.add(pid);
+    }
+    if (included.size === before) break;
+  }
+  return processes.reduce((total, [pid, , rss]) => total + (included.has(pid) ? rss : 0), 0);
+}
 function httpsGet(requestPath, { ca }) { return rawRequest({ path: requestPath, ca }); }
 function httpsFetch(handle, { ca, method = "GET", headers = {}, body, noAuth = false }) {
   const url = new URL(handle.path, handle.base_url);
@@ -358,7 +420,13 @@ function stalledReaderOutcome(handle, ca, pauseMilliseconds) {
     const url = new URL(handle.path, handle.base_url);
     let received = 0;
     let finished = false;
-    const finish = (cut, reason) => { if (!finished) { finished = true; request.destroy(); resolve({ cut, received, pausedMs: pauseMilliseconds, reason }); } };
+    const finish = (cut, reason) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(guard);
+      request.destroy();
+      resolve({ cut, received, pausedMs: pauseMilliseconds, reason });
+    };
     const request = https.request({ host: lanAddress, port: PROXY_PORT, path: url.pathname + url.search, ca,
       headers: { Authorization: `Bearer ${handle.tok}` } }, (response) => {
       response.once("data", (chunk) => {
@@ -375,31 +443,44 @@ function stalledReaderOutcome(handle, ca, pauseMilliseconds) {
       });
     });
     request.on("error", () => finish(true, "request error"));
-    setTimeout(() => finish(false, "timeout"), pauseMilliseconds + 30000);
+    const guard = setTimeout(() => finish(false, "timeout"), pauseMilliseconds + 30000);
     request.end();
   });
 }
 function holdTransfer(handle, ca) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const url = new URL(handle.path, handle.base_url);
     const request = https.request({ host: lanAddress, port: PROXY_PORT, path: url.pathname + url.search, ca,
       headers: { Authorization: `Bearer ${handle.tok}` } }, (response) => {
-      response.once("data", () => { response.pause(); resolve({ release: () => request.destroy() }); });
-      response.on("error", () => {});
+      response.once("data", () => {
+        clearTimeout(timer);
+        response.pause();
+        resolve({ release: () => request.destroy() });
+      });
+      response.on("error", reject);
     });
-    request.on("error", () => {});
+    const timer = setTimeout(() => request.destroy(new Error("Matter transfer did not start")), 10000);
+    request.on("error", (error) => { clearTimeout(timer); reject(error); });
     request.end();
   });
 }
 function assert(condition, message) { if (!condition) fail(message); }
 function fail(message) { throw new Error(message); }
 function parseArguments(args) {
-  const result = { runtime: "", keep: false };
+  const result = { runtime: "", keep: false, profileQ: false };
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--runtime") result.runtime = path.resolve(args[++index]);
     else if (args[index] === "--keep") result.keep = true;
+    else if (args[index] === "--profile-q") result.profileQ = true;
+    else if (args[index] === "--q-calls") {
+      result.qCalls = Number(args[++index]);
+      if (!Number.isInteger(result.qCalls) || result.qCalls < 2 || result.qCalls > 5000 || result.qCalls % 2 !== 0) {
+        throw new Error("--q-calls requires an even number from 2 to 5000");
+      }
+    }
     else throw new Error(`unknown argument ${args[index]}`);
   }
   if (!result.runtime) throw new Error("--runtime <runtime-package> is required");
+  if (result.qCalls && !result.profileQ) throw new Error("--q-calls requires --profile-q");
   return result;
 }

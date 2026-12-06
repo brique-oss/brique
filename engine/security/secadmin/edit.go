@@ -206,6 +206,40 @@ func (d *Dir) PrincipalKeyAdd(id, publicKey, notBefore string) error {
 	return d.SaveSource(src)
 }
 
+// PrincipalKeyDescribe labels a registered key in the access source.
+func (d *Dir) PrincipalKeyDescribe(id, key, description string) error {
+	return d.editPrincipalKey(id, key, func(registered *policysrc.Key) {
+		registered.Description = strings.TrimSpace(description)
+	})
+}
+
+// PrincipalKeyRevoke keeps a key's tombstone and prevents it authenticating once applied.
+func (d *Dir) PrincipalKeyRevoke(id, key string) error {
+	return d.editPrincipalKey(id, key, func(registered *policysrc.Key) { registered.State = "revoked" })
+}
+
+func (d *Dir) editPrincipalKey(id, key string, edit func(*policysrc.Key)) error {
+	src, err := d.LoadSource()
+	if err != nil {
+		return err
+	}
+	principal := src.Principals[id]
+	if principal == nil {
+		return fmt.Errorf("principal %q does not exist", id)
+	}
+	wanted, err := keyID(key)
+	if err != nil {
+		return err
+	}
+	for i, registered := range principal.Keys {
+		if current, err := keyID(registered.PublicKey); err == nil && current == wanted {
+			edit(&principal.Keys[i])
+			return d.SaveSource(src)
+		}
+	}
+	return fmt.Errorf("principal %q has no such key", id)
+}
+
 // PrincipalKeyRemove takes a key away from a principal, given as a public key or an identifier.
 // A key an endpoint of a peer still names cannot be removed: the source would not be valid.
 func (d *Dir) PrincipalKeyRemove(id, key string) error {

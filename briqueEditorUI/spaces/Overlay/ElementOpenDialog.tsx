@@ -15,6 +15,7 @@
  */
 
 import { useEffect } from "react";
+import type { EditorHostBridge } from "../../types.js";
 import { useHostBridge } from "../../HostBridge/context.js";
 import type { OpenTarget, ResolvedDocument, ResolvedMatter } from "./contracts.js";
 import { toPosixPath } from "../shared/pathUtils.js";
@@ -67,6 +68,13 @@ export function ElementOpenDialog({ target, resolved, resolvedMatter, onClose }:
   );
 }
 
+function startNativeDrag(event: React.DragEvent, host: EditorHostBridge | undefined, path: string | undefined): boolean {
+  if (!path || !host?.startFileDrag) return false;
+  event.preventDefault();
+  void host.startFileDrag({ path });
+  return true;
+}
+
 function LocalContent({ resolved }: { resolved: Extract<ResolvedDocument, { kind: "local" }> }) {
   const { hostBridge } = useHostBridge();
   const copyPath = () => void navigator.clipboard.writeText(resolved.abs);
@@ -75,6 +83,7 @@ function LocalContent({ resolved }: { resolved: Extract<ResolvedDocument, { kind
   const fileName = parts[parts.length - 1] ?? resolved.rel;
 
   const onDragStart = (e: React.DragEvent) => {
+    if (startNativeDrag(e, hostBridge, resolved.abs)) return;
     e.dataTransfer.setData("text/uri-list", `file://${resolved.abs}`);
     e.dataTransfer.setData("text/plain", resolved.abs);
     e.dataTransfer.effectAllowed = "copy";
@@ -111,11 +120,23 @@ function LocalContent({ resolved }: { resolved: Extract<ResolvedDocument, { kind
   );
 }
 
+function fileReferencePath(ref: string): string | undefined {
+  try {
+    const url = new URL(ref);
+    if (url.protocol !== "file:") return undefined;
+    const pathname = decodeURIComponent(url.pathname);
+    if (url.hostname && url.hostname !== "localhost") return `//${url.hostname}${pathname}`;
+    return /^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname;
+  } catch {
+    return undefined;
+  }
+}
+
 function RefContent({ resolved }: { resolved: Extract<ResolvedDocument, { kind: "ref" }> }) {
   const { hostBridge } = useHostBridge();
 
   const isFileRef = resolved.ref.startsWith("file://");
-  const absPath = isFileRef ? decodeURIComponent(resolved.ref.slice(7)) : undefined;
+  const absPath = isFileRef ? fileReferencePath(resolved.ref) : undefined;
 
   const copyRef = () => void navigator.clipboard.writeText(absPath ?? resolved.ref);
   const openFile = () => absPath && void hostBridge?.openWithOS?.({ path: absPath });
@@ -124,6 +145,7 @@ function RefContent({ resolved }: { resolved: Extract<ResolvedDocument, { kind: 
   const fileName = absPath ? (parts[parts.length - 1] ?? absPath) : undefined;
 
   const onDragStart = (e: React.DragEvent) => {
+    if (startNativeDrag(e, hostBridge, absPath)) return;
     e.dataTransfer.setData("text/uri-list", resolved.ref);
     e.dataTransfer.setData("text/plain", absPath ?? resolved.ref);
     e.dataTransfer.effectAllowed = "copy";
@@ -196,6 +218,7 @@ function MatterFileShareContent({ resolved }: { resolved: Extract<ResolvedMatter
   const openFile = () => void hostBridge?.openWithOS?.({ path: resolved.abs });
 
   const onDragStart = (e: React.DragEvent) => {
+    if (startNativeDrag(e, hostBridge, resolved.abs)) return;
     e.dataTransfer.setData("text/uri-list", resolved.locator);
     e.dataTransfer.setData("text/plain", resolved.abs);
     e.dataTransfer.effectAllowed = "copy";
@@ -231,6 +254,7 @@ function MatterBriqueFileContent({ resolved }: { resolved: Extract<ResolvedMatte
   const openFile = () => void hostBridge?.openWithOS?.({ path: resolved.abs });
 
   const onDragStart = (e: React.DragEvent) => {
+    if (startNativeDrag(e, hostBridge, resolved.abs)) return;
     e.dataTransfer.setData("text/uri-list", `file://${resolved.abs}`);
     e.dataTransfer.setData("text/plain", resolved.abs);
     e.dataTransfer.effectAllowed = "copy";

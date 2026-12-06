@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "continuity.succeed",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "continuity.succeed",
@@ -96,7 +96,6 @@
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "The creation of the successor is delegated to continuity.create and the acceptance of transferred messages to mailbox.send.",
           "The concurrency model of agentic_core is defined once in the document agentic_core_concurrency_model; the succession is designed in the document continuity_succession.",
           "Implementation constraint: the pending messages to transfer are read from the in-memory object of the source; the summary and the transferred messages are appended to the journal of the successor, whose object is updated the same way. The object of the archived source may be evicted and is rebuilt on demand."

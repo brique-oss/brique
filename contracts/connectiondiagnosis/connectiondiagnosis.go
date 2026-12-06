@@ -63,8 +63,10 @@ const (
 	CodeUnknownAuthority       = "unknown_authority"
 	// CodeCertificateRejected is a failed verification the platform verifier does not say more
 	// about (the operating system verifies the chain when no private roots are configured).
-	CodeCertificateRejected    = "certificate_rejected"
-	CodeTLSHandshakeFailed     = "tls_handshake_failed"
+	CodeCertificateRejected = "certificate_rejected"
+	CodeTLSHandshakeFailed  = "tls_handshake_failed"
+	// CodeTLSVersionUnsupported is a peer that offers only a TLS version older than 1.3 (D55).
+	CodeTLSVersionUnsupported  = "tls_version_unsupported"
 	CodeTLSTimeout             = "tls_timeout"
 	CodeVerificationDisabled   = "tls_verification_disabled"
 	CodeCertificateExpiresSoon = "certificate_expires_soon"

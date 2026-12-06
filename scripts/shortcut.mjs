@@ -16,11 +16,10 @@
 
 
 // A double-clickable launcher for the Brique launcher, per OS: an application bundle on macOS, a
-// .desktop entry on Linux, a shortcut on Windows. Double-clicking runs `brique-launcher ui`, which
-// starts the supervisor if needed (detached) and opens the management page in the browser.
+// .desktop entry on Linux, a shortcut on Windows. Setup points them at the desktop client.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,8 +99,42 @@ export function parseIconSvg(text) {
   return { viewBox, shapes };
 }
 
-// iconPng draws the favicon as a size x size RGBA PNG. Each pixel is sampled 4 x 4 times and the shapes are painted in order.
-export function iconPng(size = 256, svg = readFileSync(FAVICON, "utf8")) {
+// The application icon is the favicon on a tile of the macOS icon grid (an 824 x 824 rounded square, corner 185, on a
+// 1024 canvas). A tile that fills that shape is shown as it is: macOS 26 puts an icon that does not fill it on a grey
+// plate of its own. The page and the browser tab keep the favicon without a tile.
+const APP_ICON_TILE = { canvas: 1024, inset: 100, radius: 185, logo: 730, fill: "#1D2730" };
+
+export function appIconSvg(favicon = readFileSync(FAVICON, "utf8")) {
+  const { canvas, inset, radius, logo, fill } = APP_ICON_TILE;
+  const rects = placedIconRects(favicon, (canvas - logo) / 2, (canvas - logo) / 2, logo);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvas} ${canvas}"><rect x="${inset}" y="${inset}" width="${canvas - 2 * inset}" height="${canvas - 2 * inset}" rx="${radius}" fill="${fill}"/>${rects}</svg>`;
+}
+
+// placedIconRects redraws the favicon as <rect> elements fitted in a size x size square at (x, y), for the drawings
+// that show the logo: the application icon and the README header.
+export function placedIconRects(favicon, x, y, size) {
+  const { viewBox: [minX, minY, viewWidth, viewHeight], shapes } = parseIconSvg(favicon);
+  const k = size / Math.max(viewWidth, viewHeight);
+  const left = x + (size - viewWidth * k) / 2, top = y + (size - viewHeight * k) / 2;
+  const hex = (color) => "#" + color.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("");
+  const number = (value) => +value.toFixed(3);
+  return shapes.map((shape) => {
+    const attributes = [
+      `x="${number(left + (shape.left - minX) * k)}"`, `y="${number(top + (shape.top - minY) * k)}"`,
+      `width="${number((shape.right - shape.left) * k)}"`, `height="${number((shape.bottom - shape.top) * k)}"`,
+      shape.radius ? `rx="${number(shape.radius * k)}"` : "",
+      `fill="${shape.fill ? hex(shape.fill) : "none"}"`, shape.fillOpacity !== 1 ? `fill-opacity="${shape.fillOpacity}"` : "",
+      shape.stroke ? `stroke="${hex(shape.stroke)}" stroke-width="${number(shape.strokeWidth * k)}"` : "",
+      shape.stroke && shape.strokeOpacity !== 1 ? `stroke-opacity="${shape.strokeOpacity}"` : "",
+      shape.dash ? `stroke-dasharray="${shape.dash.map((part) => number(part * k)).join(" ")}"` : "",
+    ];
+    return `<rect ${attributes.filter(Boolean).join(" ")}/>`;
+  }).join("");
+}
+
+// iconPng draws an icon as a size x size RGBA PNG: by default the application icon. Each pixel is sampled 4 x 4 times and
+// the shapes are painted in order.
+export function iconPng(size = 256, svg = appIconSvg()) {
   const { viewBox: [minX, minY, viewWidth, viewHeight], shapes } = parseIconSvg(svg);
   const scale = Math.max(viewWidth, viewHeight);
   const offsetX = minX - (scale - viewWidth) / 2, offsetY = minY - (scale - viewHeight) / 2;
@@ -173,12 +206,40 @@ export function iconIco(png) {
   return Buffer.concat([header, png]);
 }
 
+// Modern macOS icon families store PNG representations in ICNS records.
+export function iconIcns(png = iconPng()) {
+  const representations = new Map([[256, png]]);
+  const records = [];
+  for (const [type, size] of [
+    ["ic11", 32], ["ic12", 64], ["ic07", 128], ["ic08", 256], ["ic13", 256],
+    ["ic09", 512], ["ic14", 512], ["ic10", 1024],
+  ]) {
+    if (!representations.has(size)) representations.set(size, iconPng(size));
+    const image = representations.get(size);
+    const record = Buffer.alloc(8);
+    record.write(type, 0, "ascii");
+    record.writeUInt32BE(record.length + image.length, 4);
+    records.push(record, image);
+  }
+  const header = Buffer.alloc(8);
+  header.write("icns", 0, "ascii");
+  header.writeUInt32BE(header.length + records.reduce((sum, record) => sum + record.length, 0), 4);
+  return Buffer.concat([header, ...records]);
+}
+
 function xml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 // shortcutDefinition says where the shortcut goes and what it contains. Pure: nothing is written.
-export function shortcutDefinition({ platform, binary, home, desktop = path.join(home, "Desktop") }) {
+export function shortcutDefinition({ platform, binary, args = ["ui"], home, desktop = path.join(home, "Desktop") }) {
+  const command = [binary, ...args].map((value, index) => {
+    if (index && /^[\w.-]+$/.test(value)) return value;
+    if (platform === "win32") return `"${value}"`;
+    const literal = value.replace(/[\\`"$]/g, "\\$&");
+    const encoded = platform === "linux" ? literal.replace(/%/g, "%%") : literal;
+    return `"${encoded}"`;
+  });
   if (platform === "darwin") {
     const app = path.join(home, "Applications", `${APP_NAME}.app`);
     return {
@@ -200,13 +261,13 @@ export function shortcutDefinition({ platform, binary, home, desktop = path.join
 </dict>
 </plist>
 `,
-        "Contents/MacOS/brique-launcher-app": `#!/bin/sh\nexec "${binary.replace(/"/g, '\\"')}" ui\n`,
+        "Contents/MacOS/brique-launcher-app": `#!/bin/sh\n${args[0] === "ui" ? "" : "unset ELECTRON_RUN_AS_NODE\n"}exec ${command.join(" ")}\n`,
       },
       executable: ["Contents/MacOS/brique-launcher-app"],
     };
   }
   if (platform === "win32") {
-    return { kind: "windows-shortcut", path: path.join(desktop, `${APP_NAME}.lnk`), target: binary, arguments: "ui" };
+    return { kind: "windows-shortcut", path: path.join(desktop, `${APP_NAME}.lnk`), target: binary, arguments: command.slice(1).join(" ") };
   }
   const entry = path.join(home, ".local", "share", "applications", "brique-launcher.desktop");
   return {
@@ -217,7 +278,7 @@ export function shortcutDefinition({ platform, binary, home, desktop = path.join
 Type=Application
 Name=${APP_NAME}
 Comment=Manage Brique instances
-Exec="${binary}" ui
+Exec=${command.join(" ")}
 Icon=${path.join(home, ".local", "share", "icons", "brique-launcher.png")}
 Terminal=false
 Categories=Development;
@@ -232,8 +293,8 @@ function runTool(command, args) {
 }
 
 // installShortcut writes the shortcut. It returns a short description of what was created.
-export function installShortcut({ platform = process.platform, binary, home = os.homedir() }) {
-  const definition = shortcutDefinition({ platform, binary, home });
+export function installShortcut({ platform = process.platform, binary, args, home = os.homedir() }) {
+  const definition = shortcutDefinition({ platform, binary, args, home });
   const png = iconPng(256);
   if (definition.kind === "app-bundle") {
     rmSync(definition.path, { recursive: true, force: true });
@@ -243,7 +304,9 @@ export function installShortcut({ platform = process.platform, binary, home = os
       writeFileSync(full, content);
     }
     for (const relative of definition.executable) chmodSync(path.join(definition.path, relative), 0o755);
-    makeIcns(png, path.join(definition.path, "Contents", "Resources", "icon.icns"));
+    const resources = path.join(definition.path, "Contents", "Resources");
+    mkdirSync(resources, { recursive: true });
+    writeFileSync(path.join(resources, "icon.icns"), iconIcns(png));
     // macOS caches the icon of a bundle by path: re-registering it makes Finder show the new one (the Dock may need `killall Dock`).
     runTool("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", definition.path]);
     return `${definition.path} (drag it to the Dock if you like)`;
@@ -260,7 +323,7 @@ export function installShortcut({ platform = process.platform, binary, home = os
   const icon = path.join(path.dirname(binary), "brique-launcher.ico");
   writeFileSync(icon, iconIco(png));
   const script = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut('${definition.path.replace(/'/g, "''")}');` +
-    `$s.TargetPath='${definition.target.replace(/'/g, "''")}';$s.Arguments='${definition.arguments}';` +
+    `$s.TargetPath='${definition.target.replace(/'/g, "''")}';$s.Arguments='${definition.arguments.replace(/'/g, "''")}';` +
     `$s.IconLocation='${icon.replace(/'/g, "''")}';$s.WindowStyle=7;$s.Save()`;
   if (!runTool("powershell", ["-NoProfile", "-Command", script])) throw new Error("could not create the shortcut");
   return definition.path;
@@ -270,27 +333,4 @@ export function removeShortcut({ platform = process.platform, binary, home = os.
   const definition = shortcutDefinition({ platform, binary, home });
   rmSync(definition.path, { recursive: true, force: true });
   if (definition.kind === "desktop-entry") rmSync(path.join(home, ".local", "share", "icons", "brique-launcher.png"), { force: true });
-}
-
-// makeIcns builds a macOS icon from the PNG with the system tools; without them the app keeps the default icon.
-function makeIcns(png, destination) {
-  const work = mkdtempSync(path.join(os.tmpdir(), "brique-icon-"));
-  try {
-    const source = path.join(work, "icon.png");
-    const iconset = path.join(work, "icon.iconset");
-    writeFileSync(source, png);
-    mkdirSync(iconset);
-    for (const size of [16, 32, 128, 256]) {
-      for (const scale of [1, 2]) {
-        const pixels = size * scale;
-        const name = scale === 1 ? `icon_${size}x${size}.png` : `icon_${size}x${size}@2x.png`;
-        if (pixels === 256) writeFileSync(path.join(iconset, name), png);
-        else if (!runTool("sips", ["-z", String(pixels), String(pixels), source, "--out", path.join(iconset, name)])) return false;
-      }
-    }
-    mkdirSync(path.dirname(destination), { recursive: true });
-    return runTool("iconutil", ["-c", "icns", iconset, "-o", destination]);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
 }

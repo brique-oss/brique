@@ -39,7 +39,12 @@ def module(name):
     return loaded
 
 
-ADAPTERS = {provider: module(f"infer_{provider}") for provider in ("openai", "anthropic", "mistral", "scaleway")}
+ADAPTERS = {
+    "anthropic": module("anthropic_messages"),
+    "openai": module("openai_responses"),
+    "mistral": module("chat_completions"),
+    "scaleway": module("chat_completions"),
+}
 TOKENS = module("tokens_count")
 RETRY = module("retry")
 
@@ -96,7 +101,7 @@ def record():
         case["expect"] = outcome(ADAPTERS[case["provider"]]._adapt_request, case["request"])
     for case in corpus["normalize"]:
         case["expect"] = outcome(ADAPTERS[case["provider"]]._normalize_response, case["response"], case["duration_ms"], case["format"],
-                                 *([case["native_tools"]] if case["provider"] == "anthropic" else []))
+                                 *([case["native_tools"]] if case["provider"] == "anthropic" else ([case["provider"]] if case["provider"] in ("mistral", "scaleway") else [])))
     for case in corpus["token_count_body"]:
         case["expect"] = outcome(token_count_body, case["request"])
     for case in corpus["uses_native_tools"]:

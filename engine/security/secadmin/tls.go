@@ -17,6 +17,7 @@
 package secadmin
 
 import (
+	"brique_engine/contracts/securityadmin"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -28,9 +29,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,13 +53,37 @@ const (
 	maxCertFileSize = 256 << 10
 )
 
-// TLSInfo describes the certificate of the machine.
-type TLSInfo struct {
-	CertPath, KeyPath string
-	Hosts             []string
-	NotAfter          time.Time
-	Fingerprint       string
-	Trusted           int
+type TLSInfo = securityadmin.TLSInfo
+
+type TLSStatus = securityadmin.TLSStatus
+
+// TLSState reads the machine's certificate, when there is one, and describes the accepted peer certificates.
+func (d *Dir) TLSState() (TLSStatus, error) {
+	status := TLSStatus{Trusted: []TLSCertificate{}}
+	if err := d.requireInitialized(); err != nil {
+		return status, err
+	}
+	if _, err := os.Lstat(d.abs(TLSCertFile)); err == nil {
+		if status.Certificate, err = d.TLSShow(); err != nil {
+			return status, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return status, err
+	}
+	trusted, err := d.readProtected(TLSTrustedFile, maxCertFileSize)
+	if err != nil {
+		if _, statErr := os.Lstat(d.abs(TLSTrustedFile)); errors.Is(statErr, os.ErrNotExist) {
+			return status, nil
+		}
+		return status, fmt.Errorf("the file of trusted certificates is unreadable: %w", err)
+	}
+	defer protectedfile.ZeroBytes(trusted)
+	described, err := TLSInspect(bytes.NewReader(trusted))
+	if err != nil {
+		return status, fmt.Errorf("the file of trusted certificates is unreadable: %w", err)
+	}
+	status.Trusted = described
+	return status, nil
 }
 
 // TLSOptions configures TLSInit.
@@ -158,19 +185,65 @@ func (d *Dir) TLSShow() (*TLSInfo, error) {
 	return info, nil
 }
 
+type TLSCertificate = securityadmin.TLSCertificate
+
+// TLSInspect reads the certificates of a bounded PEM stream and describes them; it changes nothing.
+func TLSInspect(input io.Reader) ([]TLSCertificate, error) {
+	offered, err := readOfferedCertificates(input)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	described := make([]TLSCertificate, 0, len(offered))
+	for _, certificate := range offered {
+		info := TLSCertificate{Subject: certificate.Subject.String(), Hosts: append([]string{}, certificate.DNSNames...),
+			NotBefore: certificate.NotBefore, NotAfter: certificate.NotAfter, Fingerprint: fingerprint(certificate)}
+		for _, ip := range certificate.IPAddresses {
+			info.Hosts = append(info.Hosts, ip.String())
+		}
+		if problem := peerCertificateProblem(certificate, now); problem != nil {
+			info.Problem = problem.Error()
+		}
+		described = append(described, info)
+	}
+	return described, nil
+}
+
 // TLSTrust adds the certificates of a peer to the ones this machine accepts from the HTTPS
-// interfaces it calls. It returns how many were new.
-func (d *Dir) TLSTrust(certificateFile string) (added int, err error) {
+// interfaces it calls. It returns how many were new. See TLSTrustFrom for expected.
+func (d *Dir) TLSTrust(certificateFile, expected string) (added int, err error) {
+	file, err := os.Open(certificateFile)
+	if err != nil {
+		return 0, fmt.Errorf("cannot read the certificate file %q: %w", certificateFile, err)
+	}
+	defer file.Close()
+	return d.TLSTrustFrom(file, expected)
+}
+
+// TLSTrustFrom imports the public certificates from a bounded PEM stream, each within its validity
+// period and usable by a server. When expected is set, the stream must hold exactly one certificate
+// and its SHA-256 fingerprint must be expected: the one the person compared with the peer's operator.
+func (d *Dir) TLSTrustFrom(input io.Reader, expected string) (added int, err error) {
 	if err := d.requireInitialized(); err != nil {
 		return 0, err
 	}
-	raw, err := os.ReadFile(certificateFile)
-	if err != nil || len(raw) > maxCertFileSize {
-		return 0, fmt.Errorf("cannot read the certificate file %q", certificateFile)
+	offered, err := readOfferedCertificates(input)
+	if err != nil {
+		return 0, err
 	}
-	offered, err := parseCertificates(raw)
-	if err != nil || len(offered) == 0 {
-		return 0, fmt.Errorf("%q holds no certificate", certificateFile)
+	if expected = normalizeFingerprint(expected); expected != "" {
+		if len(offered) != 1 {
+			return 0, fmt.Errorf("the file holds %d certificates; a confirmed import takes exactly one", len(offered))
+		}
+		if fingerprint(offered[0]) != expected {
+			return 0, errors.New("the certificate does not have the confirmed fingerprint; inspect it again")
+		}
+	}
+	now := time.Now()
+	for _, certificate := range offered {
+		if problem := peerCertificateProblem(certificate, now); problem != nil {
+			return 0, fmt.Errorf("certificate %s: %w", fingerprint(certificate), problem)
+		}
 	}
 	var kept []*x509.Certificate
 	if existing, readErr := d.readProtected(TLSTrustedFile, maxCertFileSize); readErr == nil {
@@ -194,6 +267,43 @@ func (d *Dir) TLSTrust(certificateFile string) (added int, err error) {
 		out.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}))
 	}
 	return added, d.writeFile(TLSTrustedFile, out.Bytes(), 0o600)
+}
+
+func readOfferedCertificates(input io.Reader) ([]*x509.Certificate, error) {
+	raw, err := io.ReadAll(io.LimitReader(input, maxCertFileSize+1))
+	if err != nil || len(raw) > maxCertFileSize {
+		return nil, errors.New("cannot read the certificate or it exceeds the size limit")
+	}
+	defer protectedfile.ZeroBytes(raw)
+	if bytes.Contains(raw, []byte("PRIVATE KEY-----")) {
+		return nil, errors.New("the file holds a private key: choose the public certificate only")
+	}
+	offered, err := parseCertificates(raw)
+	if err != nil || len(offered) == 0 {
+		return nil, errors.New("the file holds no valid PEM certificate")
+	}
+	return offered, nil
+}
+
+// peerCertificateProblem says why a certificate cannot be trusted for the HTTPS interface of a peer.
+func peerCertificateProblem(certificate *x509.Certificate, now time.Time) error {
+	if now.Before(certificate.NotBefore) {
+		return fmt.Errorf("not valid before %s", certificate.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if now.After(certificate.NotAfter) {
+		return fmt.Errorf("expired on %s", certificate.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if len(certificate.ExtKeyUsage) > 0 && !slices.ContainsFunc(certificate.ExtKeyUsage, func(usage x509.ExtKeyUsage) bool {
+		return usage == x509.ExtKeyUsageServerAuth || usage == x509.ExtKeyUsageAny
+	}) {
+		return errors.New("its extended key usage excludes server authentication")
+	}
+	return nil
+}
+
+// normalizeFingerprint accepts the hexadecimal fingerprint with or without colons, in any case.
+func normalizeFingerprint(value string) string {
+	return strings.ToLower(strings.NewReplacer(":", "", " ", "").Replace(strings.TrimSpace(value)))
 }
 
 func (d *Dir) requireInitialized() error {

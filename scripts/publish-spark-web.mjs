@@ -3,19 +3,21 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const assets = existsSync(path.join(repository, "dist", "spark", "index.js")) ? "dist" : "lib";
 const options = parseArgs(process.argv.slice(2));
 const contextPath = path.resolve(options.context);
 const instanceRoot = await realpath(path.dirname(contextPath));
 
 const [{ resolveUI }, { buildContextUI }, { publishSparkWeb }] = await Promise.all([
-  import(pathToModule("dist/spark/ui/UIResolver.js")),
-  import(pathToModule("dist/spark/ui/build/ContextUIBuilder.js")),
-  import(pathToModule("dist/spark/hosts/web/WebPublisher.js")),
+  import(pathToModule(`${assets}/spark/ui/UIResolver.js`)),
+  import(pathToModule(`${assets}/spark/ui/build/ContextUIBuilder.js`)),
+  import(pathToModule(`${assets}/spark/hosts/web/WebPublisher.js`)),
 ]);
 const plans = await discoverWebPlans(contextPath, "/root", options.webRoot !== undefined);
 // The web root is the UI the visitor lands on. By default it is the instance root; an instance whose

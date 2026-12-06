@@ -5,11 +5,11 @@
 
 //! Native tool use in the canonical LLM contract (schema/request.json, schema/response.json): the substrate shared by the
 //! provider adapters, no capacity of its own. A request uses native tools when it declares `tools`, or when its history holds
-//! tool blocks. A provider is used with native tools only once it is qualified; the others refuse such a request explicitly.
+//! tool blocks.
 
-use brique_wrapper::{json, Error, Value};
+use brique_wrapper::{Error, Value};
 
-use crate::py::{dict, failure, repr_of, repr_sorted, str_of, truthy, typed};
+use crate::py::{dict, failure, repr_of, repr_sorted, str_of, truthy};
 
 pub const TOOL_BLOCKS: [&str; 3] = ["tool_call", "tool_result", "provider_block"];
 
@@ -30,18 +30,6 @@ pub fn uses_native_tools(request: &Value) -> bool {
         .into_iter()
         .flatten()
         .any(|message| message.get("content").and_then(Value::as_array).is_some_and(|blocks| blocks.iter().any(is_tool_block)))
-}
-
-/// The adapters of providers that are not qualified call this first.
-pub fn refuse_native_tools(request: &Value, provider: &str) -> Result<(), Error> {
-    if uses_native_tools(request) {
-        return Err(typed(
-            "invalid",
-            format!("provider '{provider}' is not qualified for native tools"),
-            json!({"reason": "tools_not_supported", "provider": provider}),
-        ));
-    }
-    Ok(())
 }
 
 fn text_of(id: Option<&Value>) -> String {

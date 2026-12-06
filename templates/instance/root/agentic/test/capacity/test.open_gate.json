@@ -42,7 +42,7 @@
           "The gate parameter is missing."
         ],
         "notes": [
-          "Executed by the test_tools Python wrapper. Test infrastructure only: it carries no business logic and exists to exercise the agentic mechanics."
+          "Test infrastructure only: it carries no business logic and exists to exercise the agentic mechanics."
         ]
       },
       "effects": {

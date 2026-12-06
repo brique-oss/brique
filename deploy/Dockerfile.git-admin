@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+
+# Supply a digest-pinned Linux base with Git, OpenSSH and CA certificates.
+ARG GIT_BASE_IMAGE
+FROM ${GIT_BASE_IMAGE}
+ARG GIT_BASE_IMAGE
+USER 0:0
+COPY --from=runtime-package --chmod=0555 /bin/brique-launcher /opt/brique/bin/brique-launcher
+# OpenSSH refuses to run for a user without an account: give UID 10001 one, with no shell and no password.
+RUN case "$GIT_BASE_IMAGE" in *@sha256:*) ;; *) exit 1 ;; esac \
+    && { grep -q '^[^:]*:[^:]*:10001:' /etc/group || echo 'brique:x:10001:' >> /etc/group; } \
+    && { grep -q '^[^:]*:[^:]*:10001:' /etc/passwd || echo 'brique:x:10001:10001:Brique:/tmp:/usr/sbin/nologin' >> /etc/passwd; } \
+    && git --version \
+    && command -v ssh \
+    && command -v ssh-keygen
+USER 10001:10001
+ENTRYPOINT ["/opt/brique/bin/brique-launcher", "deployment", "git", "role"]

@@ -199,6 +199,7 @@ test("page bridge fetches a linked descriptor only when the relay asks for it", 
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(readFileSync(new URL("../hosts/browser/extension/page-bridge.js", import.meta.url), "utf8"), sandbox);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted.shift()?.message)), { kind: "page-ready" });
   const deliver = (message: any) => { for (const listener of listeners) listener({ source: pageWindow, origin: "https://brique.example",
     data: { marker: "brique.browser.page/1", direction: "extension", message } }); };
   sandbox.__SPARK_TRANSPORT_BRIDGE__.open();

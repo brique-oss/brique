@@ -29,8 +29,21 @@ const usage = `brique-launcher : gestion locale des instances Brique
 Usage :
   brique-launcher [--data-dir <directory>] [--runtime-dir <directory>] [--control-runtime-dir <directory>] serve [--ui-addr <loopback:port>] [--no-ui]
   brique-launcher [--data-dir <directory>] [--control-runtime-dir <directory>] shutdown [--if-idle]
-  brique-launcher [--data-dir <directory>] [--control-runtime-dir <directory>] ui [--no-open]
+  brique-launcher [--data-dir <directory>] [--control-runtime-dir <directory>] ui [--no-open | --json] [--ui-addr <loopback:port>]
   brique-launcher runtime inspect <directory> [--json]
+  brique-launcher deployment validate <deployment.json> <wrappers.json> [--json]
+  brique-launcher deployment prepare-wrappers <instance-root> <work-directory> <linux/amd64|linux/arm64>
+  brique-launcher deployment seal-wrappers <instance-root> <wrapper-plan.json> <artifact-directory>
+  brique-launcher deployment set-fingerprint <deployment.json> <signing key id>
+  brique-launcher deployment verify-wrappers <wrappers.json> <digest> <platform> <artifact-directory>
+  brique-launcher deployment container serve|start|stop|restart|status|health|logs
+  brique-launcher deployment container publish <generation>
+  brique-launcher deployment container diagnose <principal> <destination>
+  brique-launcher deployment container models read|write|restart|probe   (JSON request on standard input)
+  brique-launcher deployment caddyfile <deployment.json>
+  brique-launcher deployment backup checkpoint <deployment-directory>
+  brique-launcher deployment backup create <deployment-directory> <backup-directory> <runtime-manifest> <publication-id>
+  brique-launcher deployment backup restore <backup> <new-directory> <runtime-manifest> <image-reference> <source-checkpoint> --source-stopped
   brique-launcher [--data-dir <directory>] instance add --alias <name> --root <root> (--runtime <directory> | --engine <binary>) [--publication <directory>] [--security-dir <directory>] [--supervision managed|external] [--autostart]
   brique-launcher [--data-dir <directory>] instance list [--json]
   brique-launcher [--data-dir <directory>] instance show <alias> [--json]
@@ -100,6 +113,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "brique-launcher : %v\n", err)
 		return 1
+	}
+	if remaining[0] == "deployment" {
+		if len(remaining) > 1 && remaining[1] == "container" {
+			return runContainerDeployment(ctx, remaining[2:], stdout, stderr, fail)
+		}
+		return runDeployment(remaining[1:], stdout, stderr, fail)
 	}
 	if remaining[0] == "runtime" {
 		if len(remaining) < 3 || remaining[1] != "inspect" {
@@ -469,6 +488,8 @@ func runBrowser(ctx context.Context, store launcher.Store, args []string, stdout
 }
 
 func serve(ctx context.Context, store launcher.Store, runtimeDirectory, controlRuntimeDirectory, pageAddress string, stdout io.Writer, fail func(error) int) int {
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	supervisor, err := launcher.NewSupervisor(launcher.SupervisorOptions{Store: store, RuntimeDirectory: runtimeDirectory})
 	if err != nil {
 		return fail(err)
@@ -480,7 +501,7 @@ func serve(ctx context.Context, store launcher.Store, runtimeDirectory, controlR
 	fmt.Fprintln(stdout, "Brique supervisor ready.")
 	if pageAddress != "" {
 		// The page is a convenience: a busy port never stops the supervisor.
-		page, pageErr := startManagementPage(store, controlRuntimeDirectory, pageAddress)
+		page, pageErr := startManagementPage(store, runtimeDirectory, controlRuntimeDirectory, pageAddress)
 		if pageErr != nil {
 			fmt.Fprintf(stdout, "Management page unavailable: %v\n", pageErr)
 		} else {
@@ -489,21 +510,24 @@ func serve(ctx context.Context, store launcher.Store, runtimeDirectory, controlR
 			fmt.Fprintf(stdout, "Management page: http://%s/\n", page.Address())
 		}
 	}
-	for alias, startErr := range supervisor.StartAutostart(ctx) {
-		fmt.Fprintf(stdout, "Autostart of %s refused: %v\n", alias, startErr)
-	}
-	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
+	started := make(chan map[string]error, 1)
+	go func() { started <- supervisor.StartAutostart(ctx) }()
 	select {
+	case results := <-started:
+		for alias, startErr := range results {
+			fmt.Fprintf(stdout, "Autostart of %s refused: %v\n", alias, startErr)
+		}
+		select {
+		case <-ctx.Done():
+		case <-control.ShutdownRequested():
+		}
 	case <-ctx.Done():
-	case <-signals:
 	case <-control.ShutdownRequested():
 	}
-	_ = control.Close()
-	shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := supervisor.Shutdown(shutdownContext); err != nil {
+	cancel()
+	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelShutdown()
+	if err := control.Shutdown(shutdownContext); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "Brique supervisor stopped.")

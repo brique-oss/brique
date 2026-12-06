@@ -523,3 +523,27 @@ func TestReflexiveSQLiteTrace_N1_RST_05_ListTraceSegments(t *testing.T) {
 		t.Fatalf("segments should be sorted by StartUTC")
 	}
 }
+
+// An instance-wide read shares one budget across every Context's trace: once it is spent, the folders left are not
+// read and the answer says it is partial, so a caller waiting a few seconds gets an answer rather than a timeout.
+func TestTraceInstanceReadSharesOneBudget(t *testing.T) {
+	sources := make([]traceFolderSource, 0, 3)
+	base := time.Now().UTC().Add(-time.Minute)
+	for _, context := range []string{"/root", "/root/a", "/root/b"} {
+		dir := t.TempDir()
+		writeTraceSegment(t, dir, base, []map[string]any{{
+			circulation.KeyTS: base.Format(time.RFC3339Nano), circulation.KeyContextId: context,
+			circulation.KeyTraceKind: circulation.ValueTraceCommIngress, circulation.KeyFamily: circulation.ValueOriginCommunication,
+			circulation.KeyIntentionId: "intent" + context, circulation.KeyMsgKind: circulation.ValueKindIntention,
+		}})
+		sources = append(sources, traceFolderSource{ContextID: context, Path: dir})
+	}
+	events, diags, err := traceReadEventsFromFolders(sources, false, 0, 0, nil, "ts_ns ASC", 500, 0, false, time.Now().Add(time.Minute))
+	if err != nil || len(events) != 3 || diags["resource_truncated"] != nil {
+		t.Fatalf("complete read: %d events, %#v, %v", len(events), diags, err)
+	}
+	events, diags, err = traceReadEventsFromFolders(sources, false, 0, 0, nil, "ts_ns ASC", 500, 0, false, time.Now().Add(-time.Second))
+	if err != nil || len(events) != 0 || diags["resource_truncated"] != true || diags["trace_folders_unscanned"] != 3 {
+		t.Fatalf("spent budget: %d events, %#v, %v", len(events), diags, err)
+	}
+}

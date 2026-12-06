@@ -6,6 +6,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -110,10 +111,20 @@ func engineRouteURL(instance Instance, uiWebSocket string) (string, error) {
 func engineCall(ctx context.Context, url, capability, targetType string, params map[string]any) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	return engineCallWithDeadline(ctx, url, capability, targetType, params)
+}
+
+func engineCallWithDeadline(ctx context.Context, url, capability, targetType string, params map[string]any) (map[string]any, error) {
+	return engineCallAt(ctx, url, MCPContext, capability, targetType, params)
+}
+
+func engineCallAt(ctx context.Context, url, target, capability, targetType string, params map[string]any) (map[string]any, error) {
 	connection, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
 	if err != nil {
 		return nil, errors.New("unable to connect to the engine launcher route")
 	}
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stop()
 	defer func() {
 		// Say goodbye properly: a bare close makes the engine log an abnormal closure (1006).
 		_ = connection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
@@ -131,7 +142,7 @@ func engineCall(ctx context.Context, url, capability, targetType string, params 
 	id := hex.EncodeToString(raw)
 	message := map[string]any{"kind": "intention", "ts": time.Now().UTC().Format(time.RFC3339Nano), "intention": map[string]any{
 		"intention_id": id, "await_response": true,
-		"to":          map[string]any{"context": MCPContext, "cap": capability, "type": targetType},
+		"to":          map[string]any{"context": target, "cap": capability, "type": targetType},
 		"from":        map[string]any{"context": "@ui_launcher:/", "cap": "ui", "type": "user"},
 		"identity":    map[string]any{"id": "brique-launcher", "kind": "cli"},
 		"params":      params,
@@ -141,9 +152,15 @@ func engineCall(ctx context.Context, url, capability, targetType string, params 
 		return nil, err
 	}
 	for {
-		var incoming map[string]any
-		if err := connection.ReadJSON(&incoming); err != nil {
+		_, frame, err := connection.ReadMessage()
+		if err != nil {
 			return nil, errors.New("no answer from the engine")
+		}
+		var incoming map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(frame))
+		decoder.UseNumber()
+		if err := decoder.Decode(&incoming); err != nil {
+			return nil, errors.New("invalid answer from the engine")
 		}
 		response := incoming
 		if nested, ok := incoming["response"].(map[string]any); ok {

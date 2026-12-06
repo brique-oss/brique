@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "mailbox.ack",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "mailbox.ack",
@@ -77,7 +77,6 @@
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "mailbox.ack delegates no architectural behavior to another capacity.",
           "Clearing runtime.current_message_id belongs to pilot.activate after acknowledgement succeeds.",
           "The implementation may report an already-acknowledged condition idempotently, but it must never recreate the entry.",

@@ -53,8 +53,9 @@ type ContextLoop struct {
 	// Single local control channel (created here, exposed to Comm via frame).
 	ctrl chan junction.Delivery
 
-	families   map[shared.FamilyName]junction.FamilyLoop
-	matterHTTP *matterpkg.HTTPSubstanceGetter
+	families           map[shared.FamilyName]junction.FamilyLoop
+	matterHTTP         *matterpkg.HTTPSubstanceGetter
+	matterPublicOrigin string
 
 	Children []string
 
@@ -143,20 +144,30 @@ type webSocketListenerCloser interface {
 // - Child creation failures do not roll back already created children or initialized families.
 
 func NewContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry) (*ContextLoop, error) {
-	return newContextLoop(contextDir, contextId, ctxCommReg, nil)
+	return newContextLoop(contextDir, contextId, ctxCommReg, nil, "")
 }
 
-func newContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry, sharedMatterHTTP *matterpkg.HTTPSubstanceGetter) (*ContextLoop, error) {
+func NewDeployedRoot(contextDir string, ctxCommReg junction.ContextCommInRegistry, matterPublicOrigin string) (*ContextLoop, error) {
+	root, err := newContextLoop(contextDir, shared.RootContextID, ctxCommReg, nil, matterPublicOrigin)
+	if err == nil && matterPublicOrigin != "" && root.matterHTTP.BaseURL() != matterPublicOrigin {
+		root.Stop()
+		return nil, errors.New("deployment Matter listener did not start")
+	}
+	return root, err
+}
+
+func newContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry, sharedMatterHTTP *matterpkg.HTTPSubstanceGetter, matterPublicOrigin string) (*ContextLoop, error) {
 	c := &ContextLoop{
-		dir:        contextDir,
-		frame:      junction.ContextRegistry{CtxCommReg: ctxCommReg},
-		state:      shared.ContextInitializing,
-		ctrl:       make(chan junction.Delivery, 2),
-		families:   make(map[shared.FamilyName]junction.FamilyLoop),
-		Children:   []string{},
-		childLoops: make(map[string]*ContextLoop),
-		done:       make(chan struct{}),
-		matterHTTP: sharedMatterHTTP,
+		dir:                contextDir,
+		frame:              junction.ContextRegistry{CtxCommReg: ctxCommReg},
+		state:              shared.ContextInitializing,
+		ctrl:               make(chan junction.Delivery, 2),
+		families:           make(map[shared.FamilyName]junction.FamilyLoop),
+		Children:           []string{},
+		childLoops:         make(map[string]*ContextLoop),
+		done:               make(chan struct{}),
+		matterHTTP:         sharedMatterHTTP,
+		matterPublicOrigin: matterPublicOrigin,
 	}
 
 	desc, err := LoadContextDescriptor(contextDir, contextId)
@@ -298,7 +309,7 @@ func (c *ContextLoop) createChildrenFromDescriptor(parentContextDir string, pare
 				c.tracePanic(text)
 				errs[i] = "internal error on child " + parentContextId + "/" + childName
 			})
-			child, err := newContextLoop(filepath.Join(parentContextDir, childName), parentContextId+"/"+childName, ctxCommReg, c.matterHTTP)
+			child, err := newContextLoop(filepath.Join(parentContextDir, childName), parentContextId+"/"+childName, ctxCommReg, c.matterHTTP, "")
 			if err != nil {
 				errs[i] = err.Error() + " on child " + parentContextId + "/" + childName
 				return
@@ -826,12 +837,18 @@ func (c *ContextLoop) initFamiliesFromDescriptor(desc ContextDescriptor) error {
 	if execCfg == nil {
 		return errors.New("invalid execution configuration")
 	}
-	execLoop := execpkg.NewExecutionLoop(&c.frame, execCfg)
+	execLoop, err := execpkg.NewContextExecutionLoop(&c.frame, execCfg)
+	if err != nil {
+		return err
+	}
 	c.families[shared.FamilyExecution] = execLoop
 
 	var matterCfg map[string]any
 	if desc.EngineConfig != nil {
 		matterCfg, _ = desc.EngineConfig[shared.FamilyMatter].(map[string]any)
+	}
+	if c.matterPublicOrigin != "" {
+		matterCfg = deploymentMatterConfig(matterCfg, c.matterPublicOrigin)
 	}
 	matterLoop := matterpkg.NewMatterLoopWithSharedHTTP(&c.frame, matterCfg, c.matterHTTP)
 	c.families[shared.FamilyMatter] = matterLoop
@@ -860,7 +877,7 @@ func (c *ContextLoop) initFamiliesFromDescriptor(desc ContextDescriptor) error {
 	if reflexCfg == nil {
 		return errors.New("invalid reflexive configuration")
 	}
-	reflexive := reflexpkg.NewReflexiveLoop(&c.frame, reflexCfg)
+	reflexive := reflexpkg.NewReflexiveLoop(&c.frame, reflexCfg, commpkg.CapacityFS)
 	c.families[shared.FamilyReflexive] = reflexive
 	return nil
 }

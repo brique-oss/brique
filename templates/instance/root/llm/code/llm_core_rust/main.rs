@@ -3,12 +3,13 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+mod anthropic_messages;
 mod bindings;
-mod infer_anthropic;
-mod infer_mistral;
-mod infer_openai;
-mod infer_scaleway;
+mod chat_completions;
+mod model_configuration;
 mod native_tools;
+mod openai_responses;
+mod provider_sdk;
 mod py;
 mod retry;
 mod tokens_count;
@@ -18,7 +19,12 @@ mod tests;
 
 fn main() {
     let runtime = brique_wrapper::Runtime::new();
-    if let Err(err) = runtime.run(bindings::build_bindings) {
+    let snapshot = std::sync::Arc::new(model_configuration::Snapshot::new());
+    let handlers = snapshot.clone();
+    if let Err(err) = runtime.run_with_startup(
+        move |_| bindings::build_bindings(handlers),
+        move |runtime| model_configuration::start(runtime, &snapshot),
+    ) {
         let message = err.to_string();
         // the engine is gone: nothing to serve
         if message.contains("Connection refused") || message.contains("connection refused") {

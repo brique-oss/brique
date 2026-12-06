@@ -65,3 +65,30 @@ test("an interrupted runtime build publishes nothing and removes its staging dir
 test("the repository's own lockfile is in sync", () => {
   assert.doesNotThrow(() => verifyLockfile(repository));
 });
+
+// The Linux runtime a deployment carries: cross-compiled, never executed here, its build information read from the binary.
+// It needs the native bin/brique and bin/brique-launcher of this tree (npm run build:brique).
+test("a linux/arm64 cross package records the target platform and the build of its own binaries", { skip: process.platform === "win32" || spawnSync("go", ["version"]).error ? "needs go" : false, timeout: 600_000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bq-cross-"));
+  try {
+    const output = path.join(root, "linux-arm64");
+    const result = spawnSync(process.execPath, ["scripts/build-runtime.mjs", "--output", output, "--prebuilt", "--target", "linux/arm64"], { cwd: repository, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const manifest = JSON.parse(await (await import("node:fs/promises")).readFile(path.join(output, "brique-runtime.json"), "utf8"));
+    assert.deepEqual(manifest.platform, { os: "linux", arch: "arm64" });
+    assert.equal(manifest.engine_build.os, "linux");
+    assert.equal(manifest.engine_build.arch, "arm64");
+    assert.match(manifest.engine_build.go_version, /^go1\./);
+    assert.ok(!manifest.files.some((file) => file.path.startsWith("node_modules/")), "a cross package carries no native UI compiler");
+    const go = spawnSync("go", ["version", "-m", path.join(output, "bin", "brique")], { encoding: "utf8" });
+    assert.match(go.stdout, /GOOS=linux/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("build-runtime refuses a target other than the deployment platforms", () => {
+  const result = spawnSync(process.execPath, ["scripts/build-runtime.mjs", "--output", "/nonexistent/x", "--target", "darwin/arm64"], { cwd: repository, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--target linux\/amd64\|linux\/arm64/);
+});

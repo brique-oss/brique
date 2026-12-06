@@ -133,7 +133,7 @@ func (l *ExecutionLoop) ensureWrapperReady(wrapper string, in circulation.Intent
 	// wrapper state lock, and at most once per sourceCheckInterval.
 	var srcLatest time.Time
 	var srcErr error
-	if l.sourceCheckEnabled(cfg) &&
+	if !cfg.prepared && l.sourceCheckEnabled(cfg) &&
 		((cfg.Mode == configuration.ValueConfigStyleCompiled && cfg.Build != nil) || cfg.Mode == configuration.ValueConfigStyleInterpreted) {
 		srcLatest, srcErr = l.latestSourceModTime(cfg.Name)
 	}
@@ -213,14 +213,26 @@ func (l *ExecutionLoop) ensureWrapperReady(wrapper string, in circulation.Intent
 	// 2) Build (compiled only, single in-flight)
 	if needBuildNow {
 		st.SetBuilding(true)
-		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpStartBuilding)
-		// do build outside lock
+		usePreparedBuild := st.BuiltAt.IsZero() && !cfg.prepared
 		unlockState()
-		if err := l.buildWrapper(cfg); err != nil {
+		var builtAt time.Time
+		if usePreparedBuild {
+			builtAt = l.localPreparedBuildTime(cfg)
+		}
+		var buildErr error
+		if builtAt.IsZero() {
+			l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpStartBuilding)
+			buildErr = l.buildWrapper(cfg)
+			if buildErr == nil {
+				l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpEndBuilding)
+				builtAt = time.Now()
+			}
+		}
+		if buildErr != nil {
 			lockState()
 			st.SetBuilding(false)
 			// Unblock any waiters: build failure means readiness failed.
-			st.ReadyErr = err
+			st.ReadyErr = buildErr
 			ch := st.GetReadyCh()
 			if ch != nil {
 				close(ch)
@@ -230,12 +242,11 @@ func (l *ExecutionLoop) ensureWrapperReady(wrapper string, in circulation.Intent
 			// Answered once the lock is released: the send waits for room in the
 			// communication channel, and every other call for this wrapper would wait
 			// behind the lock meanwhile.
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperBuildFailed}, err.Error()))
+			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperBuildFailed}, buildErr.Error()))
 			return true
 		}
-		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpEndBuilding)
 		lockState()
-		st.BuiltAt = time.Now()
+		st.BuiltAt = builtAt
 		st.SetBuilding(false)
 	}
 
@@ -261,7 +272,7 @@ func (l *ExecutionLoop) ensureWrapperReady(wrapper string, in circulation.Intent
 	// - compiled: start whenever not running AND already built
 	startToDo := false
 	switch {
-	case isInterpreted:
+	case cfg.prepared || isInterpreted:
 		startToDo = st.ProcState != junction.ProcRunning
 	case isCompiled:
 		startToDo = st.ProcState != junction.ProcRunning && !st.BuiltAt.IsZero()
@@ -418,7 +429,24 @@ func (l *ExecutionLoop) wrapperSourceNewerThanBuild(wrapper string, builtAt time
 
 func latestModTimeInTree(root string) (time.Time, error) {
 	var latest time.Time
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := walkWrapperSources(root, func(_ string, d fs.DirEntry) error {
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if mod := info.ModTime(); mod.After(latest) {
+			latest = mod
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return latest, nil
+}
+
+func walkWrapperSources(root string, visit func(string, fs.DirEntry) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -436,20 +464,8 @@ func latestModTimeInTree(root string) (time.Time, error) {
 		if strings.HasSuffix(d.Name(), ".pyc") {
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		mod := info.ModTime()
-		if mod.After(latest) {
-			latest = mod
-		}
-		return nil
+		return visit(path, d)
 	})
-	if err != nil {
-		return time.Time{}, err
-	}
-	return latest, nil
 }
 
 func wrapperRuntimeStaleLocked(st *junction.WrapperState) bool {
@@ -573,6 +589,19 @@ func killWrapperPIDBestEffort(pid int) {
 // - Missing build config, empty command, empty wrapper name, or missing context dir fail before any process is started.
 
 func (l *ExecutionLoop) buildWrapper(cfg WrapperRuntimeCfg) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-l.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return l.runWrapperBuild(ctx, cfg, os.Stdout, os.Stderr)
+}
+
+func (l *ExecutionLoop) runWrapperBuild(ctx context.Context, cfg WrapperRuntimeCfg, stdout, stderr io.Writer) error {
 	if cfg.Build == nil {
 		return fmt.Errorf("wrapper %s: missing build config", cfg.Name)
 	}
@@ -594,24 +623,11 @@ func (l *ExecutionLoop) buildWrapper(cfg WrapperRuntimeCfg) error {
 	}
 
 	// Timeout: if TimeoutMs > 0, cancel the build process.
-	var (
-		ctx    context.Context
-		cancel context.CancelFunc
-	)
 	if b.TimeoutMs > 0 {
-		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(b.TimeoutMs)*time.Millisecond)
-	} else {
-		ctx, cancel = context.WithCancel(context.Background())
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(b.TimeoutMs)*time.Millisecond)
+		defer cancel()
 	}
-	defer cancel()
-	// A context stop must not leave a build running behind it.
-	go func() {
-		select {
-		case <-l.done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 
 	buildCmd := b.Cmd
 	if cfg.Mode == configuration.ValueConfigStyleCompiled {
@@ -633,12 +649,20 @@ func (l *ExecutionLoop) buildWrapper(cfg WrapperRuntimeCfg) error {
 	cmd.Dir = sourceDir
 	cmd.Env = mergeEnv(os.Environ(), l.wrapperRuntimeEnv(cfg.Name, nil))
 
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	setWrapperProcGroup(cmd)
+	cmd.Cancel = func() error {
+		killWrapperGroup(cmd.Process.Pid)
+		return os.ErrProcessDone
+	}
+	cmd.WaitDelay = 2 * time.Second
 
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
+		if ctx.Err() == context.DeadlineExceeded && b.TimeoutMs > 0 {
 			return fmt.Errorf("wrapper %s: build timeout after %dms", cfg.Name, b.TimeoutMs)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		return fmt.Errorf("wrapper %s: build failed: %w", cfg.Name, err)
 	}
@@ -722,8 +746,10 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 	}
 	buildDir, _ := l.wrapperBuildDir(cfg.Name)
 	workDir, _ := l.wrapperWorkDir(cfg.Name)
-	if err := os.MkdirAll(buildDir, 0o755); err != nil {
-		return 0, fmt.Errorf("wrapper %s: prepare build dir: %w", cfg.Name, err)
+	if !cfg.prepared {
+		if err := os.MkdirAll(buildDir, 0o755); err != nil {
+			return 0, fmt.Errorf("wrapper %s: prepare build dir: %w", cfg.Name, err)
+		}
 	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return 0, fmt.Errorf("wrapper %s: prepare work dir: %w", cfg.Name, err)
@@ -740,24 +766,32 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 	}
 
 	run := cfg.Run
-	if cfg.Mode == configuration.ValueConfigStyleCompiled {
-		run.Cmd = applyCompiledWrapperExeExt(run.Cmd, true)
-	}
-	if venvBin, ok := l.instancePythonVenvBin(cfg.Run.EnvName); ok {
-		run.Cmd = rewriteCmdForVenv(run.Cmd, venvBin)
+	if !cfg.prepared {
+		if cfg.Mode == configuration.ValueConfigStyleCompiled {
+			run.Cmd = applyCompiledWrapperExeExt(run.Cmd, true)
+		}
+		if venvBin, ok := l.instancePythonVenvBin(run.EnvName); ok {
+			run.Cmd = rewriteCmdForVenv(run.Cmd, venvBin)
+		}
 	}
 	cmd := buildRunCommand(run)
-	if run.Shell {
+	group := run.Shell || cfg.prepared
+	if group {
 		// A shell sits between the engine and the wrapper: put the whole tree
 		// in one process group so termination does not leave children behind.
 		setWrapperProcGroup(cmd)
 	}
 
 	// Runtime cwd is derived from context ownership, never from config.
-	switch cfg.Mode {
-	case configuration.ValueConfigStyleCompiled:
+	switch {
+	case cfg.prepared:
+		cmd.Dir = filepath.Dir(run.Cmd[0])
+		if cfg.Mode == configuration.ValueConfigStyleInterpreted {
+			cmd.Dir = filepath.Dir(run.Cmd[1])
+		}
+	case cfg.Mode == configuration.ValueConfigStyleCompiled:
 		cmd.Dir = buildDir
-	case configuration.ValueConfigStyleInterpreted:
+	default:
 		cmd.Dir = sourceDir
 	}
 
@@ -765,13 +799,23 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 	// A secret wins over an inherited variable of the same name and over run.env (which a
 	// declaration cannot name, see wrapperSecretEnv).
 	launchEnv := l.wrapperLaunchEnv(cfg.Name, cfg.Run.Env)
+	delete(launchEnv, "BRIQUE_WRAPPER_SECRETS")
+	var baseEnv []string
+	if cfg.prepared {
+		baseEnv = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"}
+		launchEnv["BRIQUE_WRAPPER_SRC_DIR"] = cmd.Dir
+		delete(launchEnv, "BRIQUE_WRAPPER_BUILD_DIR")
+		launchEnv["TMPDIR"] = workDir
+	} else {
+		baseEnv = withoutMachineDirectory(os.Environ())
+	}
 	for name, value := range secretEnv {
 		launchEnv[name] = value
 	}
 	for name, value := range storeEnv {
 		launchEnv[name] = value
 	}
-	cmd.Env = mergeEnv(withoutMachineDirectory(os.Environ()), launchEnv)
+	cmd.Env = mergeEnv(baseEnv, launchEnv)
 
 	// Wrapper runtimes are long-lived child processes. Do not inherit the test
 	// process stdout/stderr directly, otherwise lingering wrapper shutdown can
@@ -803,7 +847,7 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 	// The handle is kept (no Release): the process must be reaped once it exits
 	// and killed as a group when it runs under a shell. The caller records the
 	// pid in the wrapper state and then calls watchWrapperProc.
-	l.registerProc(cfg.Name, &wrapperProc{pid: pid, cmd: cmd, group: run.Shell, exited: make(chan struct{}), log: wlog})
+	l.registerProc(cfg.Name, &wrapperProc{pid: pid, cmd: cmd, group: group, exited: make(chan struct{}), log: wlog})
 	return pid, nil
 }
 

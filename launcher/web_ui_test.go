@@ -83,6 +83,34 @@ func TestWebUIAPIRequiresTheToken(t *testing.T) {
 	}
 }
 
+func TestWebUIListsTheBrowserAssociatedWithAnInstance(t *testing.T) {
+	store, root, engine := testStore(t)
+	if _, err := store.Add(context.Background(), AddOptions{Alias: "demo", RootPath: root, EnginePath: engine}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.updateBrowserAssociations(func(associations *BrowserAssociations) {
+		associations.Entries = append(associations.Entries, BrowserAssociation{
+			Browser: "chrome", ExtensionID: "abcdefghijklmnopabcdefghijklmnop",
+			Instances: []string{"demo"}, Identity: "demo",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ui, err := StartWebUI(WebUIOptions{Store: store, DataDirectory: store.Directory,
+		ControlRuntimeDirectory: filepath.Join(store.Directory, "control")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ui.Close() })
+	token := strings.SplitN(ui.URL(), "#token=", 2)[1]
+	response, body := webUIRequest(t, ui, "GET", "/api/instances", token, nil, "")
+	var listing webUIInstances
+	if err := json.Unmarshal([]byte(body), &listing); response.StatusCode != http.StatusOK || err != nil ||
+		len(listing.Instances) != 1 || listing.Instances[0].Browser != "chrome" {
+		t.Fatalf("associated browser listing: status=%d body=%s parsed=%#v err=%v", response.StatusCode, body, listing, err)
+	}
+}
+
 func TestWebUIRefusesForeignHostAndOrigin(t *testing.T) {
 	ui, _ := startTestWebUI(t)
 	token := strings.SplitN(ui.URL(), "#token=", 2)[1]

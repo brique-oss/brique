@@ -113,58 +113,47 @@ func intervalClause(scope *admission.ReadScope) (clause string, args []any, empt
 // runScopedMeaningQuery answers meaning.query for an external caller: SQL
 // pre-filter to a superset, exact filter per row, stable order, and offset/limit
 // counted over the authorized rows only.
-func (l *ReflexiveLoop) runScopedMeaningQuery(in circulation.Intention, db *sql.DB, base string, args []any, scope *admission.ReadScope, limit, offset int) {
-	var out []map[string]any
+func (l *ReflexiveLoop) runScopedMeaningQuery(in circulation.Intention, db *sql.DB, query string, args []any, scope *admission.ReadScope, limit, offset int) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		l.meaningQueryFailed(in, true, err)
+		return
+	}
+	defer rows.Close()
+
+	var result []map[string]any
 	truncated := false
-	clause, clauseArgs, nothing := intervalClause(scope)
-	if !nothing {
-		// The filters are EXISTS predicates: they never fan rows out, so DISTINCT
-		// is not needed, and dropping it lets SQLite stream the rows in index order.
-		// The page is cut in (ctx_id, element_type, name) order, which is exactly
-		// the order of the unique index: naming it makes SQLite stream the rows
-		// instead of choosing the element_type index and sorting every match.
-		scoped := strings.Replace(base, "SELECT DISTINCT", "SELECT", 1)
-		scoped = strings.Replace(scoped, "FROM elements e WHERE", "FROM elements e INDEXED BY uq_elements_ctx_type_name WHERE", 1)
-		query := scoped + clause + " ORDER BY e.ctx_id ASC, e.element_type ASC, e.name ASC"
-		rows, err := db.Query(query, append(append([]any(nil), args...), clauseArgs...)...)
-		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: "query_failed"}, "query failed"))
+	examined, skipped := 0, 0
+	for rows.Next() {
+		var elementID, ctxID, elementType, name string
+		if err := rows.Scan(&elementID, &ctxID, &elementType, &name); err != nil {
+			l.meaningQueryFailed(in, true, err)
 			return
 		}
-		defer rows.Close()
-		examined, skipped := 0, 0
-		for rows.Next() {
-			var elementID, ctxID, elementType, name string
-			if err := rows.Scan(&elementID, &ctxID, &elementType, &name); err != nil {
-				continue
-			}
-			examined++
-			if examined > maxMeaningQueryExamined {
-				truncated = true
-				break
-			}
-			if !scope.CanRead(ctxID, elementType, name) {
-				continue
-			}
-			if skipped < offset {
-				skipped++
-				continue
-			}
-			out = append(out, map[string]any{
-				"element_id": elementID, "ctx_id": ctxID, "element_type": elementType, "name": name,
-			})
-			if len(out) >= limit {
-				break
-			}
+		examined++
+		if examined > maxMeaningQueryExamined {
+			truncated = true
+			break
 		}
-		if err := rows.Err(); err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable,
-				map[string]any{circulation.KeyReason: "query_failed"}, "query failed"))
-			return
+		if !scope.CanRead(ctxID, elementType, name) {
+			continue
+		}
+		if skipped < offset {
+			skipped++
+			continue
+		}
+		result = append(result, map[string]any{
+			"element_id": elementID, "ctx_id": ctxID, "element_type": elementType, "name": name,
+		})
+		if len(result) >= limit {
+			break
 		}
 	}
-	payload := map[string]any{circulation.KeyResult: out}
+	if err := rows.Err(); err != nil {
+		l.meaningQueryFailed(in, true, err)
+		return
+	}
+	payload := map[string]any{circulation.KeyResult: result}
 	if truncated {
 		payload["truncated"] = true
 	}

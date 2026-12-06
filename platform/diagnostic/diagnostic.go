@@ -309,8 +309,9 @@ func (r *run) stepTLS() connectiondiagnosis.Step {
 	}
 	config.ServerName = r.host
 	config.InsecureSkipVerify = false
-	if config.MinVersion < tls.VersionTLS12 {
-		config.MinVersion = tls.VersionTLS12
+	// A real send is TLS 1.3 only (D55 in engine/SECURITY.md): the diagnosis asks no less.
+	if config.MinVersion < tls.VersionTLS13 {
+		config.MinVersion = tls.VersionTLS13
 	}
 	ctx, cancel := r.stepContext()
 	defer cancel()
@@ -355,6 +356,9 @@ func classifyTLS(r *run, err error) connectiondiagnosis.Step {
 		return fail(connectiondiagnosis.CodeUnknownAuthority, "the certificate authority of the peer is not trusted")
 	case errors.Is(err, context.DeadlineExceeded):
 		return fail(connectiondiagnosis.CodeTLSTimeout, "the TLS handshake did not finish in time")
+	}
+	if olderTLSVersion(err) {
+		return fail(connectiondiagnosis.CodeTLSVersionUnsupported, "the peer offers only a TLS version older than 1.3, which Brique refuses")
 	}
 	var verification *tls.CertificateVerificationError
 	if errors.As(err, &verification) {
@@ -435,6 +439,16 @@ func httpError(r *run, err error) connectiondiagnosis.Step {
 		return fail(connectiondiagnosis.CodeHTTPTimeout, "the server did not answer the health request in time")
 	}
 	return fail(connectiondiagnosis.CodeHTTPFailed, "the server did not answer with valid HTTP")
+}
+
+// olderTLSVersion recognises a handshake that failed on the protocol version: the peer chose a version this client
+// does not offer, or answered with the protocol_version alert (70).
+func olderTLSVersion(err error) bool {
+	var alert tls.AlertError
+	if errors.As(err, &alert) && alert == 70 {
+		return true
+	}
+	return strings.Contains(err.Error(), "unsupported protocol version") || strings.Contains(err.Error(), "protocol version not supported")
 }
 
 func tlsVersion(version uint16) string {

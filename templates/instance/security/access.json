@@ -3,5 +3,188 @@
   "version": "1",
   "instance_id": "my-brique-instance",
   "policy_id": "main",
-  "principals": {}
+  "principals": {
+    "local.ui": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/**"
+          ]
+        },
+        {
+          "write": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        },
+        {
+          "create": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        },
+        {
+          "call": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        },
+        {
+          "control": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        },
+        {
+          "define": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        }
+      ]
+    },
+    "local.agentic_core_python": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/**"
+          ]
+        },
+        {
+          "write": [
+            "/root/**"
+          ]
+        },
+        {
+          "create": [
+            "/root/**"
+          ]
+        },
+        {
+          "call": [
+            "/root/**"
+          ]
+        },
+        {
+          "define": [
+            "/root/**/document/*"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        }
+      ],
+      "limits": {
+        "rate_per_second": "1000",
+        "burst": "2000",
+        "chain_calls": "100000",
+        "chain_depth": "32"
+      }
+    },
+    "local.agentic_core_rust": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/**"
+          ]
+        },
+        {
+          "write": [
+            "/root/**"
+          ]
+        },
+        {
+          "create": [
+            "/root/**"
+          ]
+        },
+        {
+          "call": [
+            "/root/**"
+          ]
+        },
+        {
+          "define": [
+            "/root/**/document/*"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        }
+      ],
+      "limits": {
+        "rate_per_second": "1000",
+        "burst": "2000",
+        "chain_calls": "100000",
+        "chain_depth": "32"
+      }
+    },
+    "local.mcp_reader": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/**"
+          ]
+        },
+        {
+          "call": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        }
+      ]
+    },
+    "local.mcp_remote": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/**"
+          ]
+        },
+        {
+          "call": [
+            "/root/**"
+          ],
+          "except": [
+            "/root/mcp/client/**"
+          ]
+        }
+      ]
+    },
+    "local.llm_core_rust": {
+      "kind": "local",
+      "grants": [
+        {
+          "read": [
+            "/root/llm/matter/model_configuration"
+          ]
+        },
+        {
+          "call": [
+            "/root/llm/**"
+          ]
+        }
+      ]
+    }
+  },
+  "protected": [
+    "/root/mcp/client/**"
+  ]
 }

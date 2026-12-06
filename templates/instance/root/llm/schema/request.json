@@ -7,6 +7,10 @@
     "description": "Provider-agnostic contract of an inference request addressed to this LLM context."
   },
   "functional": {
+    "provider": [],
+    "_provider_comment": "Concrete provider. The direct form supplies it explicitly, consistently with the infer provider parameter. For selection by level, the LLM Context supplies it after resolution.",
+    "model": [],
+    "_model_comment": "Concrete model identifier. The direct form supplies it explicitly. For selection by level, the LLM Context supplies it after resolution.",
     "messages": [],
     "_messages_comment": "Ordered array of already-prepared messages forming the inference input. Each message carries a role and content. The LLM context receives the cognitive input already prepared. A message may carry cache: true, a provider-neutral hint that it ends a stable prefix reused across inferences; a provider without explicit caching ignores it. The content of a message is a string, or a list of blocks when native tools are used: {type: text, text}; {type: tool_call, id, name, arguments} in an assistant message; {type: tool_result, call_id, content, is_error} in a user message, placed before any other block of that message, one for each tool_call of the preceding assistant message; {type: provider_block, provider, block}, an opaque block a provider returned (for example a thinking block), sent back unchanged to that provider only.",
     "metadata": [],
@@ -23,13 +27,13 @@
     },
     "requirements": {
       "provider": [],
-      "_provider_comment": "Optional provider constraint. When absent, any compatible provider may be resolved.",
+      "_provider_comment": "Optional concrete provider constraint, consistent with the resolved provider.",
       "model": [],
-      "_model_comment": "Optional explicit model constraint. When absent, an appropriate model may be resolved.",
+      "_model_comment": "Optional concrete model constraint, consistent with the resolved model.",
       "capabilities": [],
       "_capabilities_comment": "Optional characteristics required from the model and used during model resolution.",
       "reasoning": [],
-      "_reasoning_comment": "Optional requested reasoning characteristic or level, translated by the provider adapter when supported."
+      "_reasoning_comment": "Optional provider effort for the concrete model, derived from the selected level mapping or supplied by the caller on a direct request."
     },
     "output": {
       "format": [],
@@ -38,7 +42,7 @@
       "_schema_comment": "Optional structured-output contract when constrained structured generation is required."
     },
     "tools": [],
-    "_tools_comment": "Optional native tools offered to the model: a list of {name, description, input_schema}. Names are provider-safe ([a-zA-Z0-9_-], at most 64 characters). Only a provider qualified for native tools accepts them (root/mcp/document/provider_qualification.md); the others refuse the request (reason tools_not_supported), never drop the tools.",
+    "_tools_comment": "Optional native tools offered to the model as {name, description, input_schema}. Names are provider-safe ([a-zA-Z0-9_-], at most 64 characters). The wrapper translates the tools for the connection protocol. A model or provider refusal is reported to the caller.",
     "tool_choice": [],
     "_tool_choice_comment": "Optional, with tools or with a history of tool blocks: auto (default) lets the model call a tool; none forbids it, for a turn that must answer (a compaction) while keeping the same tools."
   },

@@ -101,7 +101,7 @@ func (r *ContextCommRegistry) DiagnoseConnection(ctx context.Context, peerID, en
 	}
 	state := r.diagnosis()
 	state.mu.Lock()
-	diagnoser := state.diagnoser[peer.Interface]
+	diagnoser := state.diagnoser[peer.ForEndpoint(chosen).Interface]
 	if diagnoser == nil {
 		state.mu.Unlock()
 		return refuse(connectiondiagnosis.CodeNoHTTPSInterface, "the interface of the peer does not send over HTTPS on this engine")

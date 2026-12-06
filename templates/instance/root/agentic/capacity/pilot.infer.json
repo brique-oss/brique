@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "pilot.infer",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "pilot.infer",
@@ -35,7 +35,7 @@
           },
           "model": {
             "type": "object",
-            "_comment": "Required. { provider, model, parameters? }."
+            "_comment": "Optional. Use { provider, model, parameters? } for explicit selection, or { parameters } to use the instance default with step-specific generation parameters. When absent, use the instance default provider and level, initially fast."
           },
           "projection": {
             "type": "object",
@@ -100,7 +100,7 @@
           "A step is identified by its message, name, prompt, output schema and model: the same step is the same inference.",
           "A prompt given as lists is assembled as is: the Matters of prompt_matters (each its substance read as text) and the parts of prompt_parts (a text as it is, any other JSON value as compact JSON with its keys in order), each list in the order given, the two in the order prompt_order asks, a blank line between all of them; nothing else is interpreted, extracted or rewritten.",
           "The prompt of a step is the text that was sent, however it was given: identification and the journal use that text, not the references, so a changed Matter is a new step and the journal keeps what was really asked.",
-          "A step already completed in the journal is returned without calling the model and adds nothing to the journal.",
+          "A step already completed in the journal is returned without calling the model and adds nothing to the journal. A resumed recorded step reuses its recorded model selection.",
           "The prompt is recorded before the model is asked and the completion after its output is validated; both have deterministic identifiers, so a repeated call is an idempotent retry.",
           "The output is validated against output_schema; an invalid output is refused and recorded as an error, never as a completion.",
           "The number of prompts of one message is bounded; beyond the bound the step is refused.",
@@ -112,7 +112,7 @@
           "Prompt and completion are history only: they have no mailbox entry and never wake the continuity.",
           "Every write to a mutable Matter carries expected_revision, read just before the write.",
           "Mutations of the Matters of one continuity are serialized by short critical-section locks indexed by continuity_id.",
-          "The request sent to the model is a transit value, never written to the journal; the journal keeps the prompt of the step (the assembled text and the model) and its completion.",
+          "The request sent to the model is a transit value. The journal keeps the assembled prompt, the resolved provider and model, and the step completion.",
           "From the reading of the projection to the writing of the completion the step holds the inference window of the continuity: no other line is written between its prompt and its completion, and no other inference runs for the continuity. A replayed step takes none."
         ],
         "success": [
@@ -130,7 +130,7 @@
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
+          "A plan migrated to the default can replay a matching step recorded with an explicit model.",
           "It is the cognition phase of pilot.activate made callable: a Capacity pilot reaches the model only through it.",
           "The design is the document capacity_defined_pilot; the concurrency model is the document agentic_core_concurrency_model.",
           "Implementation constraint: the memoization of a step looks up its prompt and completion in the in-memory object that duplicates the journal for performance; their writes are an append to the journal followed by the update of the object."
@@ -338,6 +338,7 @@
                 "transformation_contract": {
                   "morphing": "A prompt becomes the model structured output.",
                   "invariants": [
+                    "The step delegates to /root/llm/infer. A new step without an explicit selection uses the configured default, initially fast. Resolve the effective provider before adapting the structured output schema.",
                     "The output is validated against output_schema; an invalid output is refused and recorded as an error, never as a completion."
                   ],
                   "failure": [

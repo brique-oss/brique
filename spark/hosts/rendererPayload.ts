@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { sparkAssetsDirectory } from "../util/sparkAssets.js";
+
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -102,17 +104,16 @@ export function toBuiltWorkspacePath(
     return sourcePath;
   }
 
-  if (relativePath === "dist" || relativePath.startsWith(`dist${path.sep}`)) {
-    return sourcePath;
-  }
+  const assets = sparkAssetsDirectory(workspaceRoot);
+  const compiled = path.relative(assets, sourcePath);
+  if (!compiled.startsWith("..") && !path.isAbsolute(compiled)) return sourcePath;
 
   if (isContextBuildOutput(relativePath)) {
     return sourcePath;
   }
 
   return path.resolve(
-    workspaceRoot,
-    "dist",
+    assets,
     relativePath.replace(/\.(tsx|ts)$/u, ".js")
   );
 }

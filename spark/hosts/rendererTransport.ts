@@ -13,7 +13,7 @@ import {
 import type { SparkRendererPayload } from "./rendererPayload.js";
 import { AuthoritySwitchTransport, type BrowserAuthority } from "./browser/AuthoritySwitchTransport.js";
 
-export function createRendererPulse(payload: SparkRendererPayload): PulseRuntime {
+export function createRendererPulse(payload: SparkRendererPayload, fetchMatterLease?: typeof fetch): PulseRuntime {
   const bridge = (globalThis as { __SPARK_TRANSPORT_BRIDGE__?: SerializedTransportBridge })
     .__SPARK_TRANSPORT_BRIDGE__;
   if (!bridge) {
@@ -26,6 +26,7 @@ export function createRendererPulse(payload: SparkRendererPayload): PulseRuntime
     transportName: payload.uiName,
     uiName: payload.uiName,
     uiAddressPrefix: payload.uiAddressPrefix,
+    fetchMatterLease,
   });
 }
 

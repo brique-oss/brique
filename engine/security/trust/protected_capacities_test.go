@@ -43,7 +43,7 @@ func TestProtectedCapacityCoverage(t *testing.T) {
 		{subtree, "/root/mcp", "call", false},
 		{subtree, "/root/mcp/clientele", "call", false},
 		{one, "/root/llm", "infer", true},
-		{one, "/root/llm", "infer.openai", false},
+		{one, "/root/llm", "infer.request", false},
 		{one, "/root/llm/x", "infer", false},
 		{context, "/root/a", "anything", true},
 		{context, "/root/a/b", "anything", false},

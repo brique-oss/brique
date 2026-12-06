@@ -1,0 +1,32 @@
+{
+  "brique": {
+    "kind": "schema"
+  },
+  "objective": {
+    "name": "model_configuration",
+    "description": "Defines the JSON substance of the instance's model_configuration Matter in /root/llm."
+  },
+  "functional": {
+    "default_provider": [],
+    "_default_provider_note": "The initial substance is {}. To enable inference, set the default provider to a provider with a connection and a model mapping for the effective default level.",
+    "default_level": ["fast", "standard", "deep"],
+    "_default_level_note": "Optional. Defaults to fast when absent. Used when an inference request supplies neither an explicit provider and model nor a level.",
+    "providers": {
+      "<provider>": {
+        "connection": {
+          "protocol": ["anthropic", "openai-responses", "openai-chat"],
+          "base_url": [],
+          "authentication": ["api_key", "none"]
+        },
+        "levels": {
+          "<level>": {
+            "model": [],
+            "effort": []
+          }
+        }
+      }
+    },
+    "_providers_note": "Every provider used for inference or token counting requires a saved connection. The instance may have model selections that still need a connection before use. The key stays in Brique Secrets under a reference derived from provider, protocol and exact base URL."
+  },
+  "subjective": {}
+}

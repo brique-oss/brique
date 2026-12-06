@@ -25,11 +25,13 @@
 // --dry-run prints what would be done and the service definition, and changes nothing.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { installShortcut, removeShortcut } from "./shortcut.mjs";
+import { externalRuntimeArtifacts } from "./prune-vscode-dist.mjs";
+import { APP_NAME, installShortcut, removeShortcut } from "./shortcut.mjs";
+import { desktopInvocation } from "./start-launcher.mjs";
 
 export const SERVICE_NAME = "brique-launcher";
 export const MAC_LABEL = "io.brique.launcher";
@@ -116,6 +118,16 @@ WantedBy=default.target
 
 export const RUNTIME_DIRECTORY = "runtime";
 export const RUNTIME_POINTER = "CURRENT";
+// The platforms a deployment can target, and where the Linux runtime of each lives: runtime/linux-<arch>, next to the
+// launcher's own runtime in the repository and in the installed application alike.
+export const DEPLOYMENT_PLATFORMS = ["linux/amd64", "linux/arm64"];
+export function deploymentRuntimeDirectory(rootDir, target) {
+  return path.join(rootDir, RUNTIME_DIRECTORY, target.replace("/", "-"));
+}
+
+export function macApplicationPath(home = os.homedir()) {
+  return path.join(home, "Applications", `${APP_NAME}.app`);
+}
 
 // runtimeName names a new runtime package directory after the build time: a package is never
 // overwritten (build:runtime refuses an existing directory), and instances keep the one they use.
@@ -160,6 +172,7 @@ function main() {
   const binary = launcherBinary(rootDir);
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const service = serviceDefinition({ platform: process.platform, binary, home: os.homedir(), uid });
+  const macApplication = macApplicationPath();
 
   const run = (command, args, { allowFailure = false, cwd = rootDir } = {}) => {
     console.log(`$ ${command} ${args.join(" ")}`);
@@ -183,7 +196,12 @@ function main() {
   }
 
   if (options.shortcutOnly) {
-    console.log("Creating the shortcut:", options.dryRun ? "(dry run)" : installShortcut({ binary }));
+    if (process.platform === "darwin") {
+      run("node", ["scripts/package-launcher.mjs", "--app-output", macApplication]);
+      console.log("Application launcher:", macApplication + (options.dryRun ? " (dry run)" : ""));
+    } else {
+      console.log("Creating the shortcut:", options.dryRun ? "(dry run)" : installShortcut(desktopInvocation()));
+    }
     return;
   }
 
@@ -196,18 +214,64 @@ function main() {
 
   if (!existsSync(path.join(rootDir, "node_modules"))) run("npm", ["ci"]);
 
-  // The launcher is built with the other binaries, for this OS, by build:brique (also part of the package).
-  if (options.extension) {
-    run("npm", ["run", "vscode:package"]);
-    if (run("npm", ["run", "vscode:install"], { allowFailure: true }) !== 0) {
-      console.warn("The VS Code extension could not be installed (is the 'code' command available?). Continuing.");
+  // One build for everything that follows: the binaries for this OS (the launcher included) and dist/.
+  // The runtime package, the desktop application and the VS Code extension package this same build.
+  run("npm", ["run", "clean"]);
+  run("node", ["scripts/build-brique.mjs", "--release"]);
+  run("npm", ["run", "build"]);
+
+  // The runtime package: every binary and the web libraries in one verified directory. An instance that
+  // serves a web page must run from such a package, so the launcher uses the current one by default.
+  let runtimeDirectory = null;
+  if (options.runtime) {
+    const { parent, directory, pointer } = runtimePaths(rootDir, runtimeName());
+    run("node", ["scripts/build-runtime.mjs", "--output", directory, "--prebuilt"]);
+    if (!options.dryRun) {
+      mkdirSync(parent, { recursive: true });
+      writeFileSync(pointer, `${path.basename(directory)}\n`);
     }
-  } else {
-    run("npm", ["run", "build:brique"]);
+    runtimeDirectory = directory;
+    console.log(`Runtime package: ${directory}`);
+
+    // The Linux runtimes a deployment carries to a server, cross-compiled from the same sources (engine/README.md,
+    // "Deploy from Brique Launcher"). Each replaces the previous one only once it is complete.
+    for (const target of DEPLOYMENT_PLATFORMS) {
+      const final = deploymentRuntimeDirectory(rootDir, target);
+      const fresh = `${final}.new`;
+      if (!options.dryRun) rmSync(fresh, { recursive: true, force: true });
+      run("node", ["scripts/build-runtime.mjs", "--output", fresh, "--prebuilt", "--target", target]);
+      if (!options.dryRun) {
+        rmSync(final, { recursive: true, force: true });
+        renameSync(fresh, final);
+      }
+      console.log(`Deployment runtime (${target}): ${final}`);
+    }
   }
 
   if (options.shortcut) {
-    console.log("Double-clickable launcher:", options.dryRun ? "(dry run)" : installShortcut({ binary }));
+    if (process.platform === "darwin") {
+      const source = runtimeDirectory ? ["--runtime", runtimeDirectory] : ["--prebuilt"];
+      run("node", ["scripts/package-launcher.mjs", "--app-output", macApplication, ...source]);
+      console.log("Double-clickable launcher:", macApplication + (options.dryRun ? " (dry run)" : ""));
+    } else {
+      console.log("Double-clickable launcher:", options.dryRun ? "(dry run)" : installShortcut(desktopInvocation()));
+    }
+  }
+
+  // Last, as packaging the extension prunes from dist/ files the runtime needs; they are put back afterwards.
+  if (options.extension) {
+    const pruned = options.dryRun ? [] : externalRuntimeArtifacts
+      .map((file) => path.join(rootDir, file)).filter((file) => existsSync(file))
+      .map((file) => [file, readFileSync(file)]);
+    const packaged = run("npm", ["run", "vscode:package:prebuilt"], { allowFailure: true });
+    for (const [file, content] of pruned) writeFileSync(file, content);
+    if (packaged !== 0) {
+      console.error("Failed: npm run vscode:package:prebuilt");
+      process.exit(packaged);
+    }
+    if (run("npm", ["run", "vscode:install"], { allowFailure: true }) !== 0) {
+      console.warn("The VS Code extension could not be installed (is the 'code' command available?). Continuing.");
+    }
   }
 
   if (options.service) {
@@ -224,34 +288,26 @@ function main() {
     for (const [command, args] of service.stop) run(command, args, { allowFailure: true });
     for (const [command, args] of service.start) {
       if (run(command, args, { allowFailure: true }) !== 0) {
-        console.warn("The service could not be started; `brique-launcher ui` starts the supervisor itself.");
+      console.warn("The service could not be started. The desktop app starts the supervisor when needed.");
       }
     }
-  }
-
-  // The runtime package: every binary and the web libraries in one verified directory. An instance that
-  // serves a web page must run from such a package, so the launcher uses the current one by default.
-  if (options.runtime) {
-    const { parent, directory, pointer } = runtimePaths(rootDir, runtimeName());
-    run("node", ["scripts/build-runtime.mjs", "--output", directory]);
-    if (!options.dryRun) {
-      mkdirSync(parent, { recursive: true });
-      writeFileSync(pointer, `${path.basename(directory)}\n`);
-    }
-    console.log(`Runtime package: ${directory}`);
   }
 
   // A launcher that is already running keeps serving the page and the code it was built with.
   // Replace it by the new one, unless it manages running engines (stopping it would stop them).
   if (run(binary, ["shutdown", "--if-idle"], { allowFailure: true }) !== 0) {
-    console.warn("\nThe running launcher was NOT restarted, so the page you see is still the previous version.\n" +
-      "Stop the instances it manages (or run `brique-launcher shutdown`), then start it again.");
+    console.warn("\nThe current supervisor is still serving its previous interface.\n" +
+      "Stop its managed instances, then restart the supervisor to load the new version.");
   }
 
-  // The binary is ready. Start the supervisor and open the page now; later: `npm run launcher`.
-  run(binary, options.open ? ["ui"] : ["ui", "--no-open"]);
-  console.log("\nBookmark the page address (without the part after '#'): the browser keeps the token.");
-  console.log("Next times, double-click the \"Brique Launcher\" shortcut (or run: npm run launcher).");
+  if (options.open && process.platform === "darwin" && options.shortcut) run("/usr/bin/open", [macApplication]);
+  else if (options.open) run("node", ["scripts/start-launcher.mjs", "--detach"]);
+  else run(binary, ["ui", "--no-open"]);
+  if (process.platform === "darwin" && options.shortcut) {
+    console.log(`Next times, open "${macApplication}".`);
+  } else {
+    console.log("Next times, double-click the \"Brique Launcher\" shortcut (or run: npm run launcher).");
+  }
   if (!options.service) console.log("To have it start at login: npm run setup -- --service");
 }
 

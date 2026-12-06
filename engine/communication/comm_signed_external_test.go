@@ -21,6 +21,7 @@ import (
 	"brique_engine/engine/security/pending"
 	"brique_engine/engine/security/replay"
 	securityruntime "brique_engine/engine/security/runtime"
+	"brique_engine/engine/security/seal"
 	"brique_engine/engine/security/signer"
 	"brique_engine/engine/security/trust"
 	"brique_engine/engine/security/wire"
@@ -32,6 +33,9 @@ type commSigningBackend struct{ privateKey ed25519.PrivateKey }
 
 func (backend *commSigningBackend) Sign(_ context.Context, input []byte) ([]byte, error) {
 	return ed25519.Sign(backend.privateKey, input), nil
+}
+func (backend *commSigningBackend) Open(_ context.Context, binding, ciphertext []byte) ([]byte, error) {
+	return seal.Open(backend.privateKey, binding, ciphertext)
 }
 func (*commSigningBackend) Health(context.Context) error { return nil }
 func (*commSigningBackend) Close() error                 { return nil }
@@ -62,10 +66,12 @@ func newSignedExternalTestLoopWithTarget(t *testing.T, target string) (commWrapp
 	if err != nil {
 		t.Fatal(err)
 	}
-	peers, err := securityruntime.NewPeerDirectory([]securityruntime.Peer{{
-		PrincipalID: "partner-a", AudienceInstanceID: "partner-instance",
-		Interface: "secure-peer", Target: target,
-	}})
+	inventory := []securityruntime.Peer{}
+	if target != "" {
+		inventory = append(inventory, securityruntime.Peer{PrincipalID: "partner-a", AudienceInstanceID: "partner-instance",
+			Interface: "secure-peer", Target: target})
+	}
+	peers, err := securityruntime.NewPeerDirectory(inventory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +258,53 @@ func TestSignedExternalResponseUsesExactAuthenticatedDuplexRoute(t *testing.T) {
 	case item := <-loop.ifaces["secure-peer"].SignedExternalEgress:
 		t.Fatalf("response escaped through HTTPS: %+v", item)
 	default:
+	}
+}
+
+func TestIncomingOnlyBrowserKeyRespondsOnItsAuthenticatedRoute(t *testing.T) {
+	fixture, loop, _ := newSignedExternalTestLoopWithTarget(t, "")
+	const principal = "partner-a"
+	const routeID = "bwg1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	target := make(chan junction.Delivery, 1)
+	fixture.registry.Register("/root/catalog/child", target, "catalog-child")
+	loop.signedTransportEgress = make(chan signedExternalEgressItem, 1)
+	transport := fixture.registry.SignedTransport()
+	handle, err := transport.Register(signedtransport.Route{
+		ID: routeID, RemoteInstanceID: principal, RemoteKeyID: fixture.keyID,
+		Send: func(context.Context, []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	envelope := signedIngressEnvelopeActorAwaiting(t, fixture, commWrapperRootID, "/root/catalog/child", "sample.echo", nil,
+		trust.ReservedUIActorID, true)
+	ingress := signedExternalIngressItem{Interface: "browser-wss", RouteID: routeID,
+		RemoteInstanceID: "someone-else", RemoteKeyID: fixture.keyID, Envelope: envelope}
+	loop.admitSignedExternalEnvelope(ingress)
+	select {
+	case <-target:
+		t.Fatal("an incoming-only client claimed another audience")
+	default:
+	}
+	ingress.RemoteInstanceID = principal
+	loop.admitSignedExternalEnvelope(ingress)
+	select {
+	case request := <-target:
+		delivery, _ := beginSignedResponse(t, request, circulation.ValueStatusRunning)
+		if !loop.routeSignedExternalResponse(delivery) {
+			t.Fatal("response did not use the authenticated browser route")
+		}
+	default:
+		t.Fatal("the incoming-only browser call was refused")
+	}
+	select {
+	case response := <-loop.signedTransportEgress:
+		if response.RouteID != routeID || response.RemoteInstanceID != principal || response.RemoteKeyID != fixture.keyID || response.Endpoint != "" {
+			t.Fatalf("response did not stay on the established connection: %+v", response)
+		}
+	default:
+		t.Fatal("browser response was not queued")
 	}
 }
 

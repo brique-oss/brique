@@ -27,7 +27,7 @@ Qualification of native tool calls, for the MCP realization (work package WP0.2 
 | Mistral | Not qualified, same reason |
 | Scaleway | Not qualified, same reason. Its documentation pages could not be read either |
 
-A provider is enabled for native tools only after its probes have been run and recorded here. Until then its adapter refuses a request that carries tools.
+The table records the original live qualification. Current inference SDK wrappers send native tools through the selected protocol. Provider and model errors are returned to the caller.
 
 ## How the Anthropic probes were run
 

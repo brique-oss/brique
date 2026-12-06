@@ -129,6 +129,64 @@ func TestCompactDroppingForgetsOnlyFinishedExpiredEntries(t *testing.T) {
 	}
 }
 
+func TestCompactionKeepsIntentionIDsWithoutCachedResponses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay.journal")
+	openKeeping := func() *Ledger {
+		t.Helper()
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := OpenKeepingIntentionIDs(file, DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ledger.Close() })
+		return ledger
+	}
+	ledger := openKeeping()
+	now := time.Now().UTC()
+	finish(t, ledger, 1, now.Add(-time.Hour), now.Add(-time.Minute))
+	finish(t, ledger, 2, now, now.Add(time.Hour))
+	refusedKey := maintenanceKey(3)
+	refusal := ledger.reserveBatch([]reserveRequest{{
+		key: refusedKey, requestHash: testHash(3), expiresAt: now.Add(-time.Hour), retainUntil: now.Add(-time.Minute), refusalOnly: true,
+	}})[0]
+	if refusal.err != nil || refusal.reservation.Kind != ReservationNew {
+		t.Fatalf("reserve refusal: %+v", refusal)
+	}
+	if err := ledger.Reject(refusedKey, testHash(3), []byte("refusal")); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := os.OpenFile(path+".compact", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := ledger.CompactDropping(replacement, func() error { return os.Rename(path+".compact", path) }, now)
+	if err != nil || dropped != 2 {
+		t.Fatalf("compact: dropped %d, err=%v", dropped, err)
+	}
+	if err := ledger.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered := openKeeping()
+	for _, test := range []struct {
+		hash string
+		want ReservationKind
+	}{{testHash(1), ReservationDuplicate}, {testHash(3), ReservationConflict}} {
+		result, err := recovered.Reserve(maintenanceKey(1), test.hash, now, now.Add(time.Hour))
+		if err != nil || result.Kind != test.want || len(result.Entry.TerminalEnvelope) != 0 {
+			t.Fatalf("reserve archived identifier: %+v, %v", result, err)
+		}
+	}
+	if entry, found := recovered.Lookup(maintenanceKey(2)); !found || len(entry.TerminalEnvelope) == 0 {
+		t.Fatal("compaction removed a live cached response")
+	}
+	if result, err := recovered.Reserve(refusedKey, testHash(4), now, now.Add(time.Hour)); err != nil || result.Kind != ReservationNew {
+		t.Fatalf("a pre-admission refusal occupied the historical index: %+v, %v", result, err)
+	}
+}
+
 // The failure this exists to prevent: a ledger at its entry limit with nothing but
 // finished, expired entries refuses new work for ever. Maintenance frees it.
 func TestMaintenanceRelievesASaturatedLedger(t *testing.T) {

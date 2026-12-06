@@ -27,7 +27,7 @@ def module(name):
     return loaded
 
 
-anthropic = module("infer_anthropic")
+anthropic = module("anthropic_messages")
 tokens = module("tokens_count")
 from wrapper.calls import CapacityCallError  # noqa: E402  (on the path once the adapters are loaded)
 

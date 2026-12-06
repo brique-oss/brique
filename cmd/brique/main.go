@@ -23,9 +23,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 
+	"brique_engine/contracts/deployment"
 	"brique_engine/contracts/publication"
 	comm "brique_engine/engine/communication"
 	context "brique_engine/engine/context"
@@ -71,6 +73,13 @@ func main() {
 	runtimeDirectoryFlag := flag.String("runtime_dir", "", "Private machine-local runtime directory for discovery and control (optional)")
 	webSocketAddrFlag := flag.String("websocket_addr", "", "Host-local loopback override for the shared WebSocket listener (for example 127.0.0.1:0)")
 	webPublicationFlag := flag.String("web_publication", "", "Verified immutable Spark web publication associated with this instance")
+	preparedManifestFlag := flag.String("prepared_wrappers", "", "Immutable prepared wrapper manifest for this deployment")
+	preparedDigestFlag := flag.String("prepared_wrappers_digest", "", "Expected sha256 digest of the prepared wrapper manifest")
+	expectedSecurityKey := flag.String("expected_security_key", "", "Expected active signing key fingerprint for a prepared deployment")
+	deploymentWebOrigin := flag.String("deployment_web_origin", "", "HTTPS origin for a deployed Matter listener")
+	deploymentSignedIngress := flag.Bool("deployment_signed_ingress", false, "Require a root signed HTTPS listener for the deployment proxy")
+	deploymentIdentifiedBrowser := flag.Bool("deployment_identified_browser", false, "Require the deployment's signed browser descriptor and transport")
+	checkPreparedFlag := flag.Bool("check_prepared_wrappers", false, "Verify prepared wrappers and Context definitions, then exit")
 	auditMaxFileMiBFlag := flag.Int("audit_max_file_mib", 0, "Maximum size in MiB of one denial-journal file (default 64)")
 	auditRetentionDaysFlag := flag.Int("audit_retention_days", 0, "Days of denial journal kept (default 14)")
 	buildInfoJSONFlag := flag.Bool("build_info_json", false, "Print brique.build-info/1 as JSON and exit")
@@ -108,6 +117,19 @@ func main() {
 	rootID := shared.RootContextID
 
 	ctxCommReg := junction.NewContextCommRegistry()
+	if *deploymentWebOrigin != "" {
+		ctxCommReg.EnableDeploymentProxy()
+	}
+	if *preparedManifestFlag != "" || *preparedDigestFlag != "" || *checkPreparedFlag {
+		if err := installPreparedWrappers(ctxCommReg, rootDir, *preparedManifestFlag, *preparedDigestFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "Brique failed to prepare wrappers: %s\n", err)
+			os.Exit(1)
+		}
+		if *checkPreparedFlag {
+			fmt.Fprintln(os.Stdout, "Prepared wrappers and Context definitions verified")
+			return
+		}
+	}
 	if *webPublicationFlag != "" {
 		inspection, inspectErr := publication.Inspect(*webPublicationFlag)
 		if inspectErr != nil {
@@ -133,8 +155,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Brique failed to start: %s\n", err)
 		os.Exit(1)
 	}
-	if locations.Machine == "" && *securityGenerationFlag != "" {
-		fmt.Fprintln(os.Stderr, "Brique failed to start: security_generation requires a security directory")
+	if locations.Machine == "" && (*securityGenerationFlag != "" || *expectedSecurityKey != "") {
+		fmt.Fprintln(os.Stderr, "Brique failed to start: security options require a security directory")
 		os.Exit(1)
 	}
 	if locations.Machine != "" {
@@ -216,6 +238,7 @@ func main() {
 		}
 		securityManager, err = securitymanager.Start(securitymanager.Options{
 			SecurityDirectory: locations.Machine, PolicyDirectory: locations.Policy, InitialGeneration: *securityGenerationFlag,
+			ExpectedMessageKeyID:    *expectedSecurityKey,
 			RequireReadOnlyKeyFiles: true,
 			AuditMaxFileMiB:         *auditMaxFileMiBFlag, AuditRetentionDays: *auditRetentionDaysFlag,
 		}, closedWorld, ctxCommReg)
@@ -224,9 +247,18 @@ func main() {
 			_ = localControl.Close()
 			os.Exit(1)
 		}
+		if *expectedSecurityKey != "" {
+			if err := securityManager.Reload(closedWorld); err != nil {
+				fmt.Fprintf(os.Stderr, "Brique security activation before readiness failed: %s\n", err)
+				_ = securityManager.Close()
+				_ = localControl.Close()
+				os.Exit(1)
+			}
+			installPreparedSecurityControl(localControl, securityManager, rootDir)
+		}
 	}
 
-	root, err := context.NewContextLoop(rootDir, rootID, ctxCommReg)
+	root, err := context.NewDeployedRoot(rootDir, ctxCommReg, *deploymentWebOrigin)
 	if err != nil {
 		_ = securityManager.Close()
 		fmt.Fprintf(os.Stderr, "Brique root context failed to initialize: %s\n", err.Error())
@@ -238,6 +270,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Brique root context failed to initialize")
 		_ = localControl.Close()
 		os.Exit(1)
+	}
+	if *deploymentSignedIngress || *deploymentIdentifiedBrowser {
+		loop, ok := root.RootCommunicationLoop()
+		browserOrigin := ""
+		if *deploymentIdentifiedBrowser {
+			browserOrigin = *deploymentWebOrigin
+		}
+		if !ok || !loop.HasDeploymentHTTPSIngress(deployment.SignedLoopback, deployment.SignedPath, browserOrigin) {
+			root.Stop()
+			_ = securityManager.Close()
+			_ = localControl.Close()
+			fmt.Fprintln(os.Stderr, "Brique failed to start: deployment signed HTTPS listener is unavailable")
+			os.Exit(1)
+		}
 	}
 	if supervisorLifetimeAlreadyLost(supervisorLost) {
 		root.Stop()
@@ -380,4 +426,30 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Security runtime shutdown failed: %s\n", err)
 	}
 	fmt.Println("Stopped.")
+}
+
+func installPreparedWrappers(registry *junction.ContextCommRegistry, root, manifest, digest string) error {
+	if manifest == "" || digest == "" {
+		return errors.New("prepared_wrappers and prepared_wrappers_digest are both required")
+	}
+	if runtime.GOOS != "linux" {
+		return errors.New("prepared wrapper engine profile requires Linux")
+	}
+	info, err := os.Lstat(manifest)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("prepared wrapper manifest must be a regular file")
+	}
+	file, err := os.Open(manifest)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	inventory, err := deployment.ReadPrepared(file, digest, runtime.GOOS+"/"+runtime.GOARCH, deployment.WrapperImageRoot)
+	if err != nil {
+		return err
+	}
+	if err := context.ValidatePreparedTree(root, inventory); err != nil {
+		return err
+	}
+	return registry.InstallPreparedWrappers(inventory)
 }

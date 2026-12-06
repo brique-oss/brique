@@ -9,8 +9,6 @@ tool_choice none). Canonical blocks of a message whose content is a list:
     {"type": "tool_result", "call_id": "...", "content": "...", "is_error": false}  user
     {"type": "provider_block", "provider": "anthropic", "block": {...}}             assistant, returned unchanged
 
-A provider is used with native tools only once it is qualified (root/mcp/document/provider_qualification.md);
-the others refuse such a request explicitly instead of dropping the tools.
 """
 from __future__ import annotations
 
@@ -27,13 +25,6 @@ def uses_native_tools(request: dict) -> bool:
         if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") in TOOL_BLOCKS for b in content):
             return True
     return False
-
-
-def refuse_native_tools(request: dict, provider: str) -> None:
-    """The adapters of providers that are not qualified call this first."""
-    if uses_native_tools(request):
-        raise CapacityCallError("invalid", f"provider '{provider}' is not qualified for native tools",
-                                {"reason": "tools_not_supported", "provider": provider})
 
 
 def check_tool_pairing(messages: list) -> None:

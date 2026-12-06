@@ -75,7 +75,7 @@ A direct `invoke` to `/root/llm/infer` would bypass the continuity. The "prompt"
 | `output_schema` | schema of the structured output; this schema is the contract between the reasoning and the deterministic continuation |
 | `projection` | optional: a projection of the journal added to the context of the step (otherwise the step sees only its prompt). With it, the cognitive framework of the continuity opens the system text |
 | `framework` | optional, false by default: without `projection`, still adds the cognitive framework at the beginning of the system text. A step thus decides whether it is "with" or "without" the continuity |
-| `model` | `{ provider, model, parameters }`: required, since a Capacity pilot has no `pilot_definition` |
+| `model` | Explicit selection with `{ provider, model, parameters? }`. Supply `{ parameters }` or omit the field to use the instance's configured defaults, initially `fast`. |
 
 **Output**: `output`, the structured output validated against `output_schema`, plus `usage`.
 

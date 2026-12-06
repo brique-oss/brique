@@ -28,6 +28,8 @@ const (
 	fingerprintCacheTime = 15 * time.Second
 )
 
+var errNoWebHome = errors.New("the instance has no web home page: add a context named \"web\" with a React UI")
+
 // webRootFor decides which context is the page a visitor lands on. An instance whose root UI is a
 // web UI uses it (no argument). An instance whose root UI is the editor (never published) must have a
 // child context named "web" with its own UI: it is named with --web-root and every other UI of the
@@ -45,7 +47,10 @@ func webRootFor(rootPath string) (argument string, err error) {
 		if err == nil && child.hasUI && child.rootView != editorRootView && child.adapter == "react" {
 			return "/root/web", nil
 		}
-		return "", errors.New("the instance has no web home page: add a context named \"web\" with a React UI")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		return "", errNoWebHome
 	}
 	return "", errors.New("the root UI of the instance cannot be published on the web")
 }

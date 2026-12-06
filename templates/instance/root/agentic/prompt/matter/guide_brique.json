@@ -42,10 +42,6 @@
       "id": "guide_brique_activity"
     }
   ],
-  "model": {
-    "provider": "anthropic",
-    "model": "claude-haiku-4-5-20251001"
-  },
   "parameters": {
     "temperature": 0,
     "max_output_tokens": 2000

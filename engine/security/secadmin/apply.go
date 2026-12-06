@@ -46,7 +46,11 @@ func offlineCatalog() trust.Catalog {
 
 // Compile compiles the source as the successor of the latest generation.
 func (d *Dir) Compile() (*Compiled, error) {
-	src, err := d.LoadSource()
+	return d.compile("")
+}
+
+func (d *Dir) compile(expectedDigest string) (*Compiled, error) {
+	src, err := d.loadSource(expectedDigest)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +87,8 @@ type ApplyOptions struct {
 	Force bool
 	// SignedFile is an envelope signed offline (strict mode).
 	SignedFile string
+	// SourceDigest requires the reviewed source snapshot when compiling.
+	SourceDigest string
 }
 
 // ApplyResult reports what Apply did.
@@ -100,7 +106,7 @@ type ApplyResult struct {
 // signs it (solo) or verifies the offline signature (strict), installs it as a
 // new generation atomically and optionally signals the engine.
 func (d *Dir) Apply(options ApplyOptions) (*ApplyResult, error) {
-	compiled, err := d.Compile()
+	compiled, err := d.compile(options.SourceDigest)
 	if err != nil {
 		return nil, err
 	}

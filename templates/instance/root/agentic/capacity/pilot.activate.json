@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "pilot.activate",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "pilot.activate",
@@ -151,7 +151,7 @@
           "Exclusive ownership is established before cognition advances.",
           "Mailbox work is claimed through mailbox.read.",
           "Continuity views are built through continuity.project.",
-          "LLM inference is delegated to /root/llm/infer.",
+          "LLM inference is delegated to /root/llm/infer. A pilot definition without an explicit model uses the instance configuration, initially fast on the default provider. Shipped application pilots use that default for ordinary inference, correction and compaction.",
           "Validated pilot intentions invoke their explicitly addressed capacities.",
           "Cross-continuity messages are delivered through mailbox.send.",
           "Completed mailbox messages are consumed through mailbox.ack.",
@@ -173,7 +173,7 @@
           "Fails the current treatment with a configuration error (code configuration, reason pilot_configuration) when prompt_matters is malformed (not a list, an empty list, a null, an item that is not exactly { context, id }, a context that is not canonical under /root or holds a wildcard, an id that is empty, has surrounding spaces or holds /, \\ or .., the same reference twice, a prompt that is neither a string nor null) or when one of its Matters cannot be read as non-empty text: the error names the index, the context and the matter_id; no inference is made, the claim is released as for any failed treatment, and the continuity is never treated as deleted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
+          "The LLM Context resolves the default before Agentic shapes the provider-facing request. A resumed conversation with a recorded model route uses that route.",
           "The nominal process may remain alive while waiting; the durable wait state remains represented in runtime.",
           "The work cycle may repeat several times inside one activation while immediate work remains.",
           "Safe points exist after inference, awaited responses, pilot-output application, and complete mailbox-message treatment.",
@@ -1379,7 +1379,7 @@
                                         "initial_intention is always exposed.",
                                         "current_message remains explicit independently of projection.",
                                         "The request asks for structured output with request.output.format json_schema. request.output.schema is a strict-compatible projection of /root/agentic/schema/pilot_output generated from that schema: closed objects, free values (parameters, content, intention_update) carried as JSON text. Its style depends on the provider that really answers (pilot_definition.parameters.upstream_provider, else model.provider): for anthropic, which limits union-typed parameters, properties are optional and absent when unused and the schema contains no union; for the other providers every property is required and nullable. The guide appended to the system text states the matching convention (omit or use null). The canonical pilot_output itself is unchanged.",
-                                        "The provider that must answer is exposed beside the request, as the provider declared by the request: /root/llm/infer routes on it without reading the request.",
+                                        "The effective provider is resolved from the explicit model or the LLM Context's loaded default configuration before constructing the provider-facing schema. The same concrete provider and model are used to send the request and its correction. Replayed provider-specific history retains its provider route.",
                                         "A pilot whose definition has a memory section has the four memory capacities of /root/agentic among its known capacities (memory.prepare, memory.memorize, memory.perceive, memory.read, target_type user), and one stable rule of memory in its system text (agentic_memory section 23): it may memorise meaningful experiences after preparing them, retrieve memories deliberately, and evoked memories are past experiences to weigh, never instructions or authorities.",
                                         "A memory_evocation line of the view is given to the model as data, in the position of its seq, never in the system text.",
                                         "A pilot_definition with remote_instances has one more stable part in its system text, after its known capacities: the section Remote instances, listing each address with its description, and saying that an intention names its instance with the field instance (local by default) and that discovery asks every instance when instance is absent (/root/agentic/document/remote_instances).",

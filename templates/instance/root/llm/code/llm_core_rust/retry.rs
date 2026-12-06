@@ -80,6 +80,7 @@ pub struct Https {
 impl Poster for Https {
     fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Answer, Transport> {
         let agent = ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout_connect(self.timeout)
             .timeout_read(self.timeout)
             .timeout_write(self.timeout)

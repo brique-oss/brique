@@ -37,7 +37,7 @@
           "Never succeeds in the test world."
         ],
         "notes": [
-          "Executed by the test_tools Python wrapper over a fixed in-memory shop world (test infrastructure, deterministic)."
+          "Answers over a fixed in-memory shop world (test infrastructure, deterministic)."
         ],
         "failure": [
           "Always fails with an inventory service unavailable (HTTP 503) error."

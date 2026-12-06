@@ -11,6 +11,10 @@
   "engines": {
     "vscode": "^1.97.0"
   },
+  "activationEvents": [
+    "workspaceContains:root/context.json",
+    "workspaceContains:context.json"
+  ],
   "contributes": {
     "commands": [
       {
@@ -75,18 +79,19 @@
     "typecheck": "npm run generate:native-capacities && tsc -p tsconfig.json --noEmit",
     "build:brique": "node scripts/build-brique.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
-    "docs:build": "node scripts/build-docs.mjs",
+    "docs:build": "node scripts/build-hero.mjs && node scripts/build-docs.mjs",
     "publish:web": "npm run build && node scripts/publish-spark-web.mjs",
     "build:adapters": "node scripts/build-adapters.mjs",
     "build": "npm run generate:native-capacities && tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-adapters.mjs",
     "vscode:check-bundle": "node scripts/check-vscode-bundle.mjs",
     "vscode:prune-dist": "node scripts/prune-vscode-dist.mjs",
-    "vscode:package": "npm run clean && npm run build:brique && npm run build && npm run vscode:check-bundle && npm run vscode:prune-dist && vsce package --out brique-0.0.1.vsix --allow-missing-repository --no-rewrite-relative-links",
+    "vscode:package": "npm run clean && node scripts/build-brique.mjs --release && npm run build && npm run vscode:package:prebuilt",
+    "vscode:package:prebuilt": "npm run vscode:check-bundle && npm run vscode:prune-dist && vsce package --out brique-0.0.1.vsix --allow-missing-repository --no-rewrite-relative-links",
     "vscode:install": "node scripts/vscode-install.mjs",
     "vscode:deploy": "npm run vscode:package && npm run vscode:install",
     "start": "node dist/spark/index.js",
     "start:sandbox": "node dist/spark/index.js spark/test/sandbox/root/context.json",
-    "test:spark": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test spark/test/spark.test.ts spark/test/source-hygiene.test.ts spark/test/relay.test.ts spark/test/local-discovery.test.ts spark/test/web-publication.test.ts spark/test/authority-switch.test.ts spark/test/browser-bridge-protocol.test.ts spark/test/browser-extension-protocol.test.ts spark/test/browser-extension-service-worker.test.ts spark/test/browser-extension-relay.test.ts spark/test/trace-files.test.ts",
+    "test:spark": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test spark/test/spark.test.ts spark/test/source-hygiene.test.ts spark/test/relay.test.ts spark/test/local-discovery.test.ts spark/test/web-publication.test.ts spark/test/authority-switch.test.ts spark/test/browser-bridge-protocol.test.ts spark/test/browser-extension-protocol.test.ts spark/test/browser-extension-service-worker.test.ts spark/test/browser-extension-relay.test.ts spark/test/trace-files.test.ts spark/test/electron-host.test.ts",
     "test:brique-editor": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test briqueEditorUI/Brique_Substrate/test/brique-substrate.test.ts briqueEditorUI/spaces/Projection/Flow/SectionFlow/flowRefs.test.ts briqueEditorUI/spaces/Projection/Trace/traceExplorerModel.test.ts briqueEditorUI/spaces/shared/hoverPosition.test.ts briqueEditorUI/spaces/OperationalState/RuntimeSnapshot/interfaceQueue.test.ts",
     "benchmark:matter": "cd engine && go test ./matter -run '^$' -bench 'BenchmarkMatter(DataPlaneRead|ControlPlane)$' -benchmem -benchtime=2s -count=3",
     "qualify:matter-proxy": "node scripts/qualify-matter-proxy.mjs",
@@ -96,6 +101,8 @@
     "start:mcp": "node scripts/start-brique-instance-mcp.mjs",
     "setup": "node scripts/setup.mjs",
     "launcher": "node scripts/start-launcher.mjs",
-    "launcher:shortcut": "node scripts/setup.mjs --shortcut-only"
+    "launcher:package": "node scripts/package-launcher.mjs",
+    "launcher:shortcut": "node scripts/setup.mjs --shortcut-only",
+    "qualify:launcher-ui": "node scripts/qualify-launcher-ui.mjs"
   }
 }

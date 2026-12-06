@@ -35,7 +35,11 @@ func (l *CommLoop) loopSignedExternalIngress() {
 			if !ok {
 				return
 			}
-			l.admitSignedExternalEnvelopeSafely(item)
+			if item.fileAction != nil {
+				l.runIntentionFileAction(*item.fileAction)
+			} else {
+				l.admitSignedExternalEnvelopeSafely(item)
+			}
 		}
 	}
 }
@@ -55,8 +59,8 @@ func (l *CommLoop) admitSignedExternalEnvelope(item signedExternalIngressItem) {
 	}
 	if item.RouteID != "" {
 		admission := verified.Admission()
-		peer, _, found := securityRuntime.DestinationOfKey(admission.PrincipalID(), item.RemoteKeyID)
-		if admission.SigningKeyID() != item.RemoteKeyID || !found || peer.AudienceInstanceID != item.RemoteInstanceID ||
+		audience, found := securityRuntime.BrowserAudience(admission.PrincipalID(), item.RemoteKeyID)
+		if admission.SigningKeyID() != item.RemoteKeyID || !found || audience != item.RemoteInstanceID ||
 			(verified.Protected().Purpose == wire.PurposeIntention && verified.Protected().ActorID != trust.ReservedUIActorID) {
 			l.traceSignedAdmissionReject("authenticated_route_mismatch")
 			return
@@ -137,11 +141,11 @@ func (l *CommLoop) openSigned(verified *wire.Verified) bool {
 // admitVerifiedExternalIntention admits one authenticated intention. overRate says its sender
 // went over the request budget its policy gives: the request is then not run, and a caller that
 // waits for an answer is told so with the answer a saturated instance gives.
-func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overRate bool, routeID string) {
+func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overRate bool, routeID string) string {
 	securityRuntime := l.securityRuntime()
 	if securityRuntime == nil || securityRuntime.Replay() == nil {
 		l.traceSignedAdmissionReject("security_runtime_unavailable")
-		return
+		return "security_runtime_unavailable"
 	}
 	var delivery junction.Delivery
 	var err error
@@ -152,92 +156,110 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 	}
 	if err != nil {
 		l.traceSignedAdmissionReject("invalid_authenticated_intention")
-		return
+		return "invalid_authenticated_intention"
 	}
 	message, valid := delivery.Message()
 	admission, external := delivery.ExternalAdmission()
 	if !valid || !external || message.Kind != circulation.ValueKindIntention {
 		l.traceSignedAdmissionReject("invalid_authenticated_intention")
-		return
+		return "invalid_authenticated_intention"
+	}
+	file := verified.Protected().Format == wire.FileFormat
+	channel := "wire"
+	if file {
+		channel = "file"
+		if message.Intention.AwaitResponse {
+			l.traceSignedAdmissionReject("file_response_not_allowed")
+			return "file_response_not_allowed"
+		}
 	}
 	l.recordProvenance(admission)
 	target := string(message.Intention.To.Context)
 	if overRate {
-		admission.RecordDenial(l.auditRecorder(), "wire", message.Intention, audit.LayerTransport, audit.ReasonRateLimited)
+		admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerTransport, audit.ReasonRateLimited)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "rate_limited", "principal request rate exceeded")
 		if !message.Intention.AwaitResponse {
-			return // nobody waits: dropping costs the least
+			return "rate_limited"
 		}
 	}
 	capabilityDenied := !admission.AuthorizeCapability(securityRuntime.Trust(), target, message.Intention.To.Type, message.Intention.To.Cap)
 	if capabilityDenied {
-		admission.RecordCapabilityDenial(l.auditRecorder(), securityRuntime.Trust(), "wire", message.Intention)
+		admission.RecordCapabilityDenial(l.auditRecorder(), securityRuntime.Trust(), channel, message.Intention)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "external_capability_forbidden", "external capability is not authorized")
 		if !message.Intention.AwaitResponse {
-			return // nothing is owed to the caller, as for any other fire-and-forget refusal
+			return "external_capability_forbidden"
 		}
 		// The caller waits for an answer: it gets the same one whether the capacity
 		// is not granted or does not exist, so it goes through the replay ledger
 		// like any admitted request instead of being left to time out.
 	}
-	expiresAt, err := protectedExpiry(verified.Protected())
-	if err != nil {
-		l.traceSignedAdmissionReject("invalid_authenticated_intention")
-		return
+	expiresAt := verified.VerifiedAt()
+	if !file {
+		expiresAt, err = protectedExpiry(verified.Protected())
+		if err != nil {
+			l.traceSignedAdmissionReject("invalid_authenticated_intention")
+			return "invalid_authenticated_intention"
+		}
 	}
 	key := replay.Key{
 		AudienceInstanceID: securityRuntime.InstanceID(),
 		PrincipalID:        admission.PrincipalID(),
 		IntentionID:        admission.RootIntentionID(),
 	}
-	reservation, err := securityRuntime.Replay().Reserve(context.Background(), key, admission.RequestHash(), expiresAt)
+	reserve := securityRuntime.Replay().Reserve
+	if overRate || capabilityDenied {
+		reserve = securityRuntime.Replay().ReserveRefusal
+	}
+	reservation, err := reserve(context.Background(), key, admission.RequestHash(), expiresAt)
 	if err != nil {
 		if errors.Is(err, replay.ErrQuota) {
 			// This principal holds as much of the replay ledger as it may: it is refused,
 			// the others are not, and the operator can see who.
-			admission.RecordDenial(l.auditRecorder(), "wire", message.Intention, audit.LayerReplay, audit.ReasonQuota)
+			admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonQuota)
 			l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_quota", "principal replay quota reached")
-			return
+			return "replay_quota"
 		}
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_unavailable", "durable replay reservation failed")
-		return
+		return "replay_unavailable"
 	}
 	switch reservation.Kind {
 	case replay.ReservationConflict:
-		admission.RecordDenial(l.auditRecorder(), "wire", message.Intention, audit.LayerReplay, audit.ReasonReplay)
+		admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonReplay)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_conflict", "external intention identifier conflicts with an existing request")
-		return
+		return "replay_conflict"
 	case replay.ReservationDuplicate:
-		l.replayCachedExternalResponse(key, reservation.Entry, admission.SigningKeyID(), routeID)
-		return
+		if !file {
+			l.replayCachedExternalResponse(key, reservation.Entry, admission.SigningKeyID(), routeID)
+		}
+		return "replay_duplicate"
 	case replay.ReservationNew:
 	default:
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_unavailable", "invalid durable replay reservation")
-		return
+		return "replay_unavailable"
 	}
 	if err := securityRuntime.Replay().MarkDispatched(key, admission.RequestHash()); err != nil {
 		_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_unavailable", "durable dispatch transition failed")
-		return
+		return "replay_unavailable"
 	}
 	if overRate {
 		if !l.rejectAdmittedExternal(delivery, message, "request rate exceeded, retry later") {
 			_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		}
-		return
+		return "rate_limited"
 	}
 	if capabilityDenied {
 		if !l.refuseAdmittedExternal(delivery, message, refusal.CapabilityDenied(circulation.ValueOriginCommunication)) {
 			_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		}
-		return
+		return "external_capability_forbidden"
 	}
 	if !l.dispatchAdmittedExternal(delivery, message) {
 		l.sendToTrace(message, circulation.ValueTraceCommReject, circulation.ValueReasonContextUnreachable, "external destination is unavailable")
 		if !l.rejectAdmittedExternal(delivery, message, "external destination is unavailable") {
 			_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		}
-		return
+		return circulation.ValueReasonContextUnreachable
 	}
 	if !message.Intention.AwaitResponse {
 		// Nothing will ever answer a request nobody waits for, so nothing would ever
@@ -247,6 +269,7 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 		_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 	}
 	l.sendToTrace(message, circulation.ValueTraceCommIngress, "", "")
+	return ""
 }
 
 func (l *CommLoop) rejectAdmittedExternal(request junction.Delivery, message circulation.Message, detail string) bool {
@@ -326,14 +349,14 @@ func (l *CommLoop) replayCachedExternalResponse(key replay.Key, entry replay.Ent
 	if securityRuntime == nil {
 		return
 	}
-	peer, machine, found := securityRuntime.DestinationOfKey(key.PrincipalID, signingKeyID)
+	peer, machine, found := externalResponseDestination(securityRuntime, key.PrincipalID, signingKeyID, routeID)
 	if !found {
 		return
 	}
 	runtime := l.ifaces[peer.Interface]
 	if routeID != "" {
 		hub := l.signedTransportHub()
-		if hub == nil || !hub.HasRouteID(routeID) {
+		if hub == nil || !hub.RouteMatches(routeID, peer.AudienceInstanceID, signingKeyID) {
 			return
 		}
 	} else if runtime == nil || runtime.Driver != "https" || runtime.SignedExternalEgress == nil || runtime.State().Status != InterfaceRunning {

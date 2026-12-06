@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"brique_engine/engine/security/audit"
+	securityruntime "brique_engine/engine/security/runtime"
 	"brique_engine/engine/security/trust"
 )
 
@@ -54,8 +55,33 @@ func accessLines(policy trust.Policy) map[string][]string {
 				lines = append(lines, setLines("deny", scope.Deny)...)
 			}
 		}
+		out[principal.PrincipalID] = lines
+	}
+	for _, entry := range policy.ExternalPeers {
+		peer := securityruntime.Peer(entry)
+		id := peer.PrincipalID
+		if peer.Interface == "" {
+			out[id] = append(out[id], fmt.Sprintf("remote instance %s (file exchange)", peer.AudienceInstanceID))
+		}
+		for _, endpoint := range peer.Machines() {
+			route := peer.ForEndpoint(endpoint)
+			name := endpoint.Name
+			if name == "" {
+				name = "default"
+			}
+			keys := "all registered keys"
+			if len(endpoint.KeyIDs) > 0 {
+				ids := append([]string(nil), endpoint.KeyIDs...)
+				sort.Strings(ids)
+				keys = strings.Join(ids, ", ")
+			}
+			out[id] = append(out[id], fmt.Sprintf("remote instance %s audience=%s interface=%s endpoint=%s keys=%s",
+				name, route.AudienceInstanceID, route.Interface, endpoint.Target, keys))
+		}
+	}
+	for id, lines := range out {
 		sort.Strings(lines)
-		out[principal.PrincipalID] = dedupe(lines)
+		out[id] = dedupe(lines)
 	}
 	return out
 }

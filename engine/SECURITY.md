@@ -734,10 +734,13 @@ what its responses carry.
 
 ### 6.3 Freshness
 
-Maximum lifetime 5 minutes; accepted future skew 30 s; accepted expiry skew 30 s. An envelope is
+Network envelopes have a maximum lifetime of 5 minutes, with a 30 s future and expiry skew. An envelope is
 fresh only if `expires > issued`, `expires − issued ≤ 5 min`, `issued ≤ now + 30 s` and
 `now ≤ expires + 30 s`. The engine persists a **security time floor** at every activation and at
 close; a restart, or a reload, with the clock behind it is refused until the clock is repaired.
+
+The signed Intention file profile has no expiry. `intention.import` checks the current trust
+policy and admits only that profile (§6.10). Network ingress accepts the network profile.
 
 ### 6.4 Replay ledger
 
@@ -776,13 +779,14 @@ hole **inside** that window, with valid records after it, is a corrupted journal
 closed, as it does for any corrupted record: only a record cut at the very end is truncated. This
 was not tested on a real power cut. A write error on a transition poisons the ledger.
 
-**Maintenance.** At startup and every minute the service compacts the journal without the entries
-that are finished and past their retention (default an hour after expiry; an unfinished entry a day
-later). One rewrite and one sync, about 0.2 s at 100 000 entries, only when it is worth it (many
-droppable entries, or the entry or size limit near 80 %). Without this an instance fills its limits
-and refuses every signed request.
+**Maintenance.** At startup and every minute the service can compact the journal. Once retention
+ends (default an hour after expiry, or a day later for unfinished work), it keeps only the replay
+key and signed hash for admitted Intentions. This proof survives restart and blocks reuse of the
+identifier by file or network. Rate-limit and capability refusals expire with their response cache.
+Cached responses and live request quota are released. Historical proofs count toward
+the journal byte limit. Admissions purged by an earlier release cannot be reconstructed.
 
-**Limits.** 100 000 entries, 512 MiB of journal, 128 MiB of cached responses, 4 MiB per envelope;
+**Limits.** 100 000 live entries, 512 MiB of journal, 128 MiB of cached responses, 4 MiB per envelope;
 **one principal may hold at most a quarter of the entries**. A principal at its quota is refused
 (journaled as `quota_exceeded`), the others are served, and a duplicate of what it already holds is
 still suppressed. The quota bounds a share of the ledger, not a rate.
@@ -831,9 +835,10 @@ ever generated for an unauthenticated request (no signing oracle).
 
 ### 6.7 Transport
 
-Signed traffic uses HTTPS only: the peer's URL comes from the protected bootstrap, must be `https`,
-certificate verification cannot be disabled and a server-name override is refused for signed traffic
-(`tls_ca_file` may name a private CA). HTTP `202` means only that the local ingress accepted the bytes.
+In the HTTPS adapter, the peer's URL comes from the protected configuration and must be `https`.
+The adapter verifies the server certificate.
+A server-name override is refused for signed traffic (`tls_ca_file` may name a private CA). HTTP
+`202` means only that the local ingress accepted the bytes.
 Signed egress uses a physically separate verified-TLS queue; an ambiguous network outcome retains the
 send in memory and is reported as `delivery_outcome_unknown`, never retried automatically.
 
@@ -898,14 +903,32 @@ A response is sealed to the key that signed its request. A message that cannot b
 default; `"encryption": "none"` opts it out, and a service or user principal is sealed with
 `"encryption": "required"` (§3.7). Local principals do not use the network and have no mode.
 
-**What stays visible.** The header: who signs (key id), who it is for, the times, the intention id,
-the sizes and the purpose; the traffic's size and rhythm; and, on the receiving instance, the content
-once opened (traces follow the rights of §3.2). Sealing hides what is asked and answered, not that
-two instances talk.
+**What stays visible with payload sealing.** The signed header identifies the sender key, audience,
+times, Intention, sizes and purpose. Network traffic also reveals its size and rhythm. The receiving
+instance sees the content once opened, and traces follow the rights of §3.2. The separate file layer
+also encrypts the signed header (§6.10).
 
 **Forward secrecy.** Each message uses a fresh ephemeral key, so recording traffic does not help
 decrypt a later one; but a recipient's key that is later compromised opens what was recorded for it.
 Rotating a key (§7.6) limits that to the messages sealed to it.
+
+### 6.10 Intention files
+
+`intention.export` creates a signed file-profile Intention for a named peer. The file layer always
+encrypts the entire signed envelope to the recipient with HPKE, including the sender key identifier,
+actor, audience, Intention identifier and signature. The encrypted file carries the format
+`brique-encrypted-intention-file`, version `1` and Base64 URL ciphertext without padding. A distinct
+HPKE context binds the format and version. The file exposes its size and carries no stable key
+identifier for either party. The control-message size limit applies to the encoded encrypted file.
+
+`intention.import` tries the active recipient key, then retained message keys. After opening it
+verifies the inner signature, audience and current trust before checking the sender's rights.
+If the communication policy requires encrypted payloads, the inner payload is encrypted too.
+Replay detection uses the inner signed envelope and shares the admission ledger with HTTPS.
+
+Earlier files that carry the signed file-profile envelope directly remain importable under the same
+signature and policy checks. Those files expose their signed header. File confidentiality also
+depends on the recipient keeping the applicable private key secure.
 
 ---
 
@@ -960,17 +983,19 @@ signed policy (`external_peers`: `principal_id`, `audience_instance_id`, `interf
 only, no credentials, one principal per audience, no duplicate, each a principal of the policy). A
 bootstrap may still list peers of its own; the engine refuses a principal named twice.
 
-#### 7.4.1 A principal on several machines
+#### 7.4.1 Remote destinations under one principal
 
-An instance that runs on two machines has two keys, one per machine, under one name. Its peer lists
-**endpoints** instead of one `target`: each is a machine, with a name, the base URL of its listener and
-the identifiers of the principal's keys that live on it.
+A principal can have keys for incoming access and keys associated with remote Brique instances.
+Its peer can list **endpoints** with a name, a base HTTPS URL and the principal's keys accepted for
+that destination. Each endpoint can set its own `audience_instance_id` and `interface`. An omitted
+value uses the corresponding peer-level value. This supports several machines of the same instance
+and independent instances authenticated as the same principal.
 
 ```json
 "peers": [{ "principal_id": "alice", "audience_instance_id": "alice", "interface": "outerCtx",
   "endpoints": [
     { "name": "portable", "target": "https://portable:8443/brique", "key_ids": ["bk1_…"] },
-    { "name": "bureau",   "target": "https://bureau:8443/brique",   "key_ids": ["bk1_…", "bk1_…"] }
+    { "name": "bureau",   "target": "https://bureau:8443/brique",   "key_ids": ["bk1_…"], "audience_instance_id": "alice-bureau", "interface": "outerOffice" }
 ] }]
 ```
 
@@ -978,15 +1003,20 @@ the identifiers of the principal's keys that live on it.
   endpoint names must be a key of the principal, at most 8 endpoints per peer, and a peer has either a
   `target` or endpoints, never both. A peer with a single `target` is unchanged: every key of the
   principal is on that machine.
+- **An audience belongs to one principal.** Two destinations of a principal may share an audience.
+  A key without a named endpoint can authenticate incoming requests under the principal's rights.
+  For an authenticated browser session with such a key, the browser identifies itself by the principal ID,
+  provided that ID is not a configured audience of a different principal. The verified session carries
+  its responses. Brique can initiate outgoing intentions only through configured destinations.
 - **A message goes to one machine.** `@ext_alice:/path` goes to the machine of the principal's most
-  recent key, and `@ext_alice~bureau:/path` to the machine of that name. The most recent key is the one
+  recent key associated with an endpoint, and `@ext_alice~bureau:/path` to the machine of that name. The most recent key is the one
   whose `not_before` (in the access source, on each key) is the latest among the keys valid now, and then
   the smaller key identifier; a key that starts later is not used yet. An unknown machine is refused at
   once.
 - **It is sealed to that machine's key.** The key chosen is the most recent valid key of the machine, the
   only holder of its private half.
 - **The answer goes back where the request came from.** A request signed by a key is answered at the
-  address of the machine that key lives on, sealed to that key.
+  address of the machine that key lives on, using its configured audience and adapter, sealed to that key.
 - **An answer is accepted only from the machine asked.** The pending call remembers the keys of the machine
   it was sent to: a response signed by another key of the same principal, from another machine, is
   refused.
@@ -1021,6 +1051,14 @@ process cannot serve.
 * **Rotate the message key:** add the new key as a signer, make it active, give peers the new public
   key (their policy), keep the old one retired until in-flight messages have expired (5 minutes plus
   skew), then remove it.
+
+  For machine-local generations, **BriqueSec → Instance keys** prepares the replacement before changing the signer.
+  Register its public key under the same principal on the remote instances, and associate it with the existing
+  endpoint when that endpoint uses selected keys. Activate the replacement, verify that the engine selected
+  the installed generation, then revoke the retained local signer when old encrypted data is no longer needed.
+  Revoke its public key on the remote instances and apply each policy. The command-line equivalents are
+  `key prepare`, `key activate <key-id> --reload`, and `key revoke <retained-key-id> --reload`.
+  These operations install the current rights with the signer change. Access source edits remain available for review.
 * **Rotate a peer's key:** add the new key to the principal as `active`, retire the old, apply; revoke
   only after the peer has switched. A revoked key never verifies; a revoked principal cannot be
   reactivated.
@@ -1044,8 +1082,22 @@ When the interface names no file, the engine uses `<machine>/tls/cert.pem` and `
 `<machine>/tls/trusted.pem` to the certificates it accepts from the peers it calls (the system's are kept).
 Both are looked at again every couple of seconds: a regenerated or renewed certificate is served and
 trusted without a restart, and a pair that does not load (half written, mismatched) is ignored while the
-last good one keeps serving. The minimum TLS version is 1.2 and verification is on unless
-`tls_insecure_skip_verify` is set.
+last good one keeps serving. Every connection is TLS 1.3, in both directions (D55), and verification is on
+unless `tls_insecure_skip_verify` is set.
+
+A peer's certificate is trusted only after it has been checked. `tls inspect <file|->` reads it and
+changes nothing: for each certificate it gives the subject, the names and addresses it is valid for, its
+validity period, its SHA-256 fingerprint and, when there is one, the reason it cannot be trusted. The
+fingerprint is compared with the one the peer's operator reads on their side (`tls show`), through a
+channel other than the file itself. `tls trust <file|-> --fingerprint <sha256>` then adds exactly that
+certificate: the file must hold a single certificate, with that fingerprint. Trust refuses a file that
+holds a private key, a certificate outside its validity period, and a certificate whose extended key
+usage excludes server authentication. Without `--fingerprint`, `tls trust` adds every certificate of the
+file after the same checks; it is meant for a file that came through a verified channel. The Launcher
+always shows the inspection and confirms with the fingerprint it showed, and it takes the certificate
+as a chosen file, never as a path.
+`tls show --json` gives the machine's certificate (`null` when it has none) and describes every accepted
+peer certificate the same way; `key show --json` gives the instance's public identity.
 
 ---
 
@@ -1150,6 +1202,8 @@ runs under the account that can read the secret file (§1.4). Withdrawing a righ
 does not reach a wrapper already running: it keeps the environment it was given, and the next launch is
 refused. A secret that is still in the environment of the engine's own process, or in a file such as
 `.env`, is still inherited by every wrapper: the mechanism protects only once the value is kept in one place.
+
+`run.secret_prefix` can declare an optional namespace of secret names for a wrapper. At launch the engine collects the stored values whose names match the prefix and whose individual grants in the active signed policy name the wrapper. It injects them in the reserved `BRIQUE_WRAPPER_SECRETS` JSON environment variable. LLM wrappers declare `llm-`. A model credential's name incorporates its provider identifier, API protocol and exact base URL. Updating or withdrawing a value takes effect at the affected wrapper's next launch.
 
 ### 8.7 The private directory of a wrapper
 
@@ -1280,11 +1334,10 @@ directory is given explicitly; the environment variable alone never switches it 
 the editor extension needs no configuration. The first start uses the newest generation the machine
 holds.
 
-**The template.** `templates/instance/security/access.json` is an empty, valid access source under the
-reserved name `my-brique-instance`. An instance made from the template starts locally, with no signed
-communication, until `brique-sec --root <instance>/root init --instance <name>` gives it a name of its own
-(`init` refuses the reserved name and renames only a source that is still empty); two instances made from
-the template can therefore never share a directory on a machine.
+**The template.** `templates/instance/security/access.json` supplies local profiles under the reserved name
+`my-brique-instance`. `brique-sec --root <instance>/root init --instance <name>` assigns the instance its name,
+generates machine keys and signs the policy. Local template profiles are carried forward. A source that already
+names an external principal, peer or secret must be given its instance identifier explicitly.
 
 **The policy changes when the owner says so.** The engine acts on the generation signed on the machine.
 Editing `access.json`, or pulling a change to it, changes nothing until `brique-sec apply` is run on the
@@ -1339,7 +1392,7 @@ context directory; `--dir` (or `BRIQUE_SECURITY_DIR`) overrides the machine's di
 | `tls init\|trust\|show` | the HTTPS certificate of this machine and the interface that uses it; trust a peer's certificate; show what a peer needs |
 | `principal add\|encryption\|limits\|disable\|enable\|remove\|list` | edit the source; `--kind local` creates a keyless local principal (`local.<wrapper>` or the reserved `local.ui`); `principal add public.web --kind public` creates the keyless public subject with no grant; `--encryption required\|none` on `add`, or `principal encryption <id> required\|none\|default`, chooses how peer messages travel (§3.7); `principal limits <id> default\|unlimited\|<rate> [<burst>]` sets its request budget (§3.8) |
 | `grant add\|remove\|list [--actor a] [--except t] [--as-owner local.x]` | edit grants; the rank is the position in `grant list`; `grant add local.<x> send @ext_<peer>…` lets a local principal call these peers (§3.11) |
-| `peer add\|remove\|list` | where a principal is reached: `--audience`, `--interface`, `--target https://…`; part of the signed policy. With `--name <machine> --key <public key>…` (repeatable), `peer add` reaches the principal on one more machine, and `peer remove --name <machine>` stops (§7.4.1) |
+| `peer add\|update\|remove\|list` | where a principal is reached. A named endpoint takes `--name <name>`, `--key <public key>` (repeatable), `--target https://…`, and can specify its own `--audience` and `--interface`. `peer update <principal> <current name>` edits the named destination. `peer remove --name <name>` removes it (§7.4.1) |
 | `principal key add\|remove` | give a principal another public key, with `--not-before <RFC 3339 UTC date>`, or take one away (a key a machine still names stays) |
 | `compile [--out f]` | source to unsigned policy; prints warnings |
 | `simulate <principal> <verb> <target> [--actor a]` | `PERMIS`/`REFUSÉ`, the deciding rule and its rank (the reference evaluator) |
@@ -1391,7 +1444,8 @@ the template runs locally only.
    certificate it prints (`tls show`), and trust the certificate it gives you:
 
    ```sh
-   brique-sec --root $ROOT tls trust alice-cert.pem
+   brique-sec --root $ROOT tls inspect alice-cert.pem          # compare the fingerprint with Alice's
+   brique-sec --root $ROOT tls trust alice-cert.pem --fingerprint <the fingerprint checked>
    ```
 
    The certificates you trust are added to the system's, never substituted for them. A certificate from a
@@ -1447,6 +1501,11 @@ pair; the engine serves it within a couple of seconds, with no restart. Peers wh
 with `tls trust` add the new one the same way, and their engine picks it up as it changes. (A
 certificate has its own life, apart from the instance's identity key: regenerating it does not change who
 the instance is.)
+
+For a remote Brique server with a self-signed certificate, get its public `cert.pem` from **Show HTTPS certificate**
+and verify the SHA-256 fingerprint with its operator. Import the file in **Trust peer certificate** on the instance
+that connects to that server. A private CA can provide its public certificate in the same way. The remote instance’s
+public message key is registered separately under **Principals**.
 
 **Edit by hand.** `security/access.json` is the source the commands write; you may edit it yourself and
 then run `apply`. It is read strictly (an unknown field is an error and nothing is installed), validated
@@ -1549,7 +1608,7 @@ broken (most were checked by deliberately breaking it).
 | By default the instance carries only the access source and the machine signs it itself: a new machine rebuilds every principal, grant and peer from the source alone, with keys of its own and no authority key to remember; a change to the source in the instance changes nothing until `apply`; the engine finds both directories from `-root_path` alone | `TestTheInstanceCarriesOnlyWhoMayDoWhat`, `TestANewMachineRebuildsThePolicyFromTheSourceAlone`, `TestChangingTheSourceInTheInstanceChangesNothingUntilApply`, `TestAnInstanceThatCarriesItsPolicyFindsItsMachineDirectoryByName`, `TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource`, the real-process test |
 | In the anchored arrangement the signed policies travel with the instance: the engine runs from the instance's policy and the machine's keys, a machine that never ran the instance adopts its newest generation, a policy file changed in the instance (a grant widened, a signature replaced, an emptied file) is refused, a peer address cannot change without a new signature, and the instance holds no key, bootstrap, journal or activation state | `TestTheInstanceCarriesThePolicyAndNeverASecret`, `TestTheEngineRunsFromTheInstancePolicyAndTheMachineKeys`, `TestAPolicyChangedInTheInstanceWithoutTheAuthorityIsRefused`, `TestANewMachineAdoptsAnInstanceThatAlreadyCarriesAPolicy`, `TestAdoptionStartsFromTheNewestGenerationAndOnlyOnAFreshRuntime`, `TestExternalPeersAreSignedWithThePolicy` |
 | A capacity, schema, document, matter or structure name that is a path (`../security/x`, `a/b`, `..`) is refused everywhere it would become a file name, so no caller reaches `<instance>/security/` or another context's definitions | `TestValidElementName`, `TestEngine_N6_ReflexiveNamesCannotReachOtherFolders`, `TestEngine_N6_MatterIdentifiersCannotReachOtherFolders` |
-| The HTTPS side comes from commands, with nothing of the machine in the versioned `context.json`: `tls init` makes a certificate the engine loads and peers accept for every name and address given, refuses to overwrite it without `--force`, and adds the interface to `context.json` changing only the lines it adds; `tls trust` adds a peer's certificate once; the engine finds its files in the machine's directory, serves a regenerated certificate and trusts a newly trusted one with no restart, and keeps the last good pair when a new one does not load | `TestTLSInitMakesACertificateTheEngineAndPeersAccept`, `TestTLSTrustAddsAPeersCertificateOnce`, `TestEnsureOuterInterfaceOnlyAddsTheInterface`, `TestEnsureOuterInterfaceOnTheRealTemplate`, `TestTheHTTPSInterfaceFindsItsFilesInTheMachineDirectory`, `TestTheCertificateIsReloadedWhenItsFilesChange`, `TestTheClientTrustsANewCertificateWithoutARestart`, `TestTLSCommandsMakeTheHTTPSInterfaceWork`, the real-process test (certificate regenerated while the engines run) |
+| The HTTPS side comes from commands, with nothing of the machine in the versioned `context.json`: `tls init` makes a certificate the engine loads and peers accept for every name and address given, refuses to overwrite it without `--force`, and adds the interface to `context.json` changing only the lines it adds; `tls inspect` shows a peer's certificate and changes nothing, and `tls trust` adds it once, only within its validity period, never with a private key, and with `--fingerprint` only the certificate with that fingerprint; the engine finds its files in the machine's directory, serves a regenerated certificate and trusts a newly trusted one with no restart, and keeps the last good pair when a new one does not load | `TestTLSInitMakesACertificateTheEngineAndPeersAccept`, `TestTLSTrustAddsAPeersCertificateOnce`, `TestTLSInspectShowsAndTrustChecksTheCertificate`, `TestEnsureOuterInterfaceOnlyAddsTheInterface`, `TestEnsureOuterInterfaceOnTheRealTemplate`, `TestTheHTTPSInterfaceFindsItsFilesInTheMachineDirectory`, `TestTheCertificateIsReloadedWhenItsFilesChange`, `TestTheClientTrustsANewCertificateWithoutARestart`, `TestTLSCommandsMakeTheHTTPSInterfaceWork`, the real-process test (certificate regenerated while the engines run) |
 | The user interface can send an intention to another instance and receives the answer, in both directions; an unknown peer is answered to the interface at once, and what the other instance did not grant is refused to it like to anyone | the real-process test (user interface sends an intention to another instance) |
 | With the user interface made of the real parts — Spark starts each engine on its instance, the interface is a Pulse runtime on Spark's relay (`spark/test/e2e/uiDriver.ts`) — two instances with an identity and an HTTPS certificate of their own, made and exchanged only with `brique-sec`: a button sends an intention to the other instance in both directions and the answer is delivered to the button's place in the interface with Pulse's flow in the `success` state; a button asks a wrapper to call the other instance; what is not granted or not known is refused to the interface at once and identically; the refusals are in the other instance's journal under the caller's name; a certificate regenerated while everything runs is trusted with no restart | `TestRealProcesses_SparkAndPulseDriveTwoInstancesWithTheirOwnIdentities` (needs `node`, `python3` and `npm install`; skipped with `-short`) |
 | The content of a message is sealed to the recipient's key and opened with its own, with the one Ed25519 key: the conversion of the public and private halves agree for any key, only the recipient opens, a ciphertext altered at any byte, truncated, opened under another header or by another key is refused, and random input never opens | `TestTheTwoConversionsAgree`, `TestSealThenOpen`, `TestOnlyTheRecipientOpensWhatIsBoundToTheRightHeader`, `FuzzOpen` |
@@ -1683,6 +1742,7 @@ The model was settled decision by decision; this is the surviving list.
 | D52 | Extension injection and a page port create no native process. Only an `open` released by trusted active user input starts native messaging. Navigation, native-host death and service-worker termination irreversibly close that document's authority; a fresh document repeats activation and receives new process/session/channel coordinates |
 | D53 | A secret reaches a wrapper only if the wrapper declares it, the signed policy grants it and the machine holds the value; the right is indexed by wrapper name, not by `local.<name>` and not by the wrapper's command (an unsigned `run.cmd` under the same name is given the secret, and runs under the account that can read the secret file), so granting a secret does not restrict the wrapper; a refusal for a secret is not remembered; the policy is asked at each launch; the local machine is trusted and a wrapper that receives a secret can disclose it |
 | D54 | A connection diagnosis is reachable only through the owner-only local control socket of the engine (`diagnose_connection`), never through a message, signed or not, and never by a public or remote principal; it takes the name of a peer declared in the signed policy and optionally the name of one of its endpoints, never an address or a URL, so it cannot be used to scan a network; it uses the same client, roots and refusals as a real signed send (a send that is refused because verification is off is a failed diagnosis); it runs one at a time per peer, at most six per peer and minute, within 15 s in total and 5 s per step; its result carries resolved addresses and bounded certificate facts for the owner and never a path, a key or a secret; the identity and signature steps are not run until a dedicated signed probe exists |
+| D55 | Every TLS connection Brique makes or serves is TLS 1.3 at least: the engine's HTTPS interface as server and as client, the identified WSS server and its client, the browser bridge, the Caddy site of a deployment and the relay from Caddy to `outerCtx`; a peer, proxy or browser that offers only TLS 1.2 is refused at the handshake, never downgraded. The connection diagnosis requires the same version as a real send and reports a peer that offers only an older version as `tls_version_unsupported` |
 
 The composed remote qualification for D38/D44/D47/D48 crosses a K2 Session, the real owner-only IPC
 listener and client, BrowserSink, Comm, mutually configured Brique Sec runtimes and pinned TLS 1.3.

@@ -66,6 +66,7 @@ type Instance struct {
 	Supervision       string              `json:"supervision"`
 	Autostart         bool                `json:"autostart,omitempty"`
 	Web               *WebProfile         `json:"web,omitempty"`
+	Prepared          *PreparedProfile    `json:"prepared,omitempty"`
 }
 
 const (
@@ -141,6 +142,9 @@ func (s Store) Add(ctx context.Context, options AddOptions) (Instance, error) {
 	}
 	err = s.withLock(func(registry *Registry) error {
 		for _, current := range registry.Instances {
+			if current.Prepared != nil {
+				return errPreparedRegistry
+			}
 			if current.Alias == instance.Alias {
 				return fmt.Errorf("alias %q is already registered", instance.Alias)
 			}
@@ -162,26 +166,9 @@ func (s Store) Add(ctx context.Context, options AddOptions) (Instance, error) {
 	return instance, err
 }
 
-// Remove deletes only the registry record. It never removes an instance,
-// security directory, log or runtime file.
+// Remove detaches an instance from the launcher and its browser associations.
 func (s Store) Remove(alias string) (Instance, error) {
-	if !validAlias(alias) {
-		return Instance{}, errors.New("invalid instance alias")
-	}
-	var removed Instance
-	err := s.withLock(func(registry *Registry) error {
-		for index, instance := range registry.Instances {
-			if instance.Alias != alias {
-				continue
-			}
-			removed = instance
-			registry.Instances = append(registry.Instances[:index], registry.Instances[index+1:]...)
-			registry.Revision++
-			return s.write(*registry)
-		}
-		return fmt.Errorf("instance %q is not registered", alias)
-	})
-	return removed, err
+	return s.changeAlias(alias, "")
 }
 
 func (s Store) UpdateEngine(ctx context.Context, alias, enginePath string) (Instance, error) {
@@ -208,6 +195,9 @@ func (s Store) UpdateEngine(ctx context.Context, alias, enginePath string) (Inst
 		for index := range registry.Instances {
 			if registry.Instances[index].Alias != alias {
 				continue
+			}
+			if registry.Instances[index].Prepared != nil {
+				return errPreparedRegistry
 			}
 			if registry.Instances[index].PublicationPath != "" {
 				return errors.New("clear the web publication before selecting a standalone engine")
@@ -247,6 +237,9 @@ func (s Store) UpdateRuntime(ctx context.Context, alias, runtimePath string) (In
 		for index := range registry.Instances {
 			if registry.Instances[index].Alias != alias {
 				continue
+			}
+			if registry.Instances[index].Prepared != nil {
+				return errPreparedRegistry
 			}
 			if registry.Instances[index].PublicationID != current.PublicationID || registry.Instances[index].PublicationPath != current.PublicationPath {
 				return errors.New("instance publication changed during runtime update")
@@ -292,6 +285,9 @@ func (s Store) UpdatePublication(ctx context.Context, alias, publicationPath str
 			if registry.Instances[index].Alias != alias {
 				continue
 			}
+			if registry.Instances[index].Prepared != nil {
+				return errPreparedRegistry
+			}
 			if registry.Instances[index].RuntimeID != current.RuntimeID || registry.Instances[index].RuntimePath != current.RuntimePath {
 				return errors.New("instance runtime changed during publication update")
 			}
@@ -309,11 +305,13 @@ func (s Store) UpdatePublication(ctx context.Context, alias, publicationPath str
 	return updated, err
 }
 
-// UpdateWebProfile records the public posture of the web host. A nil profile
-// restores the default local profile. The server profile needs a web publication.
 // SetAutostart says whether the supervisor starts the instance when it starts. It only changes
 // the registry: the instance may be running or stopped.
 func (s Store) SetAutostart(alias string, enabled bool) (Instance, error) {
+	return s.setAutostart(alias, enabled, false)
+}
+
+func (s Store) setAutostart(alias string, enabled, prepared bool) (Instance, error) {
 	if !validAlias(alias) {
 		return Instance{}, errors.New("invalid instance alias")
 	}
@@ -324,6 +322,9 @@ func (s Store) SetAutostart(alias string, enabled bool) (Instance, error) {
 				continue
 			}
 			updated = registry.Instances[index]
+			if (updated.Prepared != nil) != prepared {
+				return errPreparedRegistry
+			}
 			if updated.Autostart == enabled {
 				return nil
 			}
@@ -337,6 +338,8 @@ func (s Store) SetAutostart(alias string, enabled bool) (Instance, error) {
 	return updated, err
 }
 
+// UpdateWebProfile records the public posture of the web host. A nil profile
+// restores the default local profile. The server profile needs a web publication.
 func (s Store) UpdateWebProfile(alias string, profile *WebProfile) (Instance, error) {
 	if !validAlias(alias) {
 		return Instance{}, errors.New("invalid instance alias")
@@ -350,6 +353,9 @@ func (s Store) UpdateWebProfile(alias string, profile *WebProfile) (Instance, er
 		for index := range registry.Instances {
 			if registry.Instances[index].Alias != alias {
 				continue
+			}
+			if registry.Instances[index].Prepared != nil {
+				return errPreparedRegistry
 			}
 			if normalized != nil && normalized.Mode == WebProfileServer && registry.Instances[index].PublicationPath == "" {
 				return errors.New("server web profile requires a web publication")
@@ -649,8 +655,8 @@ func (s Store) read(directory string) (Registry, bool, error) {
 	migrated := registry.Format == legacyRegistryFormat || registry.Format == previousRegistryFormat || registry.Format == version3RegistryFormat
 	if registry.Format != RegistryFormat {
 		for _, instance := range registry.Instances {
-			if instance.Web != nil {
-				return Registry{}, false, errors.New("older launcher registry contains web profile fields")
+			if instance.Web != nil || instance.Prepared != nil {
+				return Registry{}, false, errors.New("older launcher registry contains newer profile fields")
 			}
 		}
 	}
@@ -719,7 +725,8 @@ func validateRegistry(registry Registry) error {
 			!filepath.IsAbs(instance.RootPath) || !filepath.IsAbs(instance.EnginePath) || !instance.Build.Valid() ||
 			(instance.SecurityDirectory != "" && !filepath.IsAbs(instance.SecurityDirectory)) || securityInvalid || runtimeInvalid || publicationInvalid ||
 			(instance.Supervision != SupervisionManaged && instance.Supervision != SupervisionExternal) ||
-			(instance.Supervision == SupervisionExternal && instance.Autostart) {
+			(instance.Supervision == SupervisionExternal && instance.Autostart) ||
+			(instance.Prepared != nil && (len(registry.Instances) != 1 || !instance.validPrepared())) {
 			return errors.New("invalid launcher registry entry")
 		}
 		aliases[instance.Alias], roots[instance.RootObject.Key()] = true, true

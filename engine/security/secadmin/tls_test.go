@@ -17,14 +17,20 @@
 package secadmin
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTLSInitMakesACertificateTheEngineAndPeersAccept(t *testing.T) {
@@ -109,15 +115,22 @@ func TestTLSTrustAddsAPeersCertificateOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	bob, _ := initLocal(t)
-	if added, err := bob.TLSTrust(info.CertPath); err != nil || added != 1 {
+	if added, err := bob.TLSTrust(info.CertPath, ""); err != nil || added != 1 {
 		t.Fatalf("trust = %d, %v", added, err)
 	}
-	if added, err := bob.TLSTrust(info.CertPath); err != nil || added != 0 {
+	if added, err := bob.TLSTrust(info.CertPath, ""); err != nil || added != 0 {
 		t.Fatalf("trusting the same certificate again added %d, %v", added, err)
 	}
 	other, _ := initLocal(t)
 	otherInfo, _ := other.TLSInit(TLSOptions{Hosts: []string{"carol.example"}})
-	if added, err := bob.TLSTrust(otherInfo.CertPath); err != nil || added != 1 {
+	certificate, err := os.ReadFile(otherInfo.CertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.TLSTrustFrom(strings.NewReader(string(certificate)+"\n-----END PRIVATE KEY-----\n"), ""); err == nil {
+		t.Fatal("accepted an upload containing private key material")
+	}
+	if added, err := bob.TLSTrustFrom(strings.NewReader(string(certificate)), ""); err != nil || added != 1 {
 		t.Fatalf("a second peer: %d, %v", added, err)
 	}
 	raw, err := os.ReadFile(bob.abs(TLSTrustedFile))
@@ -138,10 +151,81 @@ func TestTLSTrustAddsAPeersCertificateOnce(t *testing.T) {
 	}
 	garbage := filepath.Join(t.TempDir(), "x.pem")
 	_ = os.WriteFile(garbage, []byte("not a certificate"), 0o600)
-	if _, err := bob.TLSTrust(garbage); err == nil {
+	if _, err := bob.TLSTrust(garbage, ""); err == nil {
 		t.Fatal("garbage was trusted")
 	}
 	if shown, err := bob.TLSShow(); err == nil || shown != nil {
 		t.Fatal("bob has no certificate of his own yet")
+	}
+}
+
+// peerCertificatePEM makes a self-signed certificate with the given validity and extended key usage.
+func peerCertificatePEM(t *testing.T, notBefore, notAfter time.Time, usage []x509.ExtKeyUsage) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "peer.example"},
+		DNSNames: []string{"peer.example"}, NotBefore: notBefore, NotAfter: notAfter, ExtKeyUsage: usage}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestTLSInspectShowsAndTrustChecksTheCertificate(t *testing.T) {
+	alice, _ := initLocal(t)
+	info, err := alice.TLSInit(TLSOptions{Hosts: []string{"alice.example", "10.0.0.5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := os.ReadFile(info.CertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := initLocal(t)
+	inspected, err := TLSInspect(strings.NewReader(string(certificate)))
+	if err != nil || len(inspected) != 1 || inspected[0].Fingerprint != info.Fingerprint || inspected[0].Problem != "" ||
+		strings.Join(inspected[0].Hosts, ",") != "alice.example,10.0.0.5" {
+		t.Fatalf("inspect = %+v, %v", inspected, err)
+	}
+	if _, err := os.Stat(bob.abs(TLSTrustedFile)); !os.IsNotExist(err) {
+		t.Fatal("inspection changed the trust store")
+	}
+	if _, err := bob.TLSTrustFrom(strings.NewReader(string(certificate)), strings.Repeat("ab", 32)); err == nil {
+		t.Fatal("a certificate was trusted under another fingerprint")
+	}
+	colons := strings.ToUpper(info.Fingerprint[:2]) + ":" + info.Fingerprint[2:]
+	if added, err := bob.TLSTrustFrom(strings.NewReader(string(certificate)), colons); err != nil || added != 1 {
+		t.Fatalf("confirmed trust = %d, %v", added, err)
+	}
+	state, err := bob.TLSState()
+	if err != nil || state.Certificate != nil || len(state.Trusted) != 1 || state.Trusted[0].Fingerprint != info.Fingerprint {
+		t.Fatalf("bob's TLS state = %+v, %v", state, err)
+	}
+	if own, err := alice.TLSState(); err != nil || own.Certificate == nil || own.Certificate.Fingerprint != info.Fingerprint || len(own.Trusted) != 0 {
+		t.Fatalf("alice's TLS state = %+v, %v", own, err)
+	}
+	now := time.Now()
+	expired := peerCertificatePEM(t, now.Add(-48*time.Hour), now.Add(-time.Hour), nil)
+	future := peerCertificatePEM(t, now.Add(time.Hour), now.Add(48*time.Hour), nil)
+	client := peerCertificatePEM(t, now.Add(-time.Hour), now.Add(48*time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	for name, pemText := range map[string]string{"expired": expired, "not yet valid": future, "client only": client} {
+		described, err := TLSInspect(strings.NewReader(pemText))
+		if err != nil || len(described) != 1 || described[0].Problem == "" {
+			t.Errorf("%s: inspection reports no problem: %+v, %v", name, described, err)
+		}
+		if _, err := bob.TLSTrustFrom(strings.NewReader(pemText), described[0].Fingerprint); err == nil {
+			t.Errorf("%s: trusted", name)
+		}
+	}
+	two := string(certificate) + expired
+	if _, err := bob.TLSTrustFrom(strings.NewReader(two), info.Fingerprint); err == nil {
+		t.Fatal("a confirmed import accepted a file with two certificates")
+	}
+	if _, err := TLSInspect(strings.NewReader(string(certificate) + "-----BEGIN PRIVATE KEY-----\n")); err == nil {
+		t.Fatal("inspection accepted a file with a private key")
 	}
 }

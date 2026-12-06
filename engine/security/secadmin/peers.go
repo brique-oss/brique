@@ -77,18 +77,6 @@ func (d *Dir) PeerEndpointAdd(principalID, audience, iface, name, target string,
 	if principal == nil {
 		return fmt.Errorf("peer %q: add the principal first", principalID)
 	}
-	if len(keys) == 0 {
-		return fmt.Errorf("peer %q: an endpoint needs at least one key of the principal", principalID)
-	}
-	ids := make([]string, 0, len(keys))
-	for _, key := range keys {
-		id, err := keyID(key)
-		if err != nil {
-			return err
-		}
-		ids = append(ids, id)
-	}
-	endpoint := trust.PeerEndpoint{Name: name, Target: target, KeyIDs: ids}
 	for index := range src.Peers {
 		peer := &src.Peers[index]
 		if peer.PrincipalID != principalID {
@@ -97,8 +85,9 @@ func (d *Dir) PeerEndpointAdd(principalID, audience, iface, name, target string,
 		if len(peer.Endpoints) == 0 {
 			return fmt.Errorf("peer %q is reached on a single target: remove it and add it again with named machines", principalID)
 		}
-		if (audience != "" && audience != peer.AudienceInstanceID) || (iface != "" && iface != peer.Interface) {
-			return fmt.Errorf("peer %q already exists with another audience or interface", principalID)
+		endpoint, err := peerEndpoint(peer, audience, iface, name, target, keys)
+		if err != nil {
+			return err
 		}
 		peer.Endpoints = append(peer.Endpoints, endpoint)
 		return d.savePeers(src)
@@ -106,9 +95,75 @@ func (d *Dir) PeerEndpointAdd(principalID, audience, iface, name, target string,
 	if audience == "" || iface == "" {
 		return fmt.Errorf("peer %q does not exist yet: the audience and the interface are required", principalID)
 	}
-	src.Peers = append(src.Peers, trust.ExternalPeer{PrincipalID: principalID, AudienceInstanceID: audience, Interface: iface,
-		Endpoints: []trust.PeerEndpoint{endpoint}})
+	peer := trust.ExternalPeer{PrincipalID: principalID, AudienceInstanceID: audience, Interface: iface}
+	endpoint, err := peerEndpoint(&peer, audience, iface, name, target, keys)
+	if err != nil {
+		return err
+	}
+	peer.Endpoints = []trust.PeerEndpoint{endpoint}
+	src.Peers = append(src.Peers, peer)
 	return d.savePeers(src)
+}
+
+// PeerUpdate changes one destination in a single source edit. A legacy target or file-only
+// destination can also be converted to the first named destination with explicit keys.
+func (d *Dir) PeerUpdate(principalID, currentName, audience, iface, name, target string, keys []string) error {
+	src, err := d.LoadSource()
+	if err != nil {
+		return err
+	}
+	for index := range src.Peers {
+		peer := &src.Peers[index]
+		if peer.PrincipalID != principalID {
+			continue
+		}
+		if currentName == "" && len(peer.Endpoints) == 0 {
+			peer.AudienceInstanceID, peer.Interface, peer.Target = audience, iface, target
+			if name != "" {
+				endpoint, err := peerEndpoint(peer, audience, iface, name, target, keys)
+				if err != nil {
+					return err
+				}
+				peer.Target = ""
+				peer.Endpoints = []trust.PeerEndpoint{endpoint}
+			}
+			return d.savePeers(src)
+		}
+		for i, existing := range peer.Endpoints {
+			if existing.Name != currentName {
+				continue
+			}
+			endpoint, err := peerEndpoint(peer, audience, iface, name, target, keys)
+			if err != nil {
+				return err
+			}
+			peer.Endpoints[i] = endpoint
+			return d.savePeers(src)
+		}
+		return fmt.Errorf("peer %q has no destination %q", principalID, currentName)
+	}
+	return fmt.Errorf("unknown peer %q", principalID)
+}
+
+func peerEndpoint(peer *trust.ExternalPeer, audience, iface, name, target string, keys []string) (trust.PeerEndpoint, error) {
+	if name == "" || len(keys) == 0 {
+		return trust.PeerEndpoint{}, fmt.Errorf("peer %q: a named endpoint needs a name and at least one key of the principal", peer.PrincipalID)
+	}
+	endpoint := trust.PeerEndpoint{Name: name, Target: target, KeyIDs: make([]string, 0, len(keys))}
+	for _, key := range keys {
+		id, err := keyID(key)
+		if err != nil {
+			return trust.PeerEndpoint{}, err
+		}
+		endpoint.KeyIDs = append(endpoint.KeyIDs, id)
+	}
+	if audience != peer.AudienceInstanceID {
+		endpoint.AudienceInstanceID = audience
+	}
+	if iface != peer.Interface {
+		endpoint.Interface = iface
+	}
+	return endpoint, nil
 }
 
 // PeerEndpointRemove stops reaching a peer on one machine. The last machine of a peer cannot be

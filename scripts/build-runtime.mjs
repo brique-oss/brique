@@ -12,9 +12,14 @@ import { fileURLToPath } from "node:url";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.resolve(scriptDirectory, "..");
-const output = parseOutput(process.argv.slice(2));
+const { output, prebuilt, target } = parseOptions(process.argv.slice(2));
 const outputParent = path.dirname(output);
-const binarySuffix = process.platform === "win32" ? ".exe" : "";
+// --target linux/<arch> packages the binaries `build-brique.mjs --target` cross-compiled into bin/linux-<arch>/: the runtime a
+// deployment carries to a server. It is never executed here.
+const [targetOS, targetArch] = target ? target.split("/") : [];
+const binaries = target ? path.join(repository, "bin", `${targetOS}-${targetArch}`) : path.join(repository, "bin");
+const binarySuffix = !target && process.platform === "win32" ? ".exe" : "";
+const hostSuffix = process.platform === "win32" ? ".exe" : "";
 
 await mkdir(outputParent, { recursive: true });
 try {
@@ -29,13 +34,17 @@ const stagingParent = await mkdtemp(path.join(outputParent, ".brique-runtime-sta
 const staging = path.join(stagingParent, "package");
 
 try {
-  run("npm", ["run", "build:brique"]);
-  run("npm", ["run", "build"]);
+  // --prebuilt packages the bin/ and dist/ a caller has just built from this tree (npm run setup builds once).
+  if (!prebuilt) {
+    run("npm", ["run", "build:brique"]);
+    run("npm", ["run", "build"]);
+  }
+  if (target) run(process.execPath, ["scripts/build-brique.mjs", "--release", "--target", target]);
 
   await mkdir(path.join(staging, "bin"), { recursive: true });
   for (const name of ["brique", "brique-sec", "brique-launcher", "brique-web", "brique-browser-host"]) {
     await cp(
-      path.join(repository, "bin", `${name}${binarySuffix}`),
+      path.join(binaries, `${name}${binarySuffix}`),
       path.join(staging, "bin", `${name}${binarySuffix}`),
     );
   }
@@ -43,6 +52,22 @@ try {
   await cp(path.join(repository, "dist", "spark"), path.join(staging, "lib", "spark"), { recursive: true });
   await cp(path.join(repository, "dist", "pulse"), path.join(staging, "lib", "pulse"), { recursive: true });
   await cp(path.join(repository, "dist", "briqueEditorUI"), path.join(staging, "lib", "briqueEditorUI"), { recursive: true });
+  // The standalone Editor reuses this library tree. Package the native UI
+  // compiler so a desktop installation can also build Context projections.
+  await writeFile(path.join(staging, "lib", "package.json"), '{"type":"module"}\n');
+  // A deployment builds no projection UI, so a cross package does not carry this computer's native compiler.
+  if (!target) {
+    const compilerPackage = `${process.platform}-${process.arch}`;
+    const compilerBinary = path.join(repository, "node_modules", "@esbuild", compilerPackage);
+    const modules = path.join(staging, "node_modules");
+    await mkdir(path.join(modules, "@esbuild"), { recursive: true });
+    for (const dependency of ["esbuild", "react", "react-dom", "scheduler"]) {
+      await cp(path.join(repository, "node_modules", dependency), path.join(modules, dependency), { recursive: true });
+    }
+    await cp(compilerBinary, path.join(modules, "@esbuild", compilerPackage), { recursive: true });
+    await mkdir(path.join(staging, "scripts"));
+    await cp(path.join(repository, "scripts", "publish-spark-web.mjs"), path.join(staging, "scripts", "publish-spark-web.mjs"));
+  }
   const chromiumExtension = path.join(staging, "lib", "browser-extension");
   const firefoxExtension = path.join(staging, "lib", "browser-extension-firefox");
   await cp(path.join(repository, "spark", "hosts", "browser", "extension"), chromiumExtension, { recursive: true });
@@ -55,11 +80,13 @@ try {
   }
 
   const enginePath = path.join(staging, "bin", `brique${binarySuffix}`);
-  const engineBuild = JSON.parse(run(enginePath, ["-build_info_json"], true));
+  const engineBuild = target ? crossBuildInfo(enginePath) : JSON.parse(run(enginePath, ["-build_info_json"], true));
   const provenance = readProvenance();
   const files = await inventory(staging);
   const contracts = [
     "brique.build-info/1",
+    "brique.deployment-state.read/1",
+    "brique.deployment-state.write/1",
     "brique.browser-engine/1",
     "brique.browser-extension/1",
     "brique.browser.bridge/1",
@@ -122,7 +149,8 @@ try {
   manifest.runtime_id = runtimeID;
   await writeFile(path.join(staging, "brique-runtime.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
 
-  const launcherPath = path.join(staging, "bin", `brique-launcher${binarySuffix}`);
+  // A cross package is inspected by this computer's launcher, which checks its inventory without executing it.
+  const launcherPath = target ? path.join(repository, "bin", `brique-launcher${hostSuffix}`) : path.join(staging, "bin", `brique-launcher${binarySuffix}`);
   run(launcherPath, ["runtime", "inspect", staging, "--json"], true);
   await rename(staging, output);
   await rm(stagingParent, { recursive: true, force: true });
@@ -167,14 +195,48 @@ function runtimeManifestID(manifest) {
   return `brt1_${createHash("sha256").update(payload).digest("base64url")}`;
 }
 
-function parseOutput(args) {
-  if (args.length !== 2 || args[0] !== "--output" || !args[1]) {
-    throw new Error("usage: node scripts/build-runtime.mjs --output <new-directory>");
+function parseOptions(args) {
+  const usage = "usage: node scripts/build-runtime.mjs --output <new-directory> [--prebuilt] [--target linux/amd64|linux/arm64]";
+  const options = { prebuilt: false, target: "", output: "" };
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--prebuilt" && !options.prebuilt) options.prebuilt = true;
+    else if (args[index] === "--output" && !options.output && args[index + 1]) options.output = path.resolve(args[++index]);
+    else if (args[index] === "--target" && !options.target && ["linux/amd64", "linux/arm64"].includes(args[index + 1])) options.target = args[++index];
+    else throw new Error(usage);
   }
-  return path.resolve(args[1]);
+  if (!options.output) throw new Error(usage);
+  return options;
+}
+
+// crossBuildInfo is the brique.build-info/1 of a binary that cannot run here: Go records its build settings in the
+// binary (go version -m), and the engine version is a constant of the same sources, read from this computer's engine.
+// The deployment image checks the result against the binary itself (runtime inspect, compatible=true).
+function crossBuildInfo(binary) {
+  const settings = new Map();
+  let goVersion = "";
+  for (const line of run("go", ["version", "-m", binary], true).split("\n")) {
+    const header = line.match(/^\S+: (go\S+)$/);
+    if (header) goVersion = header[1];
+    const setting = line.match(/^\tbuild\t([^=]+)=(.*)$/);
+    if (setting) settings.set(setting[1], setting[2]);
+  }
+  const host = JSON.parse(run(path.join(repository, "bin", `brique${hostSuffix}`), ["-build_info_json"], true));
+  const info = {
+    format: "brique.build-info/1", engine_version: host.engine_version,
+    vcs_revision: settings.get("vcs.revision"), vcs_modified: settings.has("vcs.modified") ? settings.get("vcs.modified") === "true" : undefined,
+    vcs_time: settings.get("vcs.time"), go_version: goVersion, os: settings.get("GOOS"), arch: settings.get("GOARCH"),
+  };
+  for (const key of ["vcs_revision", "vcs_modified", "vcs_time"]) if (info[key] === undefined) delete info[key];
+  if (!info.go_version || info.os !== targetOS || info.arch !== targetArch) throw new Error(`${binary} is not a ${target} build`);
+  return info;
 }
 
 function run(command, args, capture = false) {
+  // npm.cmd is a shell script. Run its JavaScript entry point directly on Windows.
+  if (process.platform === "win32" && command === "npm") {
+    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    return run(process.execPath, [npm, ...args], capture);
+  }
   const result = spawnSync(command, args, {
     cwd: repository,
     encoding: capture ? "utf8" : undefined,

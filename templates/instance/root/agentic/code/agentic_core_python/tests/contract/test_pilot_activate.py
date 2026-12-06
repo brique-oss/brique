@@ -164,6 +164,30 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
         await self.e.drain()
         return out
 
+    async def test_default_model_is_resolved_before_shaping_the_request(self):
+        self.e.matters[PILOT_ID]["data"].pop("model", None)
+        resolved = []
+
+        async def route(port, params):
+            resolved.append(params)
+            return {"provider": "anthropic", "model": "configured", "effort": "low"}
+
+        self.e.caps["/root/llm/infer.resolve"] = route
+        await self.activate()
+        request = self.requests[0]
+        self.assertEqual((request["provider"], request["model"], request["requirements"]["reasoning"]),
+                         ("anthropic", "configured", "low"))
+        self.assertIn("Omit every field", request["messages"][0]["content"])
+        self.assertEqual(len(resolved), 1)
+
+        previous = self.w.journal("c1")
+        self.w.full("c1", messages=previous + [message(len(previous) + 1, "m2", content="follow-up")],
+                    entries=[entry("m2")])
+        del self.e.caps["/root/llm/infer.resolve"]
+        await self.activate()
+        self.assertEqual(self.requests[-1]["model"], "configured")
+        self.assertEqual(self.requests[-1]["requirements"]["reasoning"], "low")
+
     def rt(self):
         return self.w.rt("c1")
 

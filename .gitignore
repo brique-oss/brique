@@ -9,3 +9,4 @@ validation/
 runtime/
 target/
 /cmd/brique-sec/brique-sec
+brique-launcher

@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "mailbox.read",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "mailbox.read",
@@ -101,7 +101,6 @@
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "This capacity does not perform cognition and does not read message payload semantically.",
           "It delegates no architectural behavior to another capacity; its responsibility is one local mailbox transformation applied by a single guarded write.",
           "Setting runtime.current_message_id belongs to pilot.activate after a successful claim, not to mailbox.read itself.",

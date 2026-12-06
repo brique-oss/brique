@@ -80,6 +80,9 @@ const (
 	maxTraceBytesScanned  = 256 * 1024 * 1024
 	maxTraceLinesScanned  = 1_000_000
 	maxTraceBuildDuration = 5 * time.Second
+	// An instance-wide read shares one budget across every Context's trace, shorter than the time a caller such as
+	// the editor waits (5 s): it answers with what it read and says so, rather than letting the caller give up.
+	maxTraceInstanceDuration = 3500 * time.Millisecond
 )
 
 // capTraceInspect
@@ -279,7 +282,7 @@ func (l *ReflexiveLoop) capTraceInspect(msg circulation.Message) {
 		var diags map[string]any
 		var err error
 		if scope == "instance" {
-			events, diags, err = traceReadEventsFromFolders(traceInstanceFolders(l.frame.ContextDir), hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+			events, diags, err = traceReadEventsFromFolders(traceInstanceFolders(l.frame.ContextDir), hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads, time.Now().Add(maxTraceInstanceDuration))
 		} else {
 			events, diags, err = traceReadEvents(traceFolder, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
 		}
@@ -491,7 +494,7 @@ func parseTraceLine(line []byte, includePayloads bool) (tw circulation.TraceWire
 // as the projection builder. DESC queries retain only offset+limit matching
 // rows, so the common latest-events request has bounded memory use.
 func traceReadEvents(traceFolder string, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
-	return traceReadEventsFromFolders([]traceFolderSource{{Path: traceFolder}}, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+	return traceReadEventsFromFolders([]traceFolderSource{{Path: traceFolder}}, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads, time.Now().Add(maxTraceBuildDuration))
 }
 
 type traceFolderSource struct {
@@ -516,9 +519,9 @@ func traceInstanceFolders(rootDir string) []traceFolderSource {
 	return out
 }
 
-func traceReadEventsFromFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
+func traceReadEventsFromFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool, deadline time.Time) ([]map[string]any, map[string]any, error) {
 	if len(sources) > 1 {
-		return traceReadEventsAcrossFolders(sources, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads)
+		return traceReadEventsAcrossFolders(sources, hasWindow, fromNs, toNs, filters, orderBy, limit, offset, includePayloads, deadline)
 	}
 	diags := map[string]any{"strategy": "direct_jsonl", "trace_folders": len(sources)}
 	if len(sources) == 1 {
@@ -571,7 +574,7 @@ func traceReadEventsFromFolders(sources []traceFolderSource, hasWindow bool, fro
 	ringStart := 0
 	matched := 0
 	ascending := strings.HasSuffix(strings.ToUpper(strings.TrimSpace(orderBy)), "ASC")
-	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, includePayloads, func(segment string, lineNo int, tw circulation.TraceWire, tsNs int64, intentionJSON, responseJSON string) bool {
+	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, includePayloads, deadline, func(segment string, lineNo int, tw circulation.TraceWire, tsNs int64, intentionJSON, responseJSON string) bool {
 		if root := traceFilterString(filters, circulation.KeyRootIntentionId); root != "" && strings.TrimSpace(tw.IntentionId) != "" && (tw.IntentionId == root || tw.RootIntentionId == root) {
 			rootIDs[tw.IntentionId] = struct{}{}
 		}
@@ -672,7 +675,7 @@ func traceReadCapacityStatistics(traceFolder string, hasWindow bool, fromNs, toN
 	}
 
 	calls := make(map[string]*traceCapacityCall)
-	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, false, func(_ string, _ int, tw circulation.TraceWire, tsNs int64, _, _ string) bool {
+	resourceTruncated, scanDiags, err := scanTraceSegments(segs, hasWindow, fromNs, toNs, false, time.Now().Add(maxTraceBuildDuration), func(_ string, _ int, tw circulation.TraceWire, tsNs int64, _, _ string) bool {
 		if !strings.EqualFold(strings.TrimSpace(tw.Capacity), capacity) || strings.TrimSpace(tw.IntentionId) == "" {
 			return true
 		}
@@ -778,13 +781,21 @@ func emptyTraceCapacityStatistics(capacity, messageType string) map[string]any {
 	}
 }
 
-func traceReadEventsAcrossFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool) ([]map[string]any, map[string]any, error) {
+func traceReadEventsAcrossFolders(sources []traceFolderSource, hasWindow bool, fromNs, toNs int64, filters map[string]any, orderBy string, limit, offset int, includePayloads bool, deadline time.Time) ([]map[string]any, map[string]any, error) {
 	diags := map[string]any{"strategy": "direct_jsonl_instance", "trace_folders": len(sources)}
 	needed := offset + limit
 	combined := make([]map[string]any, 0, needed)
 	foldersFound := 0
+	unscanned := 0
 	for _, source := range sources {
-		events, _, err := traceReadEventsFromFolders([]traceFolderSource{source}, hasWindow, fromNs, toNs, filters, orderBy, needed, 0, includePayloads)
+		if time.Now().After(deadline) {
+			unscanned++
+			continue
+		}
+		events, folderDiags, err := traceReadEventsFromFolders([]traceFolderSource{source}, hasWindow, fromNs, toNs, filters, orderBy, needed, 0, includePayloads, deadline)
+		if truncated, _ := folderDiags["resource_truncated"].(bool); truncated {
+			diags["resource_truncated"] = true
+		}
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -794,7 +805,7 @@ func traceReadEventsAcrossFolders(sources []traceFolderSource, hasWindow bool, f
 		foldersFound++
 		combined = append(combined, events...)
 	}
-	if foldersFound == 0 {
+	if foldersFound == 0 && unscanned == 0 {
 		return nil, diags, fmt.Errorf("trace folder stat failed: %w", os.ErrNotExist)
 	}
 	ascending := strings.HasSuffix(strings.ToUpper(strings.TrimSpace(orderBy)), "ASC")
@@ -816,6 +827,10 @@ func traceReadEventsAcrossFolders(sources []traceFolderSource, hasWindow bool, f
 	}
 	diags["trace_folders_found"] = foldersFound
 	diags["events_matched_page_candidates"] = len(combined)
+	if unscanned > 0 {
+		diags["resource_truncated"] = true
+		diags["trace_folders_unscanned"] = unscanned
+	}
 	return combined[start:end], diags, nil
 }
 
@@ -828,9 +843,8 @@ type traceScanDiagnostics struct {
 
 // scanTraceSegments scans chronologically. The callback may return false once
 // enough rows have been collected (notably for ascending pagination).
-func scanTraceSegments(segs []traceSegment, hasWindow bool, fromNs, toNs int64, includePayloads bool, visit func(string, int, circulation.TraceWire, int64, string, string) bool) (bool, traceScanDiagnostics, error) {
+func scanTraceSegments(segs []traceSegment, hasWindow bool, fromNs, toNs int64, includePayloads bool, deadline time.Time, visit func(string, int, circulation.TraceWire, int64, string, string) bool) (bool, traceScanDiagnostics, error) {
 	var d traceScanDiagnostics
-	deadline := time.Now().Add(maxTraceBuildDuration)
 	for _, seg := range segs {
 		f, err := os.Open(seg.Path)
 		if err != nil {

@@ -3,24 +3,23 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-// The provider API keys are secrets of Brique Sec, never files of the instance: a value in the security folder of the machine
-// (`brique-sec secret add anthropic`), a right in the signed policy (`brique-sec secret allow anthropic llm_core_rust`), a need in
-// context.json (run.secrets). The engine puts the value in the environment when it launches the wrapper, so every provider
-// capacity reads its credential from the environment, never from a value written in this file or in context.json.
+// The selected connection determines the BriqueSec key supplied to the wrapper at launch.
 
 use std::io::Write;
+use std::sync::Arc;
 
-use brique_wrapper::{json, BindingsFragment, HandlerResult, Params, Runtime};
+use brique_wrapper::{json, BindingsFragment, HandlerResult, Params};
 
-use crate::infer_anthropic::infer_anthropic;
-use crate::infer_mistral::infer_mistral;
-use crate::infer_openai::infer_openai;
-use crate::infer_scaleway::infer_scaleway;
+use crate::model_configuration::{self, Snapshot};
+use crate::provider_sdk;
 use crate::tokens_count::tokens_count;
 
 /// The real reason of a failure is kept in the working directory of the wrapper (the process output may be discarded); the
 /// caller gets the error as the runtime answers it.
-fn recorded(name: &'static str, capacity: fn(&Params) -> HandlerResult) -> impl Fn(&Params) -> HandlerResult + Send + Sync {
+fn recorded(
+    name: &'static str,
+    capacity: impl Fn(&Params) -> HandlerResult + Send + Sync,
+) -> impl Fn(&Params) -> HandlerResult + Send + Sync {
     move |params: &Params| {
         let result = capacity(params);
         if let Err(err) = &result {
@@ -57,11 +56,22 @@ fn now() -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-pub fn build_bindings(_runtime: &Runtime) -> BindingsFragment {
+pub fn build_bindings(snapshot: Arc<Snapshot>) -> BindingsFragment {
+    let resolve_snapshot = snapshot.clone();
+    let configured_snapshot = snapshot.clone();
+    let direct_snapshot = snapshot.clone();
+    let token_snapshot = snapshot.clone();
     BindingsFragment::new()
-        .capacity("", "infer.openai", recorded("infer_openai", infer_openai))
-        .capacity("", "infer.anthropic", recorded("infer_anthropic", infer_anthropic))
-        .capacity("", "infer.mistral", recorded("infer_mistral", infer_mistral))
-        .capacity("", "infer.scaleway", recorded("infer_scaleway", infer_scaleway))
-        .capacity("", "tokens.count", recorded("tokens_count", tokens_count))
+        .capacity(
+            "",
+            "infer.resolve",
+            recorded("infer_resolve", move |params| model_configuration::infer_resolve(params, &resolve_snapshot)),
+        )
+        .capacity(
+            "",
+            "infer.configured",
+            recorded("infer_configured", move |params| model_configuration::infer_configured(params, &configured_snapshot)),
+        )
+        .capacity("", "infer.request", recorded("infer.request", move |params| provider_sdk::infer(params, &direct_snapshot)))
+        .capacity("", "tokens.count", recorded("tokens_count", move |params| tokens_count(params, &token_snapshot)))
 }

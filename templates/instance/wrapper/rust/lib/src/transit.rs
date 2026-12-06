@@ -341,6 +341,12 @@ impl TransitService {
     pub fn new(ctx_dir: &Path, ctx_id: &str, wrapper_name: &str) -> Result<TransitService, Error> {
         let max_bytes = settings::strict_setting("BRIQUE_TRANSIT_MAX_BYTES")? as usize;
         let ttl = Duration::from_secs(settings::strict_setting("BRIQUE_TRANSIT_TTL_SECONDS")? as u64);
+        // Other runtimes exchange canonical paths. The engine's trusted context directory
+        // can include a system alias such as /var on macOS.
+        #[cfg(unix)]
+        let canonical_context = std::fs::canonicalize(ctx_dir)?;
+        #[cfg(unix)]
+        let ctx_dir = canonical_context.as_path();
         // the instance context tree: one directory up per level of the boundary context below the root
         let mut allowed = ctx_dir.to_path_buf();
         for _ in ctx_id.trim_matches('/').split('/').filter(|part| !part.is_empty()).skip(1) {

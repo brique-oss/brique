@@ -148,42 +148,65 @@ func DecodeIntention(verified *wire.Verified) (circulation.Message, error) {
 	if raw.IntentionID != protected.IntentionID || raw.AwaitResponse == nil {
 		return circulation.Message{}, invalidf("intention metadata does not match protected header")
 	}
+	intention, err := decodeIntentionFields(raw)
+	if err != nil {
+		return circulation.Message{}, invalid(err)
+	}
+	intention.From.Context = circulation.ContextID(projectExternal(verified.Admission().PrincipalID(), string(intention.From.Context)))
+	return circulation.Message{Kind: circulation.ValueKindIntention, TS: message.TS, Intention: intention}, nil
+}
+
+// PrepareFileIntention validates the external representation before export. The
+// local transport supplies the origin and the signed header supplies identity.
+func PrepareFileIntention(data []byte, origin circulation.Address) (circulation.Intention, error) {
+	var raw rawIntention
+	if err := decodeObject(data, &raw, "intention"); err != nil {
+		return circulation.Intention{}, invalid(err)
+	}
+	if raw.AwaitResponse == nil || *raw.AwaitResponse {
+		return circulation.Intention{}, invalidf("file intention requires await_response=false")
+	}
+	var err error
+	raw.From, err = json.Marshal(origin)
+	if err != nil {
+		return circulation.Intention{}, invalid(err)
+	}
+	raw.Identity = nil
+	return decodeIntentionFields(raw)
+}
+
+func decodeIntentionFields(raw rawIntention) (circulation.Intention, error) {
 	to, err := decodeAddress(raw.To, true, true)
 	if err != nil {
-		return circulation.Message{}, invalid(fmt.Errorf("to: %w", err))
+		return circulation.Intention{}, fmt.Errorf("to: %w", err)
 	}
 	from, err := decodeAddress(raw.From, false, false)
 	if err != nil {
-		return circulation.Message{}, invalid(fmt.Errorf("from: %w", err))
+		return circulation.Intention{}, fmt.Errorf("from: %w", err)
 	}
 	if err := validateEmptyIdentity(raw.Identity); err != nil {
-		return circulation.Message{}, invalid(err)
+		return circulation.Intention{}, err
 	}
 	matters, err := decodeMatters(raw.Matters)
 	if err != nil {
-		return circulation.Message{}, invalid(err)
+		return circulation.Intention{}, err
 	}
 	elements, err := decodeElements(raw.ElementRefs)
 	if err != nil {
-		return circulation.Message{}, invalid(err)
+		return circulation.Intention{}, err
 	}
 	params, err := decodeMap(raw.Params, "params", false)
 	if err != nil {
-		return circulation.Message{}, invalid(err)
+		return circulation.Intention{}, err
 	}
 	correlation, err := decodeCorrelation(raw.Correlation)
 	if err != nil {
-		return circulation.Message{}, invalid(err)
+		return circulation.Intention{}, err
 	}
-	from.Context = circulation.ContextID(projectExternal(verified.Admission().PrincipalID(), string(from.Context)))
-	return circulation.Message{
-		Kind: circulation.ValueKindIntention,
-		TS:   message.TS,
-		Intention: circulation.Intention{
-			IntentionID: raw.IntentionID, AwaitResponse: *raw.AwaitResponse,
-			To: to, From: from, Matters: matters, ElementRefs: elements,
-			Params: params, Correlation: correlation,
-		},
+	return circulation.Intention{
+		IntentionID: raw.IntentionID, AwaitResponse: *raw.AwaitResponse,
+		To: to, From: from, Matters: matters, ElementRefs: elements,
+		Params: params, Correlation: correlation,
 	}, nil
 }
 

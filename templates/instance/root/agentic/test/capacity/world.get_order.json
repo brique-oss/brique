@@ -38,7 +38,7 @@
           "The response carries the order with status, carrier, items and total_eur, and eta or delivered_on when applicable."
         ],
         "notes": [
-          "Executed by the test_tools Python wrapper over a fixed in-memory shop world (test infrastructure, deterministic)."
+          "Answers over a fixed in-memory shop world (test infrastructure, deterministic)."
         ],
         "failure": [
           "invalid (order_id missing): reason missing_order_id.",

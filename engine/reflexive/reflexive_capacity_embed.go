@@ -31,28 +31,23 @@ import (
 //go:embed capacity/*.json
 var reflexiveCapFS embed.FS
 
-type capFSEntry struct {
-	fs     fs.FS
-	prefix string
-}
-
-var engineCapFSList = []capFSEntry{
-	{reflexiveCapFS, "capacity"},
-	{matter.CapacityFS, matter.CapacityFSPrefix},
-	{execution.CapacityFS, execution.CapacityFSPrefix},
-	{trace.CapacityFS, trace.CapacityFSPrefix},
+var engineCapFSList = []fs.FS{
+	reflexiveCapFS,
+	matter.CapacityFS,
+	execution.CapacityFS,
+	trace.CapacityFS,
 }
 
 // loadEngineCapacityJSON searches all engine family capacity directories for a JSON
 // whose filename matches cap_name + ".json".
-func loadEngineCapacityJSON(capName string) ([]byte, error) {
+func (l *ReflexiveLoop) loadEngineCapacityJSON(capName string) ([]byte, error) {
 	name := strings.TrimSpace(capName)
 	if name == "" {
 		return nil, fmt.Errorf("cap_name is empty")
 	}
-	for _, entry := range engineCapFSList {
-		path := entry.prefix + "/" + name + ".json"
-		b, err := fs.ReadFile(entry.fs, path)
+	path := "capacity/" + name + ".json"
+	for _, source := range l.capacitySources {
+		b, err := fs.ReadFile(source, path)
 		if err == nil {
 			return b, nil
 		}

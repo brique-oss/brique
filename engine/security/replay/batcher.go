@@ -63,11 +63,15 @@ func NewBatcher(ledger *Ledger, options BatchOptions) (*Batcher, error) {
 }
 
 func (batcher *Batcher) Reserve(ctx context.Context, key Key, requestHash string, expiresAt, retainUntil time.Time) (Reservation, error) {
+	return batcher.reserve(ctx, reserveRequest{key: key, requestHash: requestHash, expiresAt: expiresAt, retainUntil: retainUntil})
+}
+
+func (batcher *Batcher) reserve(ctx context.Context, request reserveRequest) (Reservation, error) {
 	if ctx == nil {
 		return Reservation{}, fmt.Errorf("reservation context is required")
 	}
 	call := batchCall{
-		request: reserveRequest{key: key, requestHash: requestHash, expiresAt: expiresAt, retainUntil: retainUntil},
+		request: request,
 		result:  make(chan reserveResult, 1),
 	}
 	batcher.mu.Lock()

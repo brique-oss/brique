@@ -40,6 +40,7 @@ const (
 	operationPut        = "put"
 	operationCheckpoint = "checkpoint"
 	operationDelete     = "delete"
+	operationRemember   = "remember"
 	headerBytes         = 8
 	checksumBytes       = 4
 	maxRecordBytes      = 6 << 20
@@ -70,6 +71,7 @@ type journalRecord struct {
 	RetainUntilMS    string `json:"retain_until_ms,omitempty"`
 	LatestRunning    []byte `json:"latest_running,omitempty"`
 	TerminalEnvelope []byte `json:"terminal_envelope,omitempty"`
+	RefusalOnly      bool   `json:"refusal_only,omitempty"`
 }
 
 func recordFromEntry(entry Entry) journalRecord {
@@ -80,6 +82,7 @@ func recordFromEntry(entry Entry) journalRecord {
 		RetainUntilMS:    strconv.FormatInt(entry.RetainUntil.UnixMilli(), 10),
 		LatestRunning:    append([]byte(nil), entry.LatestRunning...),
 		TerminalEnvelope: append([]byte(nil), entry.TerminalEnvelope...),
+		RefusalOnly:      entry.refusalOnly,
 	}
 }
 
@@ -87,11 +90,15 @@ func keyFieldsFrom(key Key) keyFields {
 	return keyFields{AudienceInstanceID: key.AudienceInstanceID, PrincipalID: key.PrincipalID, IntentionID: key.IntentionID}
 }
 
+func rememberRecord(key Key, hash string) journalRecord {
+	return journalRecord{Format: journalFormat, Version: journalVersion, Operation: operationRemember, keyFields: keyFieldsFrom(key), RequestHash: hash}
+}
+
 func (record journalRecord) key() Key {
 	return Key{AudienceInstanceID: record.AudienceInstanceID, PrincipalID: record.PrincipalID, IntentionID: record.IntentionID}
 }
 
-func (ledger *Ledger) recover() error {
+func (ledger *Ledger) recover(repairTail bool) error {
 	if _, err := ledger.file.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("seek replay journal: %w", err)
 	}
@@ -104,6 +111,9 @@ func (ledger *Ledger) recover() error {
 			return fmt.Errorf("recover replay journal at byte %d: %w", offset, err)
 		}
 		if incomplete {
+			if !repairTail {
+				return fmt.Errorf("incomplete replay journal at byte %d", offset)
+			}
 			if err := ledger.file.Truncate(offset); err != nil {
 				return fmt.Errorf("truncate incomplete replay tail: %w", err)
 			}
@@ -119,7 +129,7 @@ func (ledger *Ledger) recover() error {
 			if !checkpointPhase {
 				return fmt.Errorf("recover replay journal at byte %d: checkpoint appears after journal deltas", offset)
 			}
-		} else {
+		} else if record.Operation != operationRemember {
 			checkpointPhase = false
 		}
 		offset += consumed
@@ -188,8 +198,25 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 		return err
 	}
 	switch record.Operation {
+	case operationRemember:
+		if !validHash(record.RequestHash, "bmr1_") || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || record.RefusalOnly ||
+			len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 {
+			return fmt.Errorf("invalid historical admission record")
+		}
+		if _, exists := ledger.remembered[key]; exists {
+			return fmt.Errorf("historical admission repeats an existing key")
+		}
+		if previous, exists := ledger.entries[key]; exists {
+			if !terminal(previous.State) || previous.RequestHash != record.RequestHash || previous.refusalOnly {
+				return fmt.Errorf("invalid historical admission transition")
+			}
+			ledger.cachedBytes -= cachedSize(previous)
+			ledger.remove(key)
+		}
+		ledger.remembered[key] = record.RequestHash
+		return nil
 	case operationDelete:
-		if record.RequestHash != "" || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 {
+		if record.RequestHash != "" || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 || record.RefusalOnly {
 			return fmt.Errorf("delete record contains state")
 		}
 		if previous, exists := ledger.entries[key]; exists {
@@ -201,6 +228,9 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 		}
 		return nil
 	case operationPut, operationCheckpoint:
+		if _, exists := ledger.remembered[key]; exists {
+			return fmt.Errorf("live entry repeats a historical admission")
+		}
 		entry, err := entryFromRecord(record, ledger.limits.MaxEnvelopeBytes)
 		if err != nil {
 			return err
@@ -209,7 +239,7 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 			if record.Operation == operationCheckpoint {
 				return fmt.Errorf("checkpoint repeats an existing key")
 			}
-			if previous.RequestHash != entry.RequestHash || !allowedTransition(previous.State, entry.State) {
+			if previous.RequestHash != entry.RequestHash || previous.refusalOnly != entry.refusalOnly || !allowedTransition(previous.State, entry.State) {
 				return fmt.Errorf("invalid recovered transition %s -> %s", previous.State, entry.State)
 			}
 			ledger.cachedBytes -= cachedSize(previous)
@@ -258,6 +288,7 @@ func entryFromRecord(record journalRecord, maxEnvelope int) (Entry, error) {
 		ExpiresAt: time.UnixMilli(expiresMS).UTC(), RetainUntil: time.UnixMilli(retainMS).UTC(),
 		LatestRunning:    append([]byte(nil), record.LatestRunning...),
 		TerminalEnvelope: append([]byte(nil), record.TerminalEnvelope...),
+		refusalOnly:      record.RefusalOnly,
 	}, nil
 }
 

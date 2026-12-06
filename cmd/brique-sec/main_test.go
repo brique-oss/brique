@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,44 @@ func sec(t *testing.T, dir string, args ...string) (string, string, int) {
 	var out, errOut bytes.Buffer
 	code := run(append([]string{"--dir", dir}, args...), &out, &errOut)
 	return out.String(), errOut.String(), code
+}
+
+func TestOverviewConnectsPrincipalsPeersSecretsAndWrapperFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "security")
+	public, _, _ := ed25519.GenerateKey(nil)
+	key := base64.RawURLEncoding.EncodeToString(public)
+	mustOK(t, dir, "init", "--instance", "home")
+	mustOK(t, dir, "principal", "add", "remote", "--kind", "instance", "--key", key)
+	mustOK(t, dir, "principal", "key", "describe", "remote", key, "--description", "Laptop")
+	mustOK(t, dir, "grant", "add", "remote", "read", "/root/catalog/**")
+	mustOK(t, dir, "peer", "add", "remote", "--audience", "away")
+	mustOK(t, dir, "secret", "allow", "anthropic", "llm")
+	mustOK(t, dir, "protect", "add", "/root/admin/**")
+	config := filepath.Join(t.TempDir(), "provider.json")
+	if err := os.WriteFile(config, []byte(`{"provider":"anthropic"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustOK(t, dir, "wrapper-file", "install", "llm", "provider.json", config)
+
+	var overview securityOverview
+	if err := json.Unmarshal([]byte(mustOK(t, dir, "overview", "--json")), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.InstanceID != "home" || len(overview.Principals) != 1 || overview.Principals[0].Peer == nil ||
+		len(overview.Principals[0].Grants) != 1 || overview.Principals[0].Grants[0].Verb != "read" {
+		t.Fatalf("principal overview: %+v", overview)
+	}
+	if keys := overview.Principals[0].Keys; len(keys) != 1 || keys[0].Description != "Laptop" || !strings.HasPrefix(keys[0].KeyID, "bk1_") {
+		t.Fatalf("key descriptions and IDs missing from overview: %+v", keys)
+	}
+	if len(overview.Secrets) != 1 || overview.Secrets[0].Name != "anthropic" || overview.Secrets[0].Stored ||
+		strings.Join(overview.Secrets[0].Wrappers, ",") != "llm" {
+		t.Fatalf("secret overview: %+v", overview.Secrets)
+	}
+	if len(overview.WrapperFiles) != 1 || overview.WrapperFiles[0].Wrapper != "llm" ||
+		strings.Join(overview.WrapperFiles[0].Files, ",") != "provider.json" || len(overview.Protected) != 1 {
+		t.Fatalf("files/protection overview: %+v %+v", overview.WrapperFiles, overview.Protected)
+	}
 }
 
 func mustOK(t *testing.T, dir string, args ...string) string {
@@ -81,6 +120,21 @@ func TestCatalogReaderInThreeCommands(t *testing.T) {
 	}
 	if out := mustOK(t, dir, "doctor"); strings.Contains(out, "error:") {
 		t.Fatalf("doctor:\n%s", out)
+	}
+}
+
+func TestApplyRequiresTheReviewedSourceWhenADigestIsProvided(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "security")
+	mustOK(t, dir, "init", "--instance", "review-test")
+	mustOK(t, dir, "principal", "add", "local.reader", "--kind", "local")
+	reviewed := strings.TrimSpace(mustOK(t, dir, "source", "digest"))
+	mustOK(t, dir, "grant", "add", "local.reader", "read", "/root/**")
+	if _, stderr, code := sec(t, dir, "apply", "--if-source", reviewed); code == 0 || !strings.Contains(stderr, "changed since it was reviewed") {
+		t.Fatalf("applying a stale review: code=%d stderr=%s", code, stderr)
+	}
+	current := strings.TrimSpace(mustOK(t, dir, "source", "digest"))
+	if out := mustOK(t, dir, "apply", "--if-source", current); !strings.Contains(out, "Generation g000002 installed") {
+		t.Fatalf("applying the reviewed source: %s", out)
 	}
 }
 
@@ -300,6 +354,12 @@ func TestPeersAndFacadesThroughTheCommandLine(t *testing.T) {
 	if out := mustOK(t, dir, "peer", "list"); !strings.Contains(out, "partner-a  audience=prod-b") {
 		t.Fatalf("peer list:\n%s", out)
 	}
+	offlineKey, _, _ := ed25519.GenerateKey(nil)
+	mustOK(t, dir, "principal", "add", "partner-offline", "--kind", "instance", "--key", base64.RawURLEncoding.EncodeToString(offlineKey))
+	mustOK(t, dir, "peer", "add", "partner-offline", "--audience", "offline-instance")
+	if out := mustOK(t, dir, "peer", "list"); !strings.Contains(out, "partner-offline  audience=offline-instance  file only") {
+		t.Fatalf("file-only peer list:\n%s", out)
+	}
 	mustOK(t, dir, "apply")
 	if out := mustOK(t, dir, "doctor"); strings.Contains(out, "ERREUR") {
 		t.Fatalf("doctor:\n%s", out)
@@ -455,8 +515,30 @@ func TestTLSCommandsMakeTheHTTPSInterfaceWork(t *testing.T) {
 	if code != 0 || !strings.Contains(shown, "SHA-256 fingerprint") || !strings.Contains(shown, "Accepted peer certificates: 0") {
 		t.Fatalf("tls show:\n%s", shown)
 	}
-	if out, code := admin("tls", "trust", filepath.Join(machine, "cert.pem")); code != 0 || !strings.Contains(out, "1 certificate") {
+	inspected, code := admin("tls", "inspect", "--json", filepath.Join(machine, "cert.pem"))
+	var inspection struct {
+		Certificates []struct {
+			Fingerprint string `json:"fingerprint"`
+			Problem     string `json:"problem"`
+		} `json:"certificates"`
+	}
+	if code != 0 || json.Unmarshal([]byte(inspected), &inspection) != nil || len(inspection.Certificates) != 1 ||
+		inspection.Certificates[0].Problem != "" || !strings.Contains(shown, inspection.Certificates[0].Fingerprint) {
+		t.Fatalf("tls inspect:\n%s", inspected)
+	}
+	if out, code := admin("tls", "trust", filepath.Join(machine, "cert.pem"), "--fingerprint", strings.Repeat("0", 64)); code == 0 {
+		t.Fatalf("trusted under another fingerprint:\n%s", out)
+	}
+	if out, code := admin("tls", "trust", filepath.Join(machine, "cert.pem"), "--fingerprint", inspection.Certificates[0].Fingerprint); code != 0 || !strings.Contains(out, "1 certificate") {
 		t.Fatalf("tls trust:\n%s", out)
+	}
+	publicCertificate, err := os.ReadFile(filepath.Join(machine, "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withStdin(t, string(publicCertificate))
+	if out, code := admin("tls", "trust", "-"); code != 0 || !strings.Contains(out, "0 certificate") {
+		t.Fatalf("trust the same certificate from stdin:\n%s", out)
 	}
 	if shown, _ = admin("tls", "show"); !strings.Contains(shown, "Accepted peer certificates: 1") {
 		t.Fatalf("tls show after trust:\n%s", shown)

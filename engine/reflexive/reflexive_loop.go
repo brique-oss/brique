@@ -34,8 +34,10 @@ package reflexive
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -334,8 +336,9 @@ type ReflexiveLoop struct {
 	deliveryIn chan junction.Delivery
 
 	// static dispatch
-	caps           map[string]capHandler
-	accessRegistry *access.Registry
+	caps            map[string]capHandler
+	accessRegistry  *access.Registry
+	capacitySources []fs.FS
 
 	cfg ReflexiveCfg
 
@@ -439,6 +442,7 @@ type ReflexiveLoop struct {
 //
 // Inputs:
 // - frame *junction.ContextRegistry, engineCfg map[string]any.
+// - additionalCapacitySources supplies native descriptors under capacity/ at engine assembly.
 //
 //
 // Outputs:
@@ -450,7 +454,7 @@ type ReflexiveLoop struct {
 // - Emits no response, trace, or outbound message.
 // - Returns a non-started reflexive loop in `shared.FamilyInitializing` state.
 
-func NewReflexiveLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *ReflexiveLoop {
+func NewReflexiveLoop(frame *junction.ContextRegistry, engineCfg map[string]any, additionalCapacitySources ...fs.FS) *ReflexiveLoop {
 	cfg := ParseReflexiveCfg(engineCfg)
 
 	return &ReflexiveLoop{
@@ -458,8 +462,9 @@ func NewReflexiveLoop(frame *junction.ContextRegistry, engineCfg map[string]any)
 		deliveryIn: make(chan junction.Delivery, inboxCapacityOf(cfg)),
 		cfg:        cfg,
 
-		caps:           buildCapTable(),
-		accessRegistry: mustBuildReflexiveAccessRegistry(),
+		caps:            buildCapTable(),
+		accessRegistry:  mustBuildReflexiveAccessRegistry(),
+		capacitySources: slices.Concat(engineCapFSList, additionalCapacitySources),
 
 		handlerSlots: make(chan struct{}, maxHandlersOf(cfg)),
 		editLocks:    make(map[string]*editLock),

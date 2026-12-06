@@ -19,31 +19,37 @@ import (
 	"time"
 )
 
-// PublishTools says whether this launcher can publish the web UIs of an instance: it needs the
-// repository it was built from (the publication script and the Spark build) and Node.
+// PublishTools describes the Spark publisher and its Node runtime, from a checkout
+// or the runtime bundled with the desktop launcher.
 type PublishTools struct {
 	Available  bool   `json:"available"`
 	Reason     string `json:"reason,omitempty"`
 	repository string
 	node       string
+	electron   bool
 }
 
-// DetectPublishTools looks for the repository next to the launcher binary (bin/ of the clone).
+// DetectPublishTools finds the publisher next to the launcher or in its bundled runtime.
 func DetectPublishTools(executable string) PublishTools {
-	repository := filepath.Join(filepath.Dir(executable), "..")
-	tools := PublishTools{repository: repository}
-	switch {
-	case !isFile(filepath.Join(repository, "scripts", "publish-spark-web.mjs")):
-		tools.Reason = "the publication script was not found next to the launcher"
-	case !isFile(filepath.Join(repository, "dist", "spark", "index.js")):
-		tools.Reason = "the interface is not built: run npm run setup"
-	default:
-		node, err := exec.LookPath("node")
-		if err != nil {
-			tools.Reason = "Node was not found"
-			return tools
+	root := filepath.Join(filepath.Dir(executable), "..")
+	tools := PublishTools{Reason: "the publication script was not found next to the launcher"}
+	for _, directory := range []string{root, currentRuntimePackage(root)} {
+		if directory == "" || !isFile(filepath.Join(directory, "scripts", "publish-spark-web.mjs")) {
+			continue
 		}
-		tools.node, tools.Available = node, true
+		source := isFile(filepath.Join(directory, "dist", "spark", "index.js"))
+		packaged := isFile(filepath.Join(directory, "lib", "spark", "index.js"))
+		if !source && !packaged {
+			tools.Reason = "the interface is not built: run npm run setup"
+			continue
+		}
+		if electron := os.Getenv("BRIQUE_EDITOR_ELECTRON"); packaged && filepath.IsAbs(electron) && isFile(electron) {
+			return PublishTools{Available: true, repository: directory, node: electron, electron: true}
+		}
+		if node, err := exec.LookPath("node"); err == nil {
+			return PublishTools{Available: true, repository: directory, node: node}
+		}
+		tools.Reason = "Node was not found"
 	}
 	return tools
 }
@@ -83,6 +89,12 @@ func (p *publisher) set(alias, step, state, message string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.jobs[alias] = &PublishStatus{State: state, Step: step, Message: message}
+}
+
+func (p *publisher) clearStatus(alias string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.jobs, alias)
 }
 
 // begin marks the job running unless one is already.
@@ -158,6 +170,11 @@ func (ui *WebUI) startPublish(instance Instance, force bool) error {
 	if state, _ := ui.publicationState(instance); state == "current" && !force {
 		return errors.New("the publication is already up to date: no interface changed")
 	}
+	ui.workspaceMu.Lock()
+	defer ui.workspaceMu.Unlock()
+	if ui.workspaces[instance.Alias].State == "running" {
+		return errors.New("wait for the VS Code workspace to finish opening")
+	}
 	if !ui.publisher.begin(instance.Alias) {
 		return errors.New("a publication is already running for this instance")
 	}
@@ -168,31 +185,21 @@ func (ui *WebUI) startPublish(instance Instance, force bool) error {
 func (ui *WebUI) runPublish(instance Instance, tools PublishTools) {
 	alias := instance.Alias
 	failed := func(step string, err error) { ui.publisher.set(alias, step, "failed", err.Error()) }
-
 	webRoot, err := webRootFor(instance.RootPath)
 	if err != nil {
 		failed("preparation", err)
 		return
 	}
-	fingerprint, err := sourceFingerprint(instance.RootPath)
+	step := "preparation"
+	record, err := ui.buildPublicationRecord(ui.workspaceContext, tools, alias, instance.RootPath, webRoot, func() {
+		step = "build"
+		ui.publisher.set(alias, step, "running", "")
+	})
 	if err != nil {
-		failed("preparation", err)
+		failed(step, err)
 		return
 	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	output := filepath.Join(publicationFolder(ui.options.DataDirectory, alias), stamp)
-	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
-		failed("preparation", err)
-		return
-	}
-
-	ui.publisher.set(alias, "build", "running", "")
-	publicationID, interfaces, err := ui.buildPublication(tools, instance, output, webRoot)
-	if err != nil {
-		_ = os.RemoveAll(output)
-		failed("build", err)
-		return
-	}
+	output := record.Directory
 
 	// the MCP profiles the operator runs now: a restart stops their wrappers, and they are started again after it
 	profiles := ui.runningMCPProfiles(alias)
@@ -230,10 +237,7 @@ func (ui *WebUI) runPublish(instance Instance, tools PublishTools) {
 		failed("associate", err)
 		return
 	}
-	_ = writePublicationRecord(ui.options.DataDirectory, alias, PublicationRecord{PublicationID: publicationID,
-		Fingerprint: fingerprint, Directory: output, At: time.Now().UTC().Format(time.RFC3339), Interfaces: interfaces})
-	prunePublications(ui.options.DataDirectory, alias, output)
-	ui.publisher.forget(instance.RootPath)
+	_ = ui.recordPublication(alias, instance.RootPath, record)
 
 	if wasRunning {
 		ui.publisher.set(alias, "start", "running", "")
@@ -252,17 +256,69 @@ func (ui *WebUI) runPublish(instance Instance, tools PublishTools) {
 	ui.publisher.set(alias, "", "done", "")
 }
 
+// buildPublicationRecord builds and inspects a publication before any registry or runtime change.
+func (ui *WebUI) buildPublicationRecord(ctx context.Context, tools PublishTools, alias, root, webRoot string, building func()) (PublicationRecord, error) {
+	if !tools.Available {
+		return PublicationRecord{}, errors.New(tools.Reason)
+	}
+	fingerprint, err := sourceFingerprint(root)
+	if err != nil {
+		return PublicationRecord{}, err
+	}
+	folder := publicationFolder(ui.options.DataDirectory, alias)
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return PublicationRecord{}, err
+	}
+	output, err := os.MkdirTemp(folder, time.Now().UTC().Format("20060102T150405Z")+"-")
+	if err != nil {
+		return PublicationRecord{}, err
+	}
+	// The publisher atomically renames its own staging directory into a vacant destination.
+	if err := os.Remove(output); err != nil {
+		return PublicationRecord{}, err
+	}
+	building()
+	publicationID, interfaces, err := buildPublication(ctx, tools, root, output, webRoot)
+	if err != nil {
+		_ = os.RemoveAll(output)
+		return PublicationRecord{}, err
+	}
+	_, inspectedID, err := ui.options.Store.resolvePublication(output)
+	if err == nil && inspectedID != publicationID {
+		err = errors.New("publication id does not match the publication report")
+	}
+	if err != nil {
+		_ = os.RemoveAll(output)
+		return PublicationRecord{}, err
+	}
+	return PublicationRecord{PublicationID: publicationID, Fingerprint: fingerprint, Directory: output,
+		At: time.Now().UTC().Format(time.RFC3339), Interfaces: interfaces}, nil
+}
+
+func (ui *WebUI) recordPublication(alias, root string, record PublicationRecord) error {
+	ui.publisher.forget(root)
+	if err := writePublicationRecord(ui.options.DataDirectory, alias, record); err != nil {
+		return err
+	}
+	prunePublications(ui.options.DataDirectory, alias, record.Directory)
+	return nil
+}
+
 // buildPublication runs the publication script and returns the publication id it reports.
-func (ui *WebUI) buildPublication(tools PublishTools, instance Instance, output, webRoot string) (string, []InterfaceSnapshot, error) {
+func buildPublication(ctx context.Context, tools PublishTools, root, output, webRoot string) (string, []InterfaceSnapshot, error) {
 	args := []string{filepath.Join(tools.repository, "scripts", "publish-spark-web.mjs"),
-		"--context", filepath.Join(instance.RootPath, "context.json"), "--output", output}
+		"--context", filepath.Join(root, "context.json"), "--output", output}
 	if webRoot != "" {
 		args = append(args, "--web-root", webRoot)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, tools.node, args...)
 	command.Dir = tools.repository
+	if tools.electron {
+		command.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
+	}
+	command.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
@@ -299,8 +355,9 @@ func (ui *WebUI) runningMCPProfiles(alias string) []string {
 	if err != nil {
 		return nil
 	}
-	ui.engineMu.Lock()
-	defer ui.engineMu.Unlock()
+	lock := ui.engineLock(alias)
+	lock.Lock()
+	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	states, err := ReadMCPStates(ctx, instance, address)
@@ -324,7 +381,7 @@ func runningProfiles(states []MCPState) []string {
 // restoreMCPProfiles starts again, once the restarted instance is ready, the MCP profiles that ran before the restart: the operator
 // had started them, and confirmed the architect profile, so the publication does not take them away. It returns those that did not start.
 func (ui *WebUI) restoreMCPProfiles(alias string, profiles []string) []string {
-	return restoreProfiles(profiles, func() (Instance, string, error) { return ui.mcpTarget(alias) }, &ui.engineMu, 60*time.Second)
+	return restoreProfiles(profiles, func() (Instance, string, error) { return ui.mcpTarget(alias) }, ui.engineLock(alias), 60*time.Second)
 }
 
 // restoreProfiles waits, at most wait, for target to name a ready instance, then starts each profile.

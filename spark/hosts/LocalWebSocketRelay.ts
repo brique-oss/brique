@@ -32,6 +32,7 @@ export type LocalWebSocketRelayOptions = {
   maxRetries?: number;
   baseRetryDelayMs?: number;
   maxRetryDelayMs?: number;
+  resolveReconnectUrl?: () => Promise<string>;
 };
 
 export interface SparkTransportRelay {
@@ -43,7 +44,8 @@ export interface SparkTransportRelay {
 }
 
 export class LocalWebSocketRelay implements SparkTransportRelay {
-  private readonly url: string;
+  private url: string;
+  private readonly resolveReconnectUrl?: () => Promise<string>;
   private readonly maxRetries: number;
   private readonly baseRetryDelayMs: number;
   private readonly maxRetryDelayMs: number;
@@ -56,6 +58,7 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
   private readonly stateSubscribers = new Set<(state: TransportConnectionState) => void>();
 
   constructor(url: string, options: LocalWebSocketRelayOptions = {}) {
+    this.resolveReconnectUrl = options.resolveReconnectUrl;
     this.maxRetries = validCount(options.maxRetries, MAX_RETRIES, 0);
     this.baseRetryDelayMs = validCount(options.baseRetryDelayMs, BASE_RETRY_DELAY_MS, 0);
     this.maxRetryDelayMs = validCount(options.maxRetryDelayMs, MAX_RETRY_DELAY_MS, 0);
@@ -147,8 +150,21 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
     this.retries += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      this.open();
+      void this.reconnect();
     }, delay);
+  }
+
+  private async reconnect(): Promise<void> {
+    if (this.closed || this.socket) return;
+    if (this.resolveReconnectUrl) {
+      try {
+        this.url = await this.resolveReconnectUrl();
+      } catch {
+        this.scheduleReconnect();
+        return;
+      }
+    }
+    this.open();
   }
 
   private waitForOpen(): Promise<WebSocket> {

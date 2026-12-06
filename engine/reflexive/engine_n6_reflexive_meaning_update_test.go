@@ -94,8 +94,8 @@ func TestEngine_N6_REF_31_MeaningUpdateElementsThenQuery(t *testing.T) {
 	beforeRows := mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-upd31-before", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.name": map[string]any{"eq": "sample.echo"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.name", "op": "EQ", "value": "sample.echo"},
 		},
 	}))
 	if len(beforeRows) == 0 {
@@ -138,24 +138,13 @@ func TestEngine_N6_REF_31_MeaningUpdateElementsThenQuery(t *testing.T) {
 	afterRows := mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-upd31-after", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.name": map[string]any{"eq": "sample.echo"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.name", "op": "EQ", "value": "sample.echo"},
+			map[string]any{"path": "objective.description", "op": "EQ", "value": "patched-by-n6-ref-31"},
 		},
 	}))
-	if len(afterRows) == 0 {
-		t.Fatalf("sample.echo capacity missing from projection after meaning.update")
-	}
-	row := afterRows[0].(map[string]any)
-	desc, _ := row["objective"].(map[string]any)
-	if desc == nil {
-		// try normalising through JSON round-trip
-		b, _ := json.Marshal(row["objective"])
-		_ = json.Unmarshal(b, &desc)
-	}
-	if desc != nil {
-		if got, _ := desc["description"].(string); got != "patched-by-n6-ref-31" {
-			t.Fatalf("meaning.query objective.description=%q want patched-by-n6-ref-31", got)
-		}
+	if findMeaningQueryRow(afterRows, n6WorkspaceID, circulation.ValueCapacity, "sample.echo") == nil {
+		t.Fatalf("sample.echo with patched description missing after meaning.update: %v", afterRows)
 	}
 }
 
@@ -195,16 +184,18 @@ func TestEngine_N6_REF_32_MeaningUpdateContextsThenQuery(t *testing.T) {
 		t.Fatalf("updated_elements_count=%v want >=2 (two patched capacities)", updCount)
 	}
 
-	// Verify one of the patched elements is queryable with the new value
+	// Verify both patched elements are queryable by their new status.
 	rows := mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-upd32-query", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.name": map[string]any{"eq": "sample.echo"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.status", "op": "EQ", "value": "patched-ctx-32"},
 		},
 	}))
-	if len(rows) == 0 {
-		t.Fatalf("sample.echo missing after context-scoped update")
+	for _, name := range []string{"sample.echo", "sample.normalize"} {
+		if findMeaningQueryRow(rows, n6WorkspaceID, circulation.ValueCapacity, name) == nil {
+			t.Fatalf("%s with patched status missing after meaning.update: %v", name, rows)
+		}
 	}
 }
 
@@ -392,8 +383,8 @@ func TestEngine_N6_REF_35_MeaningUpdateBatchPartialInvalid(t *testing.T) {
 	rows := mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-upd35-query", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.name": map[string]any{"eq": "sample.normalize"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.name", "op": "EQ", "value": "sample.normalize"},
 		},
 	}))
 	if len(rows) == 0 {
@@ -511,8 +502,8 @@ func TestEngine_N6_REF_SyncDiscoversChangesAfterRebuild(t *testing.T) {
 	rows := mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-sync-query", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.description": map[string]any{"eq": "patched-by-sync-test"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.description", "op": "EQ", "value": "patched-by-sync-test"},
 		},
 	}))
 	names := map[string]bool{}
@@ -534,8 +525,8 @@ func TestEngine_N6_REF_SyncDiscoversChangesAfterRebuild(t *testing.T) {
 	rows = mustMeaningResultRows(t, queryN6Meaning(t, h, "n6-sync-query2", map[string]any{
 		circulation.KeyCtxId:       n6WorkspaceID,
 		circulation.KeyElementKind: "capacity",
-		circulation.KeyFilters: map[string]any{
-			"objective.name": map[string]any{"eq": "sample.echo"},
+		circulation.KeyFilters: []any{
+			map[string]any{"path": "objective.name", "op": "EQ", "value": "sample.echo"},
 		},
 	}))
 	for _, row := range rows {

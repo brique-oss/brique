@@ -15,22 +15,49 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { iconPng } from "./shortcut.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "..");
 const engineDir = path.join(rootDir, "engine");
-const outputDir = path.join(rootDir, "bin");
+const args = process.argv.slice(2);
+const release = args.includes("--release");
+// --target linux/<arch> cross-compiles the binaries a deployment runs, into bin/linux-<arch>/; without it, this computer's.
+const targetIndex = args.indexOf("--target");
+const target = targetIndex >= 0 ? args[targetIndex + 1] : "";
+if (targetIndex >= 0 && !["linux/amd64", "linux/arm64"].includes(target)) {
+  console.error("--target expects linux/amd64 or linux/arm64");
+  process.exit(1);
+}
+const unknownArgs = args.filter((arg, index) => arg !== "--release" && !(targetIndex >= 0 && (index === targetIndex || index === targetIndex + 1)));
+if (unknownArgs.length) {
+  console.error(`Unknown option: ${unknownArgs[0]}`);
+  process.exit(1);
+}
+const [targetOS, targetArch] = target ? target.split("/") : [];
+const outputDir = target ? path.join(rootDir, "bin", `${targetOS}-${targetArch}`) : path.join(rootDir, "bin");
+const suffix = !target && process.platform === "win32" ? ".exe" : "";
 // Keep in sync with util/briqueBinaryName.ts (this script runs standalone,
 // outside the tsc/dist pipeline, so it cannot import compiled TS output).
-const outputBin = path.join(outputDir, process.platform === "win32" ? "brique.exe" : "brique");
+const outputBin = path.join(outputDir, "brique" + suffix);
 // The administration tool of an instance's security (identity, keys, access rights, HTTPS).
-const securityBin = path.join(outputDir, process.platform === "win32" ? "brique-sec.exe" : "brique-sec");
-const launcherBin = path.join(outputDir, process.platform === "win32" ? "brique-launcher.exe" : "brique-launcher");
-const webHostBin = path.join(outputDir, process.platform === "win32" ? "brique-web.exe" : "brique-web");
-const browserHostBin = path.join(outputDir, process.platform === "win32" ? "brique-browser-host.exe" : "brique-browser-host");
+const securityBin = path.join(outputDir, "brique-sec" + suffix);
+const launcherBin = path.join(outputDir, "brique-launcher" + suffix);
+const webHostBin = path.join(outputDir, "brique-web" + suffix);
+const browserHostBin = path.join(outputDir, "brique-browser-host" + suffix);
+
+// Release packages do not need DWARF debugger data. Keep the Go symbol and
+// line tables so panic traces and operational diagnostics remain readable.
+const goBuildArgs = (output, packagePath) => [
+  "build", "-C", rootDir,
+  ...(release ? ["-ldflags=-w"] : []),
+  "-o", output, packagePath,
+];
+// A cross build is static: the deployment image provides no C library the binaries were linked against.
+const goEnvironment = target ? { ...process.env, GOOS: targetOS, GOARCH: targetArch, CGO_ENABLED: "0" } : process.env;
 
 if (spawnSync("go", ["version"], { stdio: "ignore" }).error) {
   console.error("go is required to build Brique");
@@ -38,67 +65,29 @@ if (spawnSync("go", ["version"], { stdio: "ignore" }).error) {
 }
 
 if (!existsSync(path.join(rootDir, "go.mod"))) {
-  console.error(`Brique Engine not found at ${engineDir}`);
+  console.error(`go.mod not found in ${rootDir}`);
   process.exit(1);
 }
 
 mkdirSync(outputDir, { recursive: true });
 
-console.log("Building Brique Engine...");
+console.log(`Building Brique${target ? ` for ${target}` : ""}...`);
 console.log(`  source: ${engineDir}`);
-console.log(`  output: ${outputBin}`);
+console.log(`  output: ${outputDir}`);
 
-const build = spawnSync("go", ["build", "-C", rootDir, "-o", outputBin, "./cmd/brique"], {
-  stdio: "inherit",
-});
-
-if (build.status !== 0) {
-  process.exit(build.status ?? 1);
+for (const [label, output, packagePath] of [
+  ["Brique Engine", outputBin, "./cmd/brique"],
+  ["brique-sec", securityBin, "./cmd/brique-sec"],
+  ["brique-launcher", launcherBin, "./cmd/brique-launcher"],
+  ["brique-web", webHostBin, "./cmd/brique-web"],
+  ["brique-browser-host", browserHostBin, "./cmd/brique-browser-host"],
+]) {
+  console.log(`Building ${label}...`);
+  const result = spawnSync("go", goBuildArgs(output, packagePath), { stdio: "inherit", env: goEnvironment });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (target || process.platform !== "win32") chmodSync(output, 0o755);
 }
-
-console.log("Building brique-sec...");
-const buildSecurity = spawnSync("go", ["build", "-C", rootDir, "-o", securityBin, "./cmd/brique-sec"], {
-  stdio: "inherit",
-});
-
-if (buildSecurity.status !== 0) {
-  process.exit(buildSecurity.status ?? 1);
-}
-
-console.log("Building brique-launcher...");
-const buildLauncher = spawnSync("go", ["build", "-C", rootDir, "-o", launcherBin, "./cmd/brique-launcher"], {
-  stdio: "inherit",
-});
-
-if (buildLauncher.status !== 0) {
-  process.exit(buildLauncher.status ?? 1);
-}
-
-console.log("Building brique-web...");
-const buildWebHost = spawnSync("go", ["build", "-C", rootDir, "-o", webHostBin, "./cmd/brique-web"], {
-  stdio: "inherit",
-});
-
-if (buildWebHost.status !== 0) {
-  process.exit(buildWebHost.status ?? 1);
-}
-
-console.log("Building brique-browser-host...");
-const buildBrowserHost = spawnSync("go", ["build", "-C", rootDir, "-o", browserHostBin, "./cmd/brique-browser-host"], {
-  stdio: "inherit",
-});
-
-if (buildBrowserHost.status !== 0) {
-  process.exit(buildBrowserHost.status ?? 1);
-}
-
-if (process.platform !== "win32") {
-  chmodSync(outputBin, 0o755);
-  chmodSync(securityBin, 0o755);
-  chmodSync(launcherBin, 0o755);
-  chmodSync(webHostBin, 0o755);
-  chmodSync(browserHostBin, 0o755);
-}
+if (!target) writeFileSync(path.join(outputDir, "brique-launcher.png"), iconPng());
 
 console.log(`Brique binary ready: ${outputBin}`);
 console.log(`brique-sec ready: ${securityBin}`);

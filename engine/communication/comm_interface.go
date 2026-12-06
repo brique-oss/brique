@@ -145,6 +145,7 @@ type signedExternalIngressItem struct {
 	RemoteInstanceID string
 	RemoteKeyID      string
 	Envelope         []byte
+	fileAction       *intentionFileAction
 }
 
 type wrapperInterfaceEgressItem struct {

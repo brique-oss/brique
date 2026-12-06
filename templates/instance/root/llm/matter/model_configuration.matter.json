@@ -1,0 +1,17 @@
+{
+  "brique": {
+    "kind": "matter",
+    "substance_mode": "brique",
+    "substance_type": "text",
+    "revision": 1
+  },
+  "objective": {
+    "name": "model_configuration",
+    "description": "Default provider and model levels configured for this instance."
+  },
+  "functional": {
+    "format": "json",
+    "schema_ref": "/root/llm/schema/model_configuration"
+  },
+  "subjective": {}
+}

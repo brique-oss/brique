@@ -96,6 +96,28 @@ func TestPublicWebSinkAdmitsAndReturnsOnlyToItsExactChannel(t *testing.T) {
 		t.Fatal("public response escaped its exact channel/UI binding")
 	}
 
+	ownerIngress := make(chan junction.Delivery, 1)
+	world.registry.Register(shared.RootContextID, ownerIngress, "")
+	child := &CommLoop{frame: &junction.ContextRegistry{CtxId: "/root/catalog", CtxCommReg: world.registry},
+		done: make(chan struct{})}
+	child.frame.SetLocalAuthority(junction.MustLocalAuthority("context:/root/catalog"))
+	child.routeEgress(response)
+	select {
+	case delivery := <-ownerIngress:
+		forwarded, _ := delivery.Message()
+		world.loop.routeIngress(forwarded, EndpointInnerCtx, "", delivery)
+	default:
+		t.Fatal("child Context failed to forward the response to the channel owner")
+	}
+	select {
+	case payload := <-returned:
+		if err := json.Unmarshal(payload, &decoded); err != nil || decoded.Response.From.Context != "/root/catalog" {
+			t.Fatalf("public response lost the child Context: %+v, %v", decoded, err)
+		}
+	default:
+		t.Fatal("public channel did not receive the forwarded response")
+	}
+
 	enabled = false
 	if err := sink.Message(channelID, "root", payload); !errors.Is(err, ErrPublicWebSink) {
 		t.Fatalf("message after policy revocation = %v", err)

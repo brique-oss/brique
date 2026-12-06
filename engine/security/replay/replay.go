@@ -132,13 +132,20 @@ func (ledger *Ledger) compact(replacement *os.File, install func() error, drop f
 		return 0, fmt.Errorf("replacement replay journal must be a distinct empty regular file")
 	}
 
-	keys := make([]Key, 0, len(ledger.entries))
+	keys := make([]Key, 0, len(ledger.entries)+len(ledger.remembered))
 	var dropped []Key
+	dropping := make(map[Key]bool)
 	for key, entry := range ledger.entries {
 		if drop != nil && drop(entry) {
 			dropped = append(dropped, key)
-			continue
+			if !ledger.shouldRemember(entry) {
+				continue
+			}
+			dropping[key] = true
 		}
+		keys = append(keys, key)
+	}
+	for key := range ledger.remembered {
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool {
@@ -152,8 +159,17 @@ func (ledger *Ledger) compact(replacement *os.File, install func() error, drop f
 	})
 	var compactedSize int64
 	for _, key := range keys {
-		record := recordFromEntry(ledger.entries[key])
-		record.Operation = operationCheckpoint
+		hash, remembered := ledger.remembered[key]
+		var record journalRecord
+		switch {
+		case remembered:
+			record = rememberRecord(key, hash)
+		case dropping[key]:
+			record = rememberRecord(key, ledger.entries[key].RequestHash)
+		default:
+			record = recordFromEntry(ledger.entries[key])
+			record.Operation = operationCheckpoint
+		}
 		framed, err := frameRecord(record)
 		if err != nil {
 			return 0, err
@@ -181,7 +197,11 @@ func (ledger *Ledger) compact(replacement *os.File, install func() error, drop f
 	ledger.unsynced = false
 	ledger.journalSize = compactedSize
 	for _, key := range dropped {
-		ledger.cachedBytes -= cachedSize(ledger.entries[key])
+		entry := ledger.entries[key]
+		if ledger.shouldRemember(entry) {
+			ledger.remembered[key] = entry.RequestHash
+		}
+		ledger.cachedBytes -= cachedSize(entry)
 		ledger.remove(key)
 	}
 	_ = oldFile.Close()
@@ -196,6 +216,7 @@ type Entry struct {
 	RetainUntil      time.Time
 	LatestRunning    []byte
 	TerminalEnvelope []byte
+	refusalOnly      bool
 }
 
 func (entry Entry) clone() Entry {
@@ -231,16 +252,20 @@ func DefaultLimits() Limits {
 }
 
 type Ledger struct {
-	mu           sync.Mutex
-	file         *os.File
-	limits       Limits
-	entries      map[Key]Entry
-	journalSize  int64
-	perPrincipal map[string]int // entries held by each principal
-	cachedBytes  int64
-	failed       error
-	closed       bool
-	syncFile     func() error
+	mu      sync.Mutex
+	file    *os.File
+	limits  Limits
+	entries map[Key]Entry
+	// Historical admissions retain only the identifier and signed hash. They
+	// are charged to the journal byte limit, outside the live request quotas.
+	remembered       map[Key]string
+	keepIntentionIDs bool
+	journalSize      int64
+	perPrincipal     map[string]int // entries held by each principal
+	cachedBytes      int64
+	failed           error
+	closed           bool
+	syncFile         func() error
 	// unsynced is true while the journal holds records that were written but not yet
 	// synchronized: the transitions that follow a reservation. A reservation is never
 	// acknowledged before its synchronization, and one synchronization persists every
@@ -249,6 +274,27 @@ type Ledger struct {
 }
 
 func Open(file *os.File, limits Limits) (*Ledger, error) {
+	return open(file, limits, true)
+}
+
+// OpenKeepingIntentionIDs keeps compact proofs after HTTP replay and response
+// caching expire. A later file can carry the identifier of an HTTP admission.
+func OpenKeepingIntentionIDs(file *os.File, limits Limits) (*Ledger, error) {
+	ledger, err := Open(file, limits)
+	if err != nil {
+		return nil, err
+	}
+	ledger.keepIntentionIDs = true
+	return ledger, nil
+}
+
+// VerifyJournal checks a cold journal without truncating or publishing it.
+func VerifyJournal(file *os.File, limits Limits) error {
+	_, err := open(file, limits, false)
+	return err
+}
+
+func open(file *os.File, limits Limits, repairTail bool) (*Ledger, error) {
 	if file == nil {
 		return nil, fmt.Errorf("replay journal file is required")
 	}
@@ -262,8 +308,8 @@ func Open(file *os.File, limits Limits) (*Ledger, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("replay journal is not a regular file")
 	}
-	ledger := &Ledger{file: file, limits: limits, entries: make(map[Key]Entry), perPrincipal: make(map[string]int), syncFile: file.Sync}
-	if err := ledger.recover(); err != nil {
+	ledger := &Ledger{file: file, limits: limits, entries: make(map[Key]Entry), remembered: make(map[Key]string), perPrincipal: make(map[string]int), syncFile: file.Sync}
+	if err := ledger.recover(repairTail); err != nil {
 		return nil, err
 	}
 	return ledger, nil
@@ -298,6 +344,7 @@ type reserveRequest struct {
 	requestHash string
 	expiresAt   time.Time
 	retainUntil time.Time
+	refusalOnly bool
 }
 
 type reserveResult struct {
@@ -339,6 +386,11 @@ func (ledger *Ledger) reserveBatch(requests []reserveRequest) []reserveResult {
 		if !found {
 			existing, found = ledger.entries[request.key]
 		}
+		if !found {
+			if hash, remembered := ledger.remembered[request.key]; remembered {
+				existing, found = Entry{Key: request.key, RequestHash: hash, State: StateOutcomeUnknown}, true
+			}
+		}
 		if found {
 			kind := ReservationDuplicate
 			if existing.RequestHash != request.requestHash {
@@ -358,6 +410,7 @@ func (ledger *Ledger) reserveBatch(requests []reserveRequest) []reserveResult {
 		entry := Entry{
 			Key: request.key, RequestHash: request.requestHash, State: StateReserved,
 			ExpiresAt: request.expiresAt.UTC(), RetainUntil: request.retainUntil.UTC(),
+			refusalOnly: request.refusalOnly,
 		}
 		if err := ledger.appendRecord(recordFromEntry(entry)); err != nil {
 			results[index].err = err
@@ -443,14 +496,24 @@ func (ledger *Ledger) PurgeExpired(now time.Time) (int, error) {
 			continue
 		}
 		record := journalRecord{Format: journalFormat, Version: journalVersion, Operation: operationDelete, keyFields: keyFieldsFrom(key)}
+		if ledger.shouldRemember(entry) {
+			record = rememberRecord(key, entry.RequestHash)
+		}
 		if err := ledger.appendDurable(record); err != nil {
 			return removed, err
+		}
+		if ledger.shouldRemember(entry) {
+			ledger.remembered[key] = entry.RequestHash
 		}
 		ledger.cachedBytes -= cachedSize(entry)
 		ledger.remove(key)
 		removed++
 	}
 	return removed, nil
+}
+
+func (ledger *Ledger) shouldRemember(entry Entry) bool {
+	return ledger.keepIntentionIDs && !entry.refusalOnly
 }
 
 func (ledger *Ledger) transition(key Key, requestHash string, next State, envelope []byte) error {

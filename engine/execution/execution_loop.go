@@ -207,8 +207,10 @@ type ExecutionLoop struct {
 // - Reuses `frame.Wrappers` when already allocated and overwrites entries for configured wrapper names.
 
 func NewExecutionLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *ExecutionLoop {
-	cfg := ParseExecutionCfg(engineCfg)
+	return newExecutionLoop(frame, ParseExecutionCfg(engineCfg))
+}
 
+func newExecutionLoop(frame *junction.ContextRegistry, cfg ExecutionCfg) *ExecutionLoop {
 	l := &ExecutionLoop{
 		frame:            frame,
 		cfg:              cfg,
@@ -1481,6 +1483,13 @@ func (l *ExecutionLoop) runUserJobAuthorized(msg circulation.Message, source ...
 	// readiness of the wrapper this context owns is this context's concern;
 	// once ready, the original message is relayed to Comm unchanged.
 	if wrapperName := shared.WrapperNameFrom(string(in.To.Context)); wrapperName != "" {
+		if prepared := preparedInventory(l.frame); prepared != nil &&
+			!prepared.AllowsTransportBinding(wrapperName, string(l.frame.CtxId), string(in.To.Context), in.To.Cap) {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
+				map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured},
+				"relayed capacity binding is not in the prepared wrapper inventory"))
+			return
+		}
 		if abort := l.ensureWrapperReady(wrapperName, in); abort {
 			return
 		}
@@ -1667,6 +1676,15 @@ func (l *ExecutionLoop) resolveIn(in circulation.Intention) (string, CapEntry, b
 	entry, ok := l.getCapEntry(cap)
 	if !ok {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid, map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap}, "capacity is unknown"))
+		return "", CapEntry{}, true
+	}
+
+	if prepared := preparedInventory(l.frame); prepared != nil &&
+		(entry.Kind == "compiled" || entry.Kind == "interpreted") &&
+		!prepared.AllowsBinding(entry.Wrapper, entry.Kind, string(l.frame.CtxId), cap) {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured},
+			"capacity binding is not in the prepared wrapper inventory"))
 		return "", CapEntry{}, true
 	}
 

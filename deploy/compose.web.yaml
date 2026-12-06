@@ -1,0 +1,10 @@
+services:
+  brique:
+    environment:
+      BRIQUE_PUBLICATION_DIR: "${BRIQUE_PUBLICATION_DIR:?Set BRIQUE_PUBLICATION_DIR to the prebuilt publication directory}"
+    volumes:
+      - type: bind
+        source: "${BRIQUE_PUBLICATION_DIR}"
+        target: /var/lib/brique/publication
+        read_only: true
+        bind: {create_host_path: false}

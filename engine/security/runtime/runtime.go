@@ -38,9 +38,8 @@ var (
 	interfaceNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
 )
 
-// Peer is how a principal is reached: the audience its messages are addressed to, the local
-// adapter that carries them, and either one Target or several named Endpoints (machines), each
-// with the keys of the principal that live on it.
+// Peer binds a principal to its audience. Network peers also have an adapter
+// and either one target or several named endpoints. File-only peers have neither.
 type Peer struct {
 	PrincipalID        string               `json:"principal_id"`
 	AudienceInstanceID string               `json:"audience_instance_id"`
@@ -55,11 +54,31 @@ func (peer Peer) Machines() []trust.PeerEndpoint {
 	if len(peer.Endpoints) > 0 {
 		return peer.Endpoints
 	}
+	if peer.Target == "" {
+		return nil
+	}
 	return []trust.PeerEndpoint{{Target: peer.Target}}
 }
 
+// ForEndpoint resolves the audience and adapter of a selected machine.
+func (peer Peer) ForEndpoint(endpoint trust.PeerEndpoint) Peer {
+	if endpoint.AudienceInstanceID != "" {
+		peer.AudienceInstanceID = endpoint.AudienceInstanceID
+	}
+	if endpoint.Interface != "" {
+		peer.Interface = endpoint.Interface
+	}
+	return peer
+}
+
 func (peer Peer) validTransport() bool {
-	if !validIdentifier(peer.PrincipalID) || !validIdentifier(peer.AudienceInstanceID) || !validInterfaceName(peer.Interface) {
+	if !validIdentifier(peer.PrincipalID) || !validIdentifier(peer.AudienceInstanceID) {
+		return false
+	}
+	if peer.Interface == "" {
+		return peer.Target == "" && len(peer.Endpoints) == 0
+	}
+	if !validInterfaceName(peer.Interface) {
 		return false
 	}
 	if len(peer.Endpoints) == 0 {
@@ -70,7 +89,9 @@ func (peer Peer) validTransport() bool {
 	}
 	names := make(map[string]struct{}, len(peer.Endpoints))
 	for _, endpoint := range peer.Endpoints {
-		if !validIdentifier(endpoint.Name) || !validHTTPSBase(endpoint.Target) || len(endpoint.KeyIDs) == 0 {
+		route := peer.ForEndpoint(endpoint)
+		if !validIdentifier(endpoint.Name) || !validHTTPSBase(endpoint.Target) || len(endpoint.KeyIDs) == 0 ||
+			!validIdentifier(route.AudienceInstanceID) || !validInterfaceName(route.Interface) {
 			return false
 		}
 		if _, duplicate := names[endpoint.Name]; duplicate {
@@ -83,14 +104,14 @@ func (peer Peer) validTransport() bool {
 
 type PeerDirectory struct {
 	byPrincipal map[string]Peer
+	byAudience  map[string]string
 }
 
 func NewPeerDirectory(peers []Peer) (*PeerDirectory, error) {
 	if peers == nil || len(peers) > 1024 {
 		return nil, fmt.Errorf("external peer inventory must be present and bounded")
 	}
-	directory := &PeerDirectory{byPrincipal: make(map[string]Peer, len(peers))}
-	audiences := make(map[string]string, len(peers))
+	directory := &PeerDirectory{byPrincipal: make(map[string]Peer, len(peers)), byAudience: make(map[string]string, len(peers))}
 	for _, peer := range peers {
 		if !peer.validTransport() {
 			return nil, fmt.Errorf("invalid external peer")
@@ -98,10 +119,17 @@ func NewPeerDirectory(peers []Peer) (*PeerDirectory, error) {
 		if _, duplicate := directory.byPrincipal[peer.PrincipalID]; duplicate {
 			return nil, fmt.Errorf("duplicate external peer principal")
 		}
-		if owner, duplicate := audiences[peer.AudienceInstanceID]; duplicate && owner != peer.PrincipalID {
-			return nil, fmt.Errorf("external audience is bound to multiple principals")
+		machines := peer.Machines()
+		if len(machines) == 0 {
+			machines = []trust.PeerEndpoint{{}}
 		}
-		audiences[peer.AudienceInstanceID] = peer.PrincipalID
+		for _, machine := range machines {
+			audience := peer.ForEndpoint(machine).AudienceInstanceID
+			if owner, duplicate := directory.byAudience[audience]; duplicate && owner != peer.PrincipalID {
+				return nil, fmt.Errorf("external audience is bound to multiple principals")
+			}
+			directory.byAudience[audience] = peer.PrincipalID
+		}
 		directory.byPrincipal[peer.PrincipalID] = peer
 	}
 	return directory, nil
@@ -170,7 +198,7 @@ type Destination struct {
 func (runtime *Runtime) Destination(principalID, machine string, at time.Time) (Destination, error) {
 	peer, found := runtime.peers.Lookup(principalID)
 	snapshot := runtime.trust.Active()
-	if !found || snapshot == nil {
+	if !found || peer.Interface == "" || snapshot == nil {
 		return Destination{}, fmt.Errorf("external peer is not configured")
 	}
 	keys := snapshot.ActiveKeys(principalID, at)
@@ -180,22 +208,39 @@ func (runtime *Runtime) Destination(principalID, machine string, at time.Time) (
 				continue
 			}
 			if livesOn(endpoint, key.KeyID) {
-				return Destination{Peer: peer, Endpoint: endpoint, Key: key}, nil
+				return Destination{Peer: peer.ForEndpoint(endpoint), Endpoint: endpoint, Key: key}, nil
 			}
 		}
 	}
 	return Destination{}, fmt.Errorf("external peer has no usable key there")
 }
 
+// FileDestination resolves a recipient without requiring a network endpoint.
+func (runtime *Runtime) FileDestination(principalID string, at time.Time) (Destination, error) {
+	peer, found := runtime.peers.Lookup(principalID)
+	snapshot := runtime.trust.Active()
+	if !found || snapshot == nil {
+		return Destination{}, fmt.Errorf("external peer is not configured")
+	}
+	if peer.Interface != "" {
+		return runtime.Destination(principalID, "", at)
+	}
+	keys := snapshot.ActiveKeys(principalID, at)
+	if len(keys) == 0 {
+		return Destination{}, fmt.Errorf("external peer has no usable key")
+	}
+	return Destination{Peer: peer, Key: keys[0]}, nil
+}
+
 // DestinationOfKey is the machine a key lives on, for the answer to a message that key signed.
 func (runtime *Runtime) DestinationOfKey(principalID, keyID string) (Peer, trust.PeerEndpoint, bool) {
 	peer, found := runtime.peers.Lookup(principalID)
-	if !found {
+	if !found || peer.Interface == "" {
 		return Peer{}, trust.PeerEndpoint{}, false
 	}
 	for _, endpoint := range peer.Machines() {
 		if livesOn(endpoint, keyID) {
-			return peer, endpoint, true
+			return peer.ForEndpoint(endpoint), endpoint, true
 		}
 	}
 	return Peer{}, trust.PeerEndpoint{}, false

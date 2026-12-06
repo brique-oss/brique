@@ -83,6 +83,30 @@ func (set *Set) Open(ctx context.Context, keyID string, binding, sealed []byte) 
 	return nil, &Error{Kind: ErrorConfiguration}
 }
 
+// OpenFile tries the active recipient key first, then the retained keys.
+// The encrypted file can therefore omit a public recipient key selector.
+func (set *Set) OpenFile(ctx context.Context, binding, sealed []byte) ([]byte, error) {
+	if active, ok := set.Active().(Opener); ok {
+		if opened, err := active.Open(ctx, binding, sealed); err == nil {
+			return opened, nil
+		}
+	}
+	for name, current := range set.signers {
+		if ctx.Err() != nil {
+			break
+		}
+		if name == set.activeName {
+			continue
+		}
+		if opener, ok := current.(Opener); ok {
+			if opened, err := opener.Open(ctx, binding, sealed); err == nil {
+				return opened, nil
+			}
+		}
+	}
+	return nil, &Error{Kind: ErrorConfiguration}
+}
+
 func (set *Set) Descriptors() []Descriptor {
 	names := make([]string, 0, len(set.signers))
 	for name := range set.signers {

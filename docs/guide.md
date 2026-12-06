@@ -792,9 +792,13 @@ git clone https://github.com/brique-oss/brique.git
 cd brique
 npm run setup
 ```
-The setup script installs dependencies, builds the software and, by default, prepares the runtime, VS Code extension and launcher shortcut. Review the intended operations without applying them with `npm run setup -- --dry-run`. To omit the extension, use `npm run setup -- --no-extension`. Start the launcher with `npm run launcher`.
+The setup script installs dependencies, builds the software and, by default, prepares the runtime, VS Code extension and launcher shortcut. Review the intended operations without applying them with `npm run setup -- --dry-run`. To omit the extension, use `npm run setup -- --no-extension`. Open the **Brique Launcher** desktop application from its shortcut or with `npm run launcher`. Closing the window leaves running instances available. **Stop supervisor** in the header shuts down the supervisor and its managed instances after confirmation. Use **Open Web UI** to open an instance's published interface in your browser.
+
+Run `npm run launcher:package` on macOS, Windows or Linux to build the desktop bundle for that machine under `runtime/desktop`. The macOS output is an application bundle. The Windows and Linux outputs are portable folders with a Launcher executable. The bundle includes the Brique runtime and instance template. On first launch the app keeps its runtime in user storage so existing instances can continue using it after an app update. **Create instance** builds the first local Web publication when the template has a Web UI. **Open Web UI** starts the instance on demand. **Republish** applies later changes to the interface. Use the source checkout to install the VS Code extension.
 
 #### Choose an installation mode.
+
+In the Launcher, **Create instance → Brique template** makes a new copy. To initialize a checkout you already have, choose **Create instance → Existing folder** and select the folder containing `root/context.json`. Activation works in place and runs the same local security, environment, wrapper and Web publication setup as creation from the template. An identity already assigned in `security/access.json` is kept. Use **Add existing** to register an instance whose setup is already complete, including an instance that is running.
 
 The following are alternatives to the complete setup, not additional compulsory steps.
 
@@ -815,7 +819,7 @@ The runtime package includes compatible binaries and Spark/Pulse assets.
 
 #### Verify the installation.
 
-For a source build, verify that `bin/brique`, `bin/brique-sec`, `bin/brique-launcher`, `bin/brique-web` and `bin/brique-browser-host` exist. For a runtime package, check the successful `runtime inspect` result. For the editor, check that the Brique commands appear in VS Code. A binary existing is not proof that an instance is ready.
+For a source build, verify that `bin/brique`, `bin/brique-sec`, `bin/brique-launcher`, `bin/brique-web` and `bin/brique-browser-host` exist. For a runtime package, check the successful `runtime inspect` result. Open an instance from the Launcher and verify that BriqueEditor displays its root Context. For the VS Code host, also check that the Brique commands are available.
 
 ### Bring a world into operation
 
@@ -826,7 +830,15 @@ For a source build, verify that `bin/brique`, `bin/brique-sec`, `bin/brique-laun
   <img alt="Copying the template creates an independent architectural world." src="assets/readme/03-enter/q01-create.svg">
 </picture>
 
-In the Launcher, use **Create an instance** with a name and a parent folder, then start the new instance from the list. In VS Code, **Brique: New Instance** copies the template into a new empty destination folder. Open its `root/context.json` with **Brique: Open Context**, or use **Brique: Open Workspace Context** from the appropriate workspace.
+In the Launcher, use **Create an instance** with a name and a parent folder. Select the instance and choose **Electron** to open BriqueEditor as a standalone application. The Launcher starts the instance when needed and the editor attaches to its running engine. Closing the editor leaves the engine running. Open source files and folders through the operating system. Setup can prepare Electron independently with `npm run setup -- --no-extension`.
+
+Choose **VS Code** to open the same BriqueEditor inside the instance’s project folder and start MCP Architect. The installed extension opens the root Context in the trusted workspace and attaches to the running engine. Architect gives its connected client full access to the instance. The Launcher checks the MCP connection and shows its URL. Connect your VS Code agent to that HTTP URL using its MCP configuration. For simultaneous instances, give each Architect wrapper separate addresses in its MCP Context.
+
+Both hosts load the same `BriqueEditorRoot` and use Pulse over the instance’s local UI route. Opening either host hands that route to its newest connection. Electron isolates Context projections from the editor’s native file and trace operations.
+
+Use **Open Web UI** to visit the running instance's published interface. Open the **BriqueSec** mode to choose a principal, see its permissions, add a permission or test a request against the policy source. **Identity** shows the public keys. **Policy** opens the source and reviews changes. Applying a reviewed policy installs the generation through BriqueSec and requests a reload. BriqueSec reports the result and the change still to be adopted, when applicable.
+
+In VS Code, **Brique: New Instance** copies the template into a new empty destination folder. Open its `root/context.json` with **Brique: Open Context**, or use **Brique: Open Workspace Context** from the appropriate workspace.
 
 From a POSIX terminal, choose a new destination:
 
@@ -939,8 +951,8 @@ For a new instance without an identity, establish one (choose a unique local ins
 ```bash
 ./bin/brique-sec --root "$INSTANCE/root" init --instance brique-demo
 ./bin/brique-sec --root "$INSTANCE/root" secret add anthropic
-./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_python
 ./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_rust
+./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_python
 ./bin/brique-sec --root "$INSTANCE/root" diff
 ./bin/brique-sec --root "$INSTANCE/root" apply --reload
 ./bin/brique-sec --root "$INSTANCE/root" secret list
@@ -1071,7 +1083,9 @@ The vocabulary is a filtered, enrichable projection, not the complete meaning in
   }
 }
 ```
-`meaning.query` supports EQ, LIKE and EXISTS, combines filters with AND, and supports pagination. Invalid filters may be silently ignored: check their syntax and inspect returned matches. `strict` scopes to exactly one Context; `subtree` includes descendants. Both query families are root-only. Empty results are not proof that no possibility exists.
+`meaning.query` combines filters with AND. `EQ` takes text, a list of texts, or a scalar JSON number. `LIKE` matches text patterns, `EXISTS` tests path presence, and `LT`, `LTE`, `GT` and `GTE` compare scalar numbers. Set `not: true` to invert a whole filter. A malformed filter returns `invalid` with its zero-based index. `strict` scopes to exactly one Context and `subtree` includes descendants.
+
+Set `order_by: "number"` and give an `order_path` to page over elements with a numeric scalar at that path. `order_direction` accepts `asc` (the default) and `desc`. Equal values are ordered by Context, element type and name. The engine applies external read rights before counting positions in a page.
 
 #### Retrieve what an element actually expresses.
 
@@ -1459,7 +1473,7 @@ The `/root/agentic/requirement` Context exposes `requirement.prepare` and `requi
   <img alt="External requests must pass admission before governed effects." src="assets/readme/04-operate/y01-boundary.svg">
 </picture>
 
-The engine and its OS account, protected security directory, operator and unrestricted wrappers are trusted. Ordinary local interfaces run with local Context authority; network exposure and origin controls matter. Native code accessing files directly is not mediated. There is no authentication of people in this version. Signed external traffic uses the root HTTPS outerCtx interface; absent security configuration, this external boundary is closed.
+The engine and its OS account, protected security directory, operator and unrestricted wrappers are trusted. Ordinary local interfaces run with local Context authority. Their network exposure and origin controls matter. Native code accessing files directly is not mediated. There is no authentication of people in this version. Signed external Intentions pass through the root security boundary whether they arrive over HTTPS or by file.
 
 #### Identity is distinct from authority.
 
@@ -1559,6 +1573,12 @@ git commit -m "Mount shared Context as a submodule"
 
 Use `@ext_alice:/root/tools` for a registered remote principal; a machine-specific address may use `@ext_alice~desk:/root/tools`. The receiving instance decides authority. A remote address does not itself grant rights. The same Intention model applies while external transport handles authentication and correlation.
 
+For an explicit file exchange, use `intention.export` with the recipient's principal name and
+`intention.import` on the receiving instance. A peer can be registered with a public key and an
+instance identifier alone. The export encrypts the signed envelope, including the sender identifier,
+to the recipient. The receiver opens it locally and applies the same admission policy as on HTTPS.
+The Intention travels without waiting for a Response. [Intention file protocol](../engine/SECURITY.md#610-intention-files)
+
 #### Discover and act across instances.
 
 A Matter Pilot lists peers in its `remote_instances` definition. These peers must also be configured, reachable and authorized. A restricted local wrapper needs a `send` grant for the peer. The receiving instance applies its own policy to the resulting request.
@@ -1586,7 +1606,8 @@ sec() { ./bin/brique-sec --root "$INSTANCE/root" "$@"; }
 sec tls init --host mysite.example --addr 0.0.0.0:8443
 sec key show
 sec tls show
-sec tls trust alice-cert.pem
+sec tls inspect alice-cert.pem
+sec tls trust alice-cert.pem --fingerprint "$ALICE_CERT_FINGERPRINT"
 sec principal add alice --kind instance --key "$ALICE_PUBLIC_KEY"
 sec grant add alice call '/root/tools#capacity:echo'
 sec peer add alice --audience "$ALICE_INSTANCE_NAME" --interface outerCtx --target https://alice.example:8443/brique

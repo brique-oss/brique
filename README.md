@@ -15,7 +15,7 @@ Brique is an open-source framework for executable architecture. It lets humans, 
 
 Imagine a music production world with separate **Mastering** and **Publication** Contexts nested under the same responsibility. The Mastering Context holds an audio mix as a **Matter** and offers a **Capacity** to normalize it. The Capacity's contract says what it accepts, returns and may change.
 
-**A flow traverses a structure.** An **Intention** to prepare a master can mobilize normalization in Mastering, then a format check in Publication. The flow brings the two responsibilities together while each Capacity stays in its own Context.
+An **Intention** to prepare a master can mobilize normalization in Mastering, then a format check in Publication. The flow brings the two responsibilities together while each Capacity stays in its own Context.
 
 **Documents** preserve understanding and decisions, **Schemas** describe representations, and **Structures** organize existing Matters. Elements can be qualified by meaning, so an actor can discover a resource without knowing its name or where it lives.
 
@@ -23,7 +23,7 @@ The Go engine routes Intentions and executes compositions. Wrappers connect Capa
 
 ## Work with a Brique instance
 
-**BriqueEditor**, supplied as a VS Code extension, lets you navigate Contexts, search by meaning, inspect elements and contracts, follow Capacity compositions, and operate a running instance. External clients can discover resources and address Capacities through MCP. The **Launcher** creates and supervises instances, and authorized instances can exchange Intentions over signed HTTPS.
+**BriqueEditor**, supplied as a VS Code extension or standalone app, lets you navigate Contexts, search by meaning, inspect elements and contracts, follow Capacity compositions, and operate a running instance. External clients can discover resources and address Capacities through MCP. The **Launcher** creates and supervises instances, and authorized instances can exchange Intentions over signed HTTPS.
 
 ## Situated and distributed cognition
 

@@ -196,6 +196,17 @@ func TestEachFailureNamesItsStepAndCode(t *testing.T) {
 		expectFailure(t, Run(context.Background(), baseInput(ca, "https://"+address)),
 			connectiondiagnosis.StepTLS, connectiondiagnosis.CodeUnknownAuthority)
 	})
+	t.Run("peer that offers only TLS 1.2", func(t *testing.T) {
+		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{loopbackCert(t, ca)}, MaxVersion: tls.VersionTLS12})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(healthy), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(func() { _ = server.Close() })
+		expectFailure(t, Run(context.Background(), baseInput(ca, "https://"+listener.Addr().String())),
+			connectiondiagnosis.StepTLS, connectiondiagnosis.CodeTLSVersionUnsupported)
+	})
 	t.Run("proxy answers 502", func(t *testing.T) {
 		address := serve(t, loopbackCert(t, ca), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
 		expectFailure(t, Run(context.Background(), baseInput(ca, "https://"+address)),

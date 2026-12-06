@@ -60,6 +60,7 @@ type Options struct {
 	// layout where everything lives under SecurityDirectory.
 	PolicyDirectory         string
 	InitialGeneration       string
+	ExpectedMessageKeyID    string
 	PolicyID                string
 	AllowedOwnerUIDs        []uint32
 	RequireReadOnlyKeyFiles bool
@@ -107,11 +108,27 @@ func Start(options Options, catalog trust.Catalog, registry *junction.ContextCom
 		return nil, err
 	}
 	generation := options.InitialGeneration
+	var request activation.Request
+	var requested bool
+	if options.ExpectedMessageKeyID != "" {
+		request, requested, err = activation.ReadRequest(options.SecurityDirectory, options.AllowedOwnerUIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A deployment whose signing key was rotated starts on its durable generation, still signed by the previous
+	// key, with the rotation requested: the pin names the requested generation's key, so it is checked when that
+	// generation is adopted, before readiness (Reload), not on the generation being left.
+	pinDeferred := found && requested && request.Generation != state.ActiveGeneration
+	requested = requested && !found
 	chosen := false
 	if generation == "" && !found {
 		// A machine that never ran this instance starts from the newest generation it finds;
 		// the signature and the trust anchor decide whether it is valid.
 		generation = newestGeneration(options.policyBase())
+		if requested {
+			generation = request.Generation
+		}
 		chosen = generation != ""
 	}
 	if found {
@@ -124,7 +141,11 @@ func Start(options Options, catalog trust.Catalog, registry *junction.ContextCom
 		return nil, fmt.Errorf("initial security generation is required")
 	}
 
-	bootstrapCandidate, decoded, err := loadGeneration(options, generation)
+	pin := options.ExpectedMessageKeyID
+	if pinDeferred {
+		pin = ""
+	}
+	bootstrapCandidate, decoded, err := loadGeneration(options, generation, pin)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +157,9 @@ func Start(options Options, catalog trust.Catalog, registry *junction.ContextCom
 	}()
 	if bootstrapCandidate.InstanceID() != decoded.InstanceID() || decoded.PolicyID() != options.PolicyID {
 		return nil, fmt.Errorf("bootstrap and trust policy binding mismatch")
+	}
+	if requested && (request.Generation != generation || request.PolicyHash != decoded.PolicyHash()) {
+		return nil, errors.New("initial security policy differs from the requested generation")
 	}
 	trustRuntime, err := trust.NewRuntime(decoded.InstanceID(), decoded.PolicyID())
 	if err != nil {
@@ -238,6 +262,13 @@ func (manager *Manager) Runtime() *securityruntime.Runtime {
 func (manager *Manager) Reload(catalog trust.Catalog) error {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
+	if manager.options.ExpectedMessageKeyID != "" {
+		return manager.activateRequested(catalog)
+	}
+	return manager.reload(catalog, nil)
+}
+
+func (manager *Manager) reload(catalog trust.Catalog, expected *activation.Request) error {
 	if manager.closed || manager.active == nil {
 		return fmt.Errorf("security manager cannot reload")
 	}
@@ -261,7 +292,16 @@ func (manager *Manager) Reload(catalog trust.Catalog) error {
 	if err != nil {
 		return err
 	}
-	bootstrapCandidate, verified, err := loadGeneration(manager.options, generation)
+	if expected != nil && (generation != expected.Generation || decoded.PolicyHash() != expected.PolicyHash) {
+		return errors.New("next security policy differs from the requested generation")
+	}
+	// Only the generation a request names carries the pinned key; the generations crossed on the way to it are
+	// signed by keys the deployment has since left.
+	pin := ""
+	if expected != nil {
+		pin = manager.options.ExpectedMessageKeyID
+	}
+	bootstrapCandidate, verified, err := loadGeneration(manager.options, generation, pin)
 	if err != nil {
 		return err
 	}
@@ -404,7 +444,7 @@ func (manager *Manager) findSuccessor(catalog trust.Catalog) (string, *trust.Dec
 	return matches[0].generation, matches[0].decoded, nil
 }
 
-func loadGeneration(options Options, generation string) (*bootstrap.Candidate, *trust.DecodeResult, error) {
+func loadGeneration(options Options, generation, expectedMessageKeyID string) (*bootstrap.Candidate, *trust.DecodeResult, error) {
 	candidate, err := bootstrap.Load(bootstrap.Options{
 		SecurityDirectory: options.SecurityDirectory,
 		BootstrapFile:     bootstrapFileFor(options, generation),
@@ -413,6 +453,10 @@ func loadGeneration(options Options, generation string) (*bootstrap.Candidate, *
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if expectedMessageKeyID != "" && candidate.Signers().Active().Descriptor().KeyID != expectedMessageKeyID {
+		_ = candidate.Close()
+		return nil, nil, errors.New("security signing identity differs from the deployment fingerprint")
 	}
 	content, err := readPolicyEnvelope(options, generation)
 	if err != nil {
@@ -448,7 +492,7 @@ func openReplay(options Options) (*replay.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open protected replay journal")
 	}
-	ledger, err := replay.Open(file, options.ReplayLimits)
+	ledger, err := replay.OpenKeepingIntentionIDs(file, options.ReplayLimits)
 	if err != nil {
 		_ = file.Close()
 		return nil, err

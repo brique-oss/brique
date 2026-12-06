@@ -40,7 +40,7 @@ class SharedVectors(unittest.TestCase):
 
     def test_responses(self):
         def normalize(c):
-            extra = [c["native_tools"]] if c["provider"] == "anthropic" else []
+            extra = [c["native_tools"]] if c["provider"] == "anthropic" else ([c["provider"]] if c["provider"] in ("mistral", "scaleway") else [])
             return vectors.outcome(vectors.ADAPTERS[c["provider"]]._normalize_response, c["response"], c["duration_ms"], c["format"], *extra)
         self.check("normalize", normalize)
 

@@ -30,6 +30,7 @@ package execution
 // never silent.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -63,8 +64,9 @@ func (e *wrapperSecretError) Error() string {
 func (e *wrapperSecretError) Is(target error) bool { return target == errWrapperSecret }
 
 var (
-	secretNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
-	secretEnvPattern  = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
+	secretNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+	secretEnvPattern    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
+	secretPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,30}-$`)
 )
 
 // wrapperSecretEnv resolves the secrets a wrapper declares into environment variables. It
@@ -75,11 +77,15 @@ var (
 // a reload publishes a new runtime.
 func (l *ExecutionLoop) wrapperSecretEnv(cfg WrapperRuntimeCfg) (map[string]string, error) {
 	needs := cfg.Run.Secrets
-	if len(needs) == 0 {
+	prefix := cfg.Run.SecretPrefix
+	if len(needs) == 0 && prefix == "" {
 		return nil, nil
 	}
 	refuse := func(secret, format string, args ...any) error {
 		return &wrapperSecretError{wrapper: cfg.Name, secret: secret, reason: fmt.Sprintf(format, args...)}
+	}
+	if prefix != "" && !secretPrefixPattern.MatchString(prefix) {
+		return nil, refuse("", "invalid secret namespace")
 	}
 
 	// The declaration: what cannot be used is refused, never ignored.
@@ -143,6 +149,30 @@ func (l *ExecutionLoop) wrapperSecretEnv(cfg WrapperRuntimeCfg) (map[string]stri
 		}
 		out[need.Env] = string(value)
 		protectedfile.ZeroBytes(value)
+	}
+	if prefix != "" {
+		values := make(map[string]string)
+		if machine != "" {
+			for _, name := range policy.GrantedWrapperSecrets(cfg.Name, prefix) {
+				if !secretNamePattern.MatchString(name) {
+					return nil, refuse("", "invalid secret name in the granted namespace")
+				}
+				if _, err := os.Lstat(filepath.Join(machine, shared.SecretsDir, name)); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				value, err := protectedfile.ReadProtectedFile(machine, shared.SecretsDir+"/"+name, protectedfile.ProtectedFileOptions{MaxBytes: shared.MaxSecretBytes})
+				if err != nil {
+					return nil, refuse(name, "cannot read the granted secret: %v", err)
+				}
+				values[name] = string(value)
+				protectedfile.ZeroBytes(value)
+			}
+		}
+		encoded, err := json.Marshal(values)
+		if err != nil || len(encoded) > 64<<10 {
+			return nil, refuse("", "the granted secret namespace exceeds its launch size limit")
+		}
+		out["BRIQUE_WRAPPER_SECRETS"] = string(encoded)
 	}
 	return out, nil
 }

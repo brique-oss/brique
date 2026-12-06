@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { sparkAssetsDirectory } from "../util/sparkAssets.js";
+
 import path from "path";
 import { pathToFileURL } from "url";
 
@@ -32,11 +34,9 @@ export async function resolveAdapter(
 }
 
 async function resolveReactAdapter(sparkRoot: string): Promise<ResolvedAdapter> {
-  const ReactAdapter = await import("../../pulse/adapters/react/index.js");
   const adapterDir = path.resolve(sparkRoot, "pulse", "adapters", "react");
   const adapterDistDir = path.resolve(
-    sparkRoot,
-    "dist",
+    sparkAssetsDirectory(sparkRoot),
     "pulse",
     "adapters",
     "react"
@@ -56,7 +56,6 @@ async function resolveReactAdapter(sparkRoot: string): Promise<ResolvedAdapter> 
 
   return {
     name: "react",
-    module: ReactAdapter,
     renderer: {
       entrypoint: pathToFileURL(path.join(adapterDir, "runner.ts")).href,
       importMap: {
@@ -71,7 +70,7 @@ async function resolveReactAdapter(sparkRoot: string): Promise<ResolvedAdapter> 
           path.join(adapterDistDir, "index.js")
         ).href,
         "@spark/pulse/runtime": pathToFileURL(
-          path.resolve(sparkRoot, "dist", "pulse", "runtime", "index.js")
+          path.resolve(sparkAssetsDirectory(sparkRoot), "pulse", "runtime", "index.js")
         ).href,
       },
       styleUrls: [xyflowReactStyleUrl],

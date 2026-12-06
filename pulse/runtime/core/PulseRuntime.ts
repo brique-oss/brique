@@ -15,6 +15,7 @@
  */
 
 import {
+  isIntentionMessage,
   isResponseMessage,
   type CirculationMessage,
   type Intention,
@@ -63,6 +64,7 @@ export type PulseRuntimeConfig = {
   uiName?: string;
   uiAddressPrefix?: string;
   responseTimeoutMs?: number;
+  fetchMatterLease?: typeof fetch;
   identity?: UIIntentionInput["identity"];
 };
 
@@ -122,6 +124,7 @@ export class PulseRuntime {
         this.emitIntentionAndWait(input, targetPathUI),
       sourceAddressForPath: (pathUI) => this.ui.addressForPath(pathUI),
       identity: config.identity,
+      fetchLease: config.fetchMatterLease,
     });
     this.dispatch = new DispatchEngine(
       this.subscriptions,
@@ -241,6 +244,71 @@ export class PulseRuntime {
       this.createUIIntention(input),
       input.targetPathUI
     );
+  }
+
+  /** Returns the encrypted file text for the UI to download explicitly. */
+  async exportIntentionFile(principalId: string, intention: Intention, sourcePathUI?: UIPath): Promise<string> {
+    const result = await this.requestIntentionFileAction("intention.export", {
+      principal_id: principalId,
+      intention,
+    }, sourcePathUI);
+    if (typeof result.envelope !== "object" || result.envelope === null || Array.isArray(result.envelope)) {
+      throw new Error("Missing encrypted Intention file");
+    }
+    return JSON.stringify(result.envelope);
+  }
+
+  /** Submits the dropped file text and reports local admission. */
+  async importIntentionFile(envelope: string, sourcePathUI?: UIPath): Promise<void> {
+    await this.requestIntentionFileAction("intention.import", { envelope }, sourcePathUI);
+  }
+
+  private requestIntentionFileAction(
+    action: "intention.export" | "intention.import",
+    params: Record<string, unknown>,
+    sourcePathUI?: UIPath,
+  ): Promise<Record<string, unknown>> {
+    if (this.closed) return Promise.reject(runtimeClosedError());
+    const prepared = this.prepareUIIntention({
+      to: { context: "/root", type: "communication", cap: action },
+      sourcePathUI,
+      awaitResponse: false,
+      params,
+    });
+    const transport = this.transports.get(this.transportName);
+    return new Promise((resolve, reject) => {
+      let unsubscribe: Unsubscribe = () => {};
+      const cleanup = () => {
+        unsubscribe();
+        clearTimeout(timeout);
+        this.inFlight.delete(onLoss);
+      };
+      const onLoss = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const timeout = setTimeout(() => onLoss(new Error(`Timed out waiting for ${action}`)), this.responseTimeoutMs);
+      this.inFlight.add(onLoss);
+      unsubscribe = transport.subscribe((message) => {
+        if (!isIntentionMessage(message)) return;
+        const { from, to, correlation, params: result } = message.intention;
+        if (from.context !== "/root" || from.type !== "communication" || from.cap !== "intention.file.result" ||
+            to.cap !== "intention.file.result" || correlation?.parent_intention_id !== prepared.intentionId ||
+            result?.action !== action) return;
+        cleanup();
+        if (result.ok === true) {
+          resolve(result);
+        } else {
+          reject(new Error(typeof result.reason === "string" ? result.reason : "Intention file action refused"));
+        }
+      });
+      try {
+        this.sendPrepared(prepared).catch(onLoss);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
   }
 
   async emitIntentionAndWait(

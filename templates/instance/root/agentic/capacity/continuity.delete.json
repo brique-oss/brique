@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "continuity.delete",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "continuity.delete",
@@ -116,7 +116,6 @@
           "Fails when the continuity belongs to a lineage of successions and cascade is not requested."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "Physical Matter deletion is delegated to the engine-native matter.delete capacity.",
           "Existing Matter mutations such as parent.children removal and child.parent_id clearing belong to matter.write.",
           "Existing Structure mutations belong to structure.patch.",

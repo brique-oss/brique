@@ -70,6 +70,9 @@ type runtimeTestReplay struct{ closed int }
 func (*runtimeTestReplay) Reserve(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
 	return replay.Reservation{}, nil
 }
+func (*runtimeTestReplay) ReserveRefusal(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
+	return replay.Reservation{}, nil
+}
 func (*runtimeTestReplay) MarkDispatched(replay.Key, string) error        { return nil }
 func (*runtimeTestReplay) RecordRunning(replay.Key, string, []byte) error { return nil }
 func (*runtimeTestReplay) Complete(replay.Key, string, []byte) error      { return nil }
@@ -124,6 +127,12 @@ func TestPeerDirectoryIsStrictAndImmutable(t *testing.T) {
 		}},
 		{name: "shared audience", peers: []Peer{
 			{PrincipalID: "partner-a", AudienceInstanceID: "prod-b", Interface: "secure", Target: "https://one.example"},
+			{PrincipalID: "partner-c", AudienceInstanceID: "prod-b", Interface: "secure", Target: "https://two.example"},
+		}},
+		{name: "shared endpoint audience", peers: []Peer{
+			{PrincipalID: "partner-a", AudienceInstanceID: "prod-a", Interface: "secure", Endpoints: []trust.PeerEndpoint{
+				{Name: "office", Target: "https://office.example", KeyIDs: []string{"first-key"}, AudienceInstanceID: "prod-b"},
+			}},
 			{PrincipalID: "partner-c", AudienceInstanceID: "prod-b", Interface: "secure", Target: "https://two.example"},
 		}},
 	}

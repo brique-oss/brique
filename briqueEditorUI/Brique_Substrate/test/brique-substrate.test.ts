@@ -579,7 +579,7 @@ test("targeted read.meaning resolves the requested element descriptor", () => {
 });
 
 test("native capacity catalog stays separate from Structure and is read through read.capacity", () => {
-  assert.equal(NATIVE_CAPACITIES.length, 50);
+  assert.equal(NATIVE_CAPACITIES.length, 52);
   assert.ok(NATIVE_CAPACITIES.some((capacity) => capacity.name === "matter.read" && capacity.family === "matter"));
   assert.ok(NATIVE_CAPACITIES.some((capacity) => capacity.name === "trace.inspect" && capacity.family === "reflexive"));
 
@@ -587,6 +587,11 @@ test("native capacity catalog stays separate from Structure and is read through 
   assert.equal(groups.filter((group) => group.kind === "capacity").length, 1);
   assert.equal(groups.find((group) => group.kind === "capacity")?.items.length, 0);
   assert.equal(ENGINE_CAPACITY_ITEMS.find((item) => item.name === "matter.read")?.capacitySource, "native");
+  for (const name of ["intention.export", "intention.import"]) {
+    const item = ENGINE_CAPACITY_ITEMS.find((item) => item.name === name);
+    assert.equal(item?.capacitySource, "native");
+    assert.equal(item.capacityFamily, "communication");
+  }
 
   const resolution = resolveDefaultRawReadResolution({ context: "/root/agentic", kind: "read.capacity", id: "matter.read" });
   assert.ok(resolution && "input" in resolution);

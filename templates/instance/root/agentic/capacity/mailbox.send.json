@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "mailbox.send",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "mailbox.send",
@@ -134,7 +134,6 @@
           "Fails with an identity conflict, changing nothing, when a message id is reused with a different content."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "pilot.activate resolves pilot_definition itself from continuity.pilot_ref; mailbox.send and its callers never need to know that Matter.",
           "Wake-up happens after the semantic commit point and once the mailbox entry is coherent; it is a non-blocking activation.",
           "The wrapper performs individually atomic Matter mutations; architectural behaviors delegated to another Capacity are represented explicitly below.",

@@ -33,6 +33,14 @@ test("the page of the local instance (no descriptor) is opened without any click
   assert.deepEqual(plain(toNative), [{ kind: "open", uiName: "web" }]);
 });
 
+test("the relay repeats readiness when the page world starts second", () => {
+  const { fromPage, toNative, toPage } = relay();
+  toPage.shift(); // the first announcement was posted before the simulated page listener
+  fromPage({ kind: "page-ready" });
+  assert.deepEqual(plain(toPage), [{ kind: "relay-ready" }]);
+  assert.equal(toNative.length, 0);
+});
+
 test("a page with an instance descriptor is opened without any click, with the descriptor it just provided", () => {
   const { fromPage, toNative, toPage } = relay();
   toPage.shift();

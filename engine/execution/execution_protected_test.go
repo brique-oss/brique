@@ -87,7 +87,7 @@ func TestProtected_TheSubtreeCoversDescendantsAndOnlyThem(t *testing.T) {
 		{"/root/mcp", "brique.intention", false},
 		{"/root/mcp/clientele", "call", false},
 		{"/root/llm", "infer", true},
-		{"/root/llm", "infer.anthropic", false},
+		{"/root/llm", "infer.request", false},
 		{"/root/llm/sub", "infer", false},
 	}
 	for _, c := range cases {

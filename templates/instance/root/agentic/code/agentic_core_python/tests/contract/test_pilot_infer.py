@@ -40,6 +40,31 @@ class PilotInferContract(CapacityContract):
         self.assertPayloadMatchesContract(out)
         self.assertEqual((out["output"], out["step"], out["replayed"], out["usage"]["input_tokens"]), ({"verdict": "ok", "why": "fine"}, "analyse", False, 321))
 
+    async def test_default_model_is_resolved_for_new_steps_and_reused_on_replay(self):
+        routes = []
+
+        async def resolve(port, params):
+            routes.append(params)
+            return {"provider": "fake", "model": "configured", "effort": "low"}
+
+        self.e.caps["/root/llm/infer.resolve"] = resolve
+        out = await self.infer(model={"parameters": {"max_output_tokens": 70}})
+        self.assertFalse(out["replayed"])
+        self.assertEqual(self.requests[0]["model"], "configured")
+        self.assertEqual(self.requests[0]["parameters"]["max_output_tokens"], 70)
+        self.assertEqual(self.requests[0]["requirements"]["reasoning"], "low")
+        del self.e.caps["/root/llm/infer.resolve"]
+        replay = await self.infer(model=None)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_default_replays_a_step_from_a_plan_that_used_an_explicit_model(self):
+        await self.infer()
+        replay = await self.infer(model=None)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(len(self.requests), 1)
+
     @covers("Fails when a required input is missing or malformed.")
     async def test_every_required_input_is_checked(self):
         for name, bad in (("run_id", None), ("step", ""), ("instructions", " "), ("output_schema", None), ("model", {"provider": "x"})):

@@ -125,6 +125,24 @@ func TestArchitectureImportRules(t *testing.T) {
 			rule: "the launcher, the local runtime, the bridge and the web host never import the engine core",
 			from: []string{"launcher", "localruntime", "browserbridge", "webhost"},
 			to:   engineCore,
+			// The Launcher ships apart from the runtimes it drives: each exception below is engine logic it runs with
+			// its own copy, which may differ from the runtime's. The step that removes it hands the work to the
+			// runtime's binaries (brique-sec, brique, the container launcher), as the Launcher does for the rest.
+			allowed: map[string]bool{
+				// Wrapper compilation (instance creation, deployment): removed when the runtime builds its wrappers.
+				"launcher -> execution": true,
+				// The compiled configuration style, read with the execution configuration: removed with it.
+				"launcher -> configuration": true,
+				// The model settings written while the engine is stopped: removed when an offline Matter write is a
+				// runtime command.
+				"launcher -> matter": true,
+				// The policy source and the instance layout (instance creation, the deployed policy): removed when
+				// brique-sec derives them.
+				"launcher -> security/policysrc": true,
+				"launcher -> security/hostdir":   true,
+				// Key and bootstrap file names at instance creation: removed with the policy source.
+				"launcher -> security/secadmin": true,
+			},
 		},
 		{
 			rule: "the launcher and the engine import the publication contract, never the web host server",

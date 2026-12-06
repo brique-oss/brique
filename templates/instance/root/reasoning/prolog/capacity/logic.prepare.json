@@ -71,6 +71,7 @@
         "invariants": [
           "The preparation never invokes logic.solve and never tests entailment: formalization is returned as data, and the caller decides whether to solve.",
           "Every inference goes through pilot.infer (recorded and memoized in the continuity) with its own disposition Matter and the actual logical_deduction Schema; the formalizer sees the task, the attempt, the previous candidate and the diagnostics, the evaluator sees the task and the candidate, never the formalizer's reasoning.",
+          "Formalization, evaluation and their retries use the instance inference defaults through pilot.infer, initially fast, with the step's generation parameters.",
           "Every candidate is validated by logic.validate before any judgement; a judgement only applies to the candidate it judged.",
           "Corrections are bounded by max_corrections across validation and evaluation: at most (1 + max_corrections) candidates and (1 + max_corrections) x 2 inferences with evaluation; the loop stops through logic.prepare_step, its iteration cap of 20 is a backstop only.",
           "Missing essential information, an unresolved ambiguity or an unsupported problem stops the preparation with that status; no fact or rule is invented to complete a candidate, and the task is never changed to obtain one.",
@@ -86,7 +87,7 @@
           "A failure of an inference or an output contract failure (an inconsistent formalizer or evaluator envelope) is a technical failure of the treatment, never presented as a cognitive result."
         ],
         "notes": [
-          "The model is a literal of the plan (anthropic, claude-sonnet-4-5-20250929, temperature 0).",
+          "The calls pass their generation parameters. The instance configuration selects the provider and model.",
           "The candidate travels as JSON text in the formalizer output (its grammar is recursive and has unions), decoded once by logic.prepare_step.",
           "The evaluator output also carries notes, remarks without consequence that logic.prepare_step ignores: only its significant issues decide."
         ]
@@ -234,8 +235,6 @@
                                       }
                                     },
                                     "model": {
-                                      "provider": "anthropic",
-                                      "model": "claude-sonnet-4-5-20250929",
                                       "parameters": {
                                         "max_output_tokens": 4000,
                                         "temperature": 0
@@ -407,8 +406,6 @@
                                       }
                                     },
                                     "model": {
-                                      "provider": "anthropic",
-                                      "model": "claude-sonnet-4-5-20250929",
                                       "parameters": {
                                         "max_output_tokens": 4000,
                                         "temperature": 0

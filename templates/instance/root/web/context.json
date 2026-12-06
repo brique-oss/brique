@@ -1,7 +1,7 @@
 {
   "objective": {
     "name": "web",
-    "description": "The web home page of the instance: it lists the user interfaces that are published and open the one chosen."
+    "description": "Welcomes visitors to the Brique instance and presents the applications they can open."
   },
   "functional": {
     "role": "child"

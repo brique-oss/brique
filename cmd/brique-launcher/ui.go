@@ -6,10 +6,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +24,18 @@ import (
 
 // startManagementPage serves the management page from the supervisor, with the durable token,
 // and records its address so that `brique-launcher ui` can find it.
-func startManagementPage(store launcher.Store, controlRuntimeDirectory, address string) (*launcher.WebUI, error) {
+func startManagementPage(store launcher.Store, runtimeDirectory, controlRuntimeDirectory, address string) (*launcher.WebUI, error) {
 	token, err := launcher.LoadOrCreateWebUIToken(store.Directory)
 	if err != nil {
 		return nil, err
 	}
+	executable, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
 	page, err := launcher.StartWebUI(launcher.WebUIOptions{Store: store, DataDirectory: store.Directory,
-		ControlRuntimeDirectory: controlRuntimeDirectory, Address: address, Token: token, Creation: creationDefaults(), Publish: publishTools()})
+		RuntimeDirectory: runtimeDirectory, ControlRuntimeDirectory: controlRuntimeDirectory,
+		Address: address, Token: token, Creation: creationDefaults(), Publish: publishTools(), Editor: launcher.DetectEditorTools(executable)})
 	if err != nil {
 		return nil, err
 	}
@@ -47,10 +55,12 @@ func runUI(store launcher.Store, dataDirectory, controlRuntimeDirectory, runtime
 	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	noOpen := flags.Bool("no-open", false, "do not open the browser")
+	jsonOutput := flags.Bool("json", false, "print the local management URL as JSON")
+	newAddress := flags.String("ui-addr", launcher.DefaultWebUIAddress, "loopback address when starting a supervisor")
 	if err := flags.Parse(args); err != nil || len(flags.Args()) != 0 {
 		return 2
 	}
-	if err := ensureSupervisor(dataDirectory, controlRuntimeDirectory, runtimeDirectory); err != nil {
+	if err := ensureSupervisor(dataDirectory, controlRuntimeDirectory, runtimeDirectory, *newAddress); err != nil {
 		return fail(err)
 	}
 	address, token, err := waitManagementPage(dataDirectory)
@@ -58,6 +68,14 @@ func runUI(store launcher.Store, dataDirectory, controlRuntimeDirectory, runtime
 		return fail(err)
 	}
 	url := "http://" + address + "/#token=" + token
+	if *jsonOutput {
+		if err := json.NewEncoder(stdout).Encode(struct {
+			URL string `json:"url"`
+		}{url}); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	fmt.Fprintf(stdout, "Launcher interface: %s\nBookmark it without the part after \"#\": the page keeps the token.\n", url)
 	if !*noOpen {
 		if err := openBrowser(url); err != nil {
@@ -68,10 +86,14 @@ func runUI(store launcher.Store, dataDirectory, controlRuntimeDirectory, runtime
 }
 
 func waitManagementPage(dataDirectory string) (string, string, error) {
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		address, token, err := launcher.ReadWebUIAddress(dataDirectory)
-		if err == nil && address != "" {
+		if err == nil && address != "" && verifyManagementPage(client, address, token) {
 			return address, token, nil
 		}
 		if time.Now().After(deadline) {
@@ -81,13 +103,36 @@ func waitManagementPage(dataDirectory string) (string, string, error) {
 	}
 }
 
+func verifyManagementPage(client *http.Client, address, token string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return false
+	}
+	for _, route := range []string{"/api/ready", "/api/instances"} {
+		request, err := http.NewRequest(http.MethodGet, "http://"+address+route, nil)
+		if err != nil {
+			return false
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := client.Do(request)
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			return response.StatusCode == http.StatusOK
+		}
+	}
+	return false
+}
+
 func supervisorUp(dataDirectory, controlRuntimeDirectory string) bool {
 	_, err := launcher.CallLauncherControl(dataDirectory, controlRuntimeDirectory, launcher.LauncherControlRequest{Operation: "list"})
 	return err == nil
 }
 
 // ensureSupervisor starts `brique-launcher serve` detached when no supervisor answers.
-func ensureSupervisor(dataDirectory, controlRuntimeDirectory, runtimeDirectory string) error {
+func ensureSupervisor(dataDirectory, controlRuntimeDirectory, runtimeDirectory, address string) error {
 	if supervisorUp(dataDirectory, controlRuntimeDirectory) {
 		return nil
 	}
@@ -102,7 +147,7 @@ func ensureSupervisor(dataDirectory, controlRuntimeDirectory, runtimeDirectory s
 	if runtimeDirectory != "" {
 		arguments = append(arguments, "--runtime-dir", runtimeDirectory)
 	}
-	command := exec.Command(executable, append(arguments, "serve")...)
+	command := exec.Command(executable, append(arguments, "serve", "--ui-addr", address)...)
 	detachProcess(command)
 	if err := command.Start(); err != nil {
 		return fmt.Errorf("start the supervisor: %w", err)

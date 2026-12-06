@@ -82,18 +82,22 @@ func TestDiagnoseConnectionUsesOnlyThePolicyEndpoint(t *testing.T) {
 	registry := registryWithPeers(t, []securityruntime.Peer{{
 		PrincipalID: "peer-a", AudienceInstanceID: "audience-a", Interface: "https_out",
 		Endpoints: []trust.PeerEndpoint{{Name: "paris", Target: "https://paris.example/brique", KeyIDs: []string{"k"}},
-			{Name: "lyon", Target: "https://lyon.example/brique", KeyIDs: []string{"k2"}}},
+			{Name: "lyon", Target: "https://lyon.example/brique", KeyIDs: []string{"k2"}, Interface: "https_office"}},
 	}})
-	var gotTarget, gotName string
+	var gotTarget, gotName, gotInterface string
 	registry.RegisterConnectionDiagnoser("https_out", func(_ context.Context, peerID, name, target string) connectiondiagnosis.Result {
-		gotTarget, gotName = target, name
+		gotTarget, gotName, gotInterface = target, name, "https_out"
 		return okResult(peerID, name)
 	})
-	if result := registry.DiagnoseConnection(context.Background(), "peer-a", "lyon"); !result.OK || gotTarget != "https://lyon.example/brique" || gotName != "lyon" {
-		t.Fatalf("named endpoint: %+v target=%q", result, gotTarget)
+	registry.RegisterConnectionDiagnoser("https_office", func(_ context.Context, peerID, name, target string) connectiondiagnosis.Result {
+		gotTarget, gotName, gotInterface = target, name, "https_office"
+		return okResult(peerID, name)
+	})
+	if result := registry.DiagnoseConnection(context.Background(), "peer-a", "lyon"); !result.OK || gotTarget != "https://lyon.example/brique" || gotName != "lyon" || gotInterface != "https_office" {
+		t.Fatalf("named endpoint: %+v target=%q interface=%q", result, gotTarget, gotInterface)
 	}
-	if result := registry.DiagnoseConnection(context.Background(), "peer-a", ""); !result.OK || gotTarget != "https://paris.example/brique" {
-		t.Fatalf("default endpoint: %+v target=%q", result, gotTarget)
+	if result := registry.DiagnoseConnection(context.Background(), "peer-a", ""); !result.OK || gotTarget != "https://paris.example/brique" || gotInterface != "https_out" {
+		t.Fatalf("default endpoint: %+v target=%q interface=%q", result, gotTarget, gotInterface)
 	}
 	for name, want := range map[string]struct{ peer, endpoint, code string }{
 		"unknown peer":     {"nobody", "", connectiondiagnosis.StepConfiguration + "/" + connectiondiagnosis.CodeUnknownPeer},

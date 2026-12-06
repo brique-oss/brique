@@ -7,6 +7,16 @@ export type NativeCapacityDescriptor = {
 
 export const NATIVE_CAPACITIES = [
   {
+    "name": "intention.export",
+    "family": "communication",
+    "internal": false
+  },
+  {
+    "name": "intention.import",
+    "family": "communication",
+    "internal": false
+  },
+  {
     "name": "context.restart",
     "family": "control",
     "internal": false

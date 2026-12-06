@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,10 +85,63 @@ func PrepareBrowserExtension(dataDirectory, runtimePath, browser string) error {
 		_ = os.RemoveAll(staging)
 		return err
 	}
+	// An unpacked Chromium extension is tied to this directory while the browser is
+	// running. Removing and recreating an identical directory during a
+	// dissociate/associate cycle can leave Chrome with scripts from the old inode
+	// and a native-host manifest from the new association. Keep the loaded tree
+	// untouched when the runtime carries exactly the same files.
+	if same, err := sameExtensionTree(staging, destination); err == nil && same {
+		return os.RemoveAll(staging)
+	}
 	if err := os.RemoveAll(destination); err != nil {
 		return err
 	}
 	return os.Rename(staging, destination)
+}
+
+func sameExtensionTree(left, right string) (bool, error) {
+	read := func(root string) (map[string][sha256.Size]byte, error) {
+		files := map[string][sha256.Size]byte{}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if path == root || entry.IsDir() {
+				return nil
+			}
+			if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+				return errors.New("unsupported extension file")
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			files[filepath.ToSlash(relative)] = sha256.Sum256(raw)
+			return nil
+		})
+		return files, err
+	}
+	leftFiles, err := read(left)
+	if err != nil {
+		return false, err
+	}
+	rightFiles, err := read(right)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || len(leftFiles) != len(rightFiles) {
+		return false, err
+	}
+	for name, digest := range leftFiles {
+		if rightFiles[name] != digest {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // browserApplication finds the browser on this machine; the second value is false when it cannot tell

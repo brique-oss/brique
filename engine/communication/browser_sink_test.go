@@ -46,6 +46,9 @@ type browserRemoteReplay struct{}
 func (*browserRemoteReplay) Reserve(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
 	return replay.Reservation{}, nil
 }
+func (*browserRemoteReplay) ReserveRefusal(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
+	return replay.Reservation{}, nil
+}
 func (*browserRemoteReplay) MarkDispatched(replay.Key, string) error        { return nil }
 func (*browserRemoteReplay) RecordRunning(replay.Key, string, []byte) error { return nil }
 func (*browserRemoteReplay) Complete(replay.Key, string, []byte) error      { return nil }
@@ -55,6 +58,11 @@ func (*browserRemoteReplay) Lookup(replay.Key) (replay.Entry, bool)         { re
 func (*browserRemoteReplay) Close() error                                   { return nil }
 
 func newBrowserRemoteRuntime(t *testing.T, now time.Time, localSigner, remoteSigner signer.Signer) *securityruntime.Runtime {
+	return newBrowserRemoteRuntimeWithPeer(t, now, localSigner, remoteSigner, securityruntime.Peer{PrincipalID: "browser-client",
+		AudienceInstanceID: "comm-wrapper-instance", Interface: "secure", Target: "https://127.0.0.1:1/brique"})
+}
+
+func newBrowserRemoteRuntimeWithPeer(t *testing.T, now time.Time, localSigner, remoteSigner signer.Signer, peer securityruntime.Peer) *securityruntime.Runtime {
 	t.Helper()
 	authorityPublic, authorityPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -105,8 +113,7 @@ func newBrowserRemoteRuntime(t *testing.T, now time.Time, localSigner, remoteSig
 	if err := trustRuntime.Commit(candidate, func(trust.ActivationRecord) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	peers, err := securityruntime.NewPeerDirectory([]securityruntime.Peer{{PrincipalID: "browser-client",
-		AudienceInstanceID: "comm-wrapper-instance", Interface: "secure", Target: "https://127.0.0.1:1/brique"}})
+	peers, err := securityruntime.NewPeerDirectory([]securityruntime.Peer{peer})
 	if err != nil {
 		t.Fatal(err)
 	}

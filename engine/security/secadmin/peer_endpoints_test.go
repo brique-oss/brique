@@ -106,6 +106,86 @@ func TestAPeerOnTwoMachinesIsResolvedByKeyAndByName(t *testing.T) {
 	}
 }
 
+func TestRemoteInstancesShareAPrincipalButUseTheirOwnAudienceAndInterface(t *testing.T) {
+	d, _ := initSplit(t)
+	browser, laptop, server := newMachineKey(t), newMachineKey(t), newMachineKey(t)
+	if err := d.PrincipalAdd("alice", "user", browser.public); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PrincipalKeyDescribe("alice", browser.id, "Browser extension"); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []machineKey{laptop, server} {
+		if err := d.PrincipalKeyAdd("alice", key.public, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.PeerAdd(securityruntime.Peer{PrincipalID: "alice", AudienceInstanceID: "alice-laptop",
+		Interface: "outerCtx", Target: "https://laptop.example/brique"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PeerUpdate("alice", "", "alice-laptop", "outerCtx", "laptop", "https://laptop.example/brique", []string{laptop.id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PeerEndpointAdd("alice", "alice-server", "outerOffice", "server", "https://server.example/brique", []string{server.id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Apply(ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PeerUpdate("alice", "server", "different-audience", "outerOffice", "laptop", "https://wrong.example", []string{server.id}); err == nil {
+		t.Fatal("an update with a duplicate endpoint name succeeded")
+	}
+	if err := d.PeerUpdate("alice", "server", "alice-server", "outerOffice", "server", "https://new-server.example/brique", []string{server.id}); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := d.Diff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.Changes) != 2 || !strings.Contains(diff.Changes[0].Line, "https://new-server.example/brique") ||
+		!strings.Contains(diff.Changes[1].Line, "https://server.example/brique") {
+		t.Fatalf("destination change missing from review: %+v", diff.Changes)
+	}
+	if _, err := d.Apply(ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := startSplitEngine(t, d).Runtime()
+	now := time.Now()
+	for _, route := range []struct {
+		name, audience, iface, url, keyID string
+	}{
+		{"laptop", "alice-laptop", "outerCtx", "https://laptop.example/brique", laptop.id},
+		{"server", "alice-server", "outerOffice", "https://new-server.example/brique", server.id},
+	} {
+		destination, err := runtime.Destination("alice", route.name, now)
+		if err != nil || destination.Peer.AudienceInstanceID != route.audience || destination.Peer.Interface != route.iface ||
+			destination.Endpoint.Target != route.url || destination.Key.KeyID != route.keyID {
+			t.Fatalf("outgoing route %s: %+v, %v", route.name, destination, err)
+		}
+		peer, endpoint, ok := runtime.DestinationOfKey("alice", route.keyID)
+		if !ok || peer.AudienceInstanceID != route.audience || peer.Interface != route.iface || endpoint.Target != route.url {
+			t.Fatalf("response route %s: %+v %+v", route.name, peer, endpoint)
+		}
+	}
+	if keys := runtime.Trust().Active().ActiveKeys("alice", now); len(keys) != 3 {
+		t.Fatalf("alice should retain three authentication keys: %+v", keys)
+	}
+	if _, _, ok := runtime.DestinationOfKey("alice", browser.id); ok {
+		t.Fatal("the browser key has an outgoing endpoint")
+	}
+	if _, err := runtime.AuthenticateBrowserInitiator(browser.id, "alice", now); err != nil {
+		t.Fatalf("the browser key could not open an incoming connection: %v", err)
+	}
+	if _, err := runtime.AuthenticateBrowserInitiator(browser.id, "alice-server", now); err == nil {
+		t.Fatal("the browser key authenticated as a different destination")
+	}
+	source, err := d.LoadSource()
+	if err != nil || source.Principals["alice"].Keys[0].Description != "Browser extension" {
+		t.Fatalf("incoming key label missing from source: %v", err)
+	}
+}
+
 func TestRotationOnOneMachineSealsToTheMostRecentKey(t *testing.T) {
 	d, _ := initSplit(t)
 	old, next := newMachineKey(t), newMachineKey(t)

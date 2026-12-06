@@ -101,4 +101,7 @@
     subscribeToConnectionState(callback) { stateSubscribers.add(callback); callback(connected ? "connected" : "disconnected"); return () => stateSubscribers.delete(callback); },
     close() { if (!closed) { closed = true; toExtension({ kind: "close" }); failPending(); publishState("disconnected"); } },
   };
+  // MAIN and ISOLATED content-script worlds may start in either order. If the
+  // relay's first announcement was early, this asks it to repeat readiness.
+  toExtension({ kind: "page-ready" });
 })();

@@ -14,11 +14,13 @@
  * limitations under the License.
  */
 
+import { sparkAssetsDirectory } from "../util/sparkAssets.js";
+
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
-import type { SparkHostRunner } from "../hosts/types.js";
+import type { SparkHostInput, SparkHostRunner } from "../hosts/types.js";
 import { resolveUI } from "../ui/UIResolver.js";
 import { defaultRuntimeDirectory, verifyEngineRuntime } from "../util/localDiscovery.js";
 
@@ -41,6 +43,7 @@ export type LaunchSparkContextUIInput = {
   sparkRoot: string;
   runtimeDirectory?: string;
   onHostLog?: (line: string) => void;
+  startElectron?: SparkHostRunner["start"];
 };
 
 export async function launchSparkContextUI(
@@ -73,6 +76,7 @@ export async function launchSparkContextUI(
     sparkRoot: input.sparkRoot,
     rootViewSourcePath: toLocalPath(ui.rootView.path),
     instanceRootDir,
+    confineSources: !!input.startElectron,
   });
 
   const resolvedUI = {
@@ -108,7 +112,7 @@ export async function launchSparkContextUI(
     ui: resolvedUI,
     uiRuntime: targetUiRuntime,
     uiTransportUrl,
-  }, instanceRootDir, input.sparkRoot, input.onHostLog);
+  }, instanceRootDir, input);
 
   return {
     contextPath,
@@ -123,10 +127,9 @@ export async function launchSparkContextUI(
 }
 
 async function startExternalHost(
-  hostInput: Omit<SparkRuntimeHandle, "brique" | "host" | "stop">,
+  hostInput: SparkHostInput,
   contextDir: string,
-  sparkRoot: string,
-  onHostLog?: (line: string) => void
+  { sparkRoot, onHostLog, startElectron }: LaunchSparkContextUIInput
 ): Promise<SparkRuntimeHandle["host"]> {
   if (hostInput.ui.host === "vscode") {
     throw new Error(
@@ -144,6 +147,9 @@ async function startExternalHost(
       }
       : undefined;
 
+  if (hostInput.ui.host === "electron" && startElectron) {
+    return startElectron({ ...hostInput, hostConfig });
+  }
   return (await loadSparkHost(hostInput.ui.host, sparkRoot)).start({
     ...hostInput,
     hostConfig,
@@ -154,7 +160,7 @@ async function loadContextUIBuilder(
   sparkRoot: string
 ): Promise<ContextUIBuilder> {
   const moduleUrl = pathToFileURL(
-    path.join(sparkRoot, "dist", "spark", "ui", "build", "ContextUIBuilder.js")
+    path.join(sparkAssetsDirectory(sparkRoot), "spark", "ui", "build", "ContextUIBuilder.js")
   ).href;
   const mod = await dynamicImportModule<{
     buildContextUI?: (input: ContextUIBuildInput) => Promise<ContextUIBuildOutput>;
@@ -170,7 +176,7 @@ async function loadSparkHost(
   sparkRoot: string
 ): Promise<SparkHostRunner> {
   const moduleUrl = pathToFileURL(
-    path.join(sparkRoot, "dist", "spark", "hosts", hostName, "index.js")
+    path.join(sparkAssetsDirectory(sparkRoot), "spark", "hosts", hostName, "index.js")
   ).href;
   const mod = await dynamicImportModule<{
     sparkHost?: SparkHostRunner;

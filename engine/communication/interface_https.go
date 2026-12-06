@@ -437,7 +437,7 @@ func (h *HttpsInterface) newClient(caFile string) (*http.Client, error) {
 			InsecureSkipVerify: h.insecureSkipVerify,
 			ServerName:         h.serverName,
 			RootCAs:            rootCAs,
-			MinVersion:         tls.VersionTLS12,
+			MinVersion:         tls.VersionTLS13,
 		}},
 	}, nil
 }
@@ -511,13 +511,6 @@ func parseBrowserWSSConfig(cfg map[string]any, basePath string) (browserWSSConfi
 	}
 	result.authority = strings.ToLower(endpoint.Host)
 	return result, nil
-}
-
-func minimumTLSVersion(browserWSS bool) uint16 {
-	if browserWSS {
-		return tls.VersionTLS13
-	}
-	return tls.VersionTLS12
 }
 
 func (h *HttpsInterface) browserDescriptorTemplate() instancedescriptor.PublicationTemplate {
@@ -698,7 +691,7 @@ func (h *HttpsInterface) Start() error {
 
 		// Server-side TLS config (minimal)
 		TLSConfig: &tls.Config{
-			MinVersion:     minimumTLSVersion(h.browserWSS.enabled),
+			MinVersion:     tls.VersionTLS13,
 			GetCertificate: certificates.get,
 		},
 	}

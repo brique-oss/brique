@@ -981,21 +981,23 @@ fn compact(ctx: &mut Ctx) -> Res<String> {
         ctx.compaction_failed = true;
         return Ok("failed".into());
     }
-    let request = build_request(
-        &ctx.pilot,
-        &continuity,
-        &view,
-        None,
-        Some(&json!({"kind": "compaction", "instruction": COMPACTION_GUIDE})),
-        None,
-        &[],
-        tools.as_deref(),
-        if tools.is_some() { Some("none") } else { None },
-        None,
-        cognitive_of(ctx).as_deref(),
-        ctx.disposition.as_deref(),
-    )?;
     let attempt = (|| -> Res<()> {
+        let journal = continuity_store::get(ctx.port, &ctx.cid)?;
+        prepare_model(ctx, &journal)?;
+        let request = build_request(
+            &ctx.pilot,
+            &continuity,
+            &view,
+            None,
+            Some(&json!({"kind": "compaction", "instruction": COMPACTION_GUIDE})),
+            None,
+            &[],
+            tools.as_deref(),
+            if tools.is_some() { Some("none") } else { None },
+            None,
+            cognitive_of(ctx).as_deref(),
+            ctx.disposition.as_deref(),
+        )?;
         let answer = infer(ctx, &request)?;
         let summary = if answer.is_object() { py::obj(answer.get("succession")).get("summary").cloned() } else { None };
         if !summary.as_ref().is_some_and(|s| (s.is_string() || s.is_object()) && py::truthy(Some(s))) {
@@ -1049,6 +1051,7 @@ fn chain_step(ctx: &mut Ctx, message_id: &Value, stimulus: Option<Value>, group:
     if let Some(f) = &ctx.disposition_error {
         return Err(f.clone()); // an explicit disposition that cannot be composed: no inference, the treatment fails (prompt_composition)
     }
+    prepare_model(ctx, &journal)?;
     // --- #cognition: projection, context, inference, validation (one correction at most), inside the inference window -------
     let tools = mcp_tools(ctx)?; // outside the window: the gateway may take seconds to list a server
     let dynamic_asked = stimulus.as_ref().is_some_and(|s| s.get("kind").and_then(Value::as_str) == Some("projection") && py::truthy(s.get("projection_view")));
@@ -1202,6 +1205,29 @@ fn project(ctx: &Ctx, projection: &Value, mode: &str, budget: &Value) -> Res<Map
     ctx.call("continuity.project", Value::Object(params))
 }
 
+fn prepare_model(ctx: &mut Ctx, journal: &continuity_store::Shared) -> Res<()> {
+    if ctx.pilot.get("model").is_some_and(|model| !model.is_null()) {
+        return Ok(());
+    }
+    let recorded = continuity_store::lock(journal).thread().iter().rev().find_map(|line| {
+        let content = &line["content"];
+        if line["kind"] != "completion" || !matches!(content["step"].as_str(), Some("decision" | mcp::TOOL_TURN)) {
+            return None;
+        }
+        let (provider, model) = line["from"].as_str()?.strip_prefix("model:")?.split_once('/')?;
+        if provider.is_empty() || model.is_empty() {
+            return None;
+        }
+        Some(json!({"provider": provider, "model": model, "effort": content["inference_effort"],
+                    "protocol": content["inference_protocol"]}))
+    });
+    ctx.pilot["model"] = match recorded {
+        Some(route) => route,
+        None => Value::Object(ctx.port.call("/root/llm/infer.resolve", &json!({}))?),
+    };
+    Ok(())
+}
+
 fn model_of(pilot: &Value) -> (Value, Value) {
     match pilot.get("model") {
         Some(Value::Object(m)) => (m.get("provider").cloned().unwrap_or(Value::Null), m.get("model").cloned().unwrap_or(Value::Null)),
@@ -1228,7 +1254,10 @@ delegated continuity (type continuity, ref = its id). condition: all | any | fir
 /// Anthropic limits union-typed parameters, so it gets optional properties; the other providers the strict nullable form.
 fn schema_style(pilot: &Value) -> &'static str {
     let (provider, _) = model_of(pilot);
-    let upstream = py::obj(pilot.get("parameters")).get("upstream_provider").cloned().filter(|u| py::truthy(Some(u))).unwrap_or(provider);
+    let parameters = py::obj(pilot.get("parameters"));
+    let protocol = pilot["model"].get("protocol");
+    let upstream = parameters.get("upstream_provider").filter(|u| py::truthy(Some(u)))
+        .or_else(|| protocol.filter(|u| py::truthy(Some(u)))).cloned().unwrap_or(provider);
     if upstream == "anthropic" {
         "optional"
     } else {
@@ -1356,6 +1385,9 @@ fn build_request(
         "requirements": {"provider": provider, "model": model},
         "output": {"format": "json_schema", "schema": remote::output_schema(provider_schema("pilot_output", 0, style)?, Some(pilot))},
     }));
+    if let Some(effort) = pilot["model"].get("effort").filter(|value| py::truthy(Some(value))) {
+        request.get_mut("requirements").unwrap()["reasoning"] = effort.clone();
+    }
     if let Some(tools) = tools.filter(|t| !t.is_empty()) {
         request.insert("tools".into(), json!(tools));
         if let Some(choice) = tool_choice {
@@ -1716,8 +1748,15 @@ fn validate_output(output: &Value, used: &HashSet<String>, instances: &[String])
 fn record_decision(ctx: &Ctx, message_id: &Value, said: &Value) -> Res<()> {
     let (provider, model) = model_of(&ctx.pilot);
     let correlation = if py::truthy(Some(message_id)) { json!({"causation_id": message_id}) } else { json!({}) };
+    let mut content = json!({"step": "decision", "output": said});
+    if let Some(effort) = ctx.pilot["model"].get("effort").filter(|value| py::truthy(Some(value))) {
+        content["inference_effort"] = effort.clone();
+    }
+    if let Some(protocol) = ctx.pilot["model"].get("protocol").filter(|value| py::truthy(Some(value))) {
+        content["inference_protocol"] = protocol.clone();
+    }
     continuity_store::append(ctx.port, &ctx.cid, &[json!({
-        "kind": "completion", "id": new_id("decision"), "content": {"step": "decision", "output": said},
+        "kind": "completion", "id": new_id("decision"), "content": content,
         "from": format!("model:{}/{}", py::str_of(&provider), py::str_of(&model)), "to": format!("continuity:{}", ctx.cid), "correlation": correlation})])?;
     Ok(())
 }
@@ -2172,10 +2211,17 @@ fn record_tool_turn(ctx: &Ctx, message_id: &Value, output: &Value) -> Res<Value>
     let (provider, model) = model_of(&ctx.pilot);
     let summary: Vec<Value> = calls.iter().map(|c| json!({"id": c["id"], "call_id": c["call_id"], "name": c["name"]})).collect();
     let correlation = if py::truthy(Some(message_id)) { json!({"causation_id": message_id}) } else { json!({}) };
+    let mut content = json!({"step": mcp::TOOL_TURN, "assistant_content": py::or(output.get("assistant_content"), json!([])),
+                            "projection_id": projection_id, "calls": summary});
+    if let Some(effort) = ctx.pilot["model"].get("effort").filter(|value| py::truthy(Some(value))) {
+        content["inference_effort"] = effort.clone();
+    }
+    if let Some(protocol) = ctx.pilot["model"].get("protocol").filter(|value| py::truthy(Some(value))) {
+        content["inference_protocol"] = protocol.clone();
+    }
     continuity_store::append(ctx.port, &ctx.cid, &[json!({
         "kind": "completion", "id": new_id("decision"),
-        "content": {"step": mcp::TOOL_TURN, "assistant_content": py::or(output.get("assistant_content"), json!([])), "projection_id": projection_id,
-            "calls": summary},
+        "content": content,
         "from": format!("model:{}/{}", py::str_of(&provider), py::str_of(&model)), "to": format!("continuity:{}", ctx.cid), "correlation": correlation})])?;
     Ok(json!({"calls": calls, "projection_id": projection_id}))
 }

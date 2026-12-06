@@ -36,7 +36,7 @@ export type AdapterRenderer = {
 
 export type ResolvedAdapter = {
   name: string;
-  module: unknown;
+  module?: unknown;
   renderer: AdapterRenderer;
 };
 

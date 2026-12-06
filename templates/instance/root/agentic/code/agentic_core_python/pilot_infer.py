@@ -99,7 +99,7 @@ def step_key(message_id: Optional[str], step: str, instructions: str, output_sch
     """Identity of one inference step: the same step of the same message with the same content is the same step.
     The prompt is the text sent, however it was given: the same text is the same step. A plan whose rounds can read alike must tell them
     apart in the prompt (pilot.activate does: the stimulus of a resumption carries the id of its wait group, or of the run)."""
-    blob = json.dumps([message_id, step, instructions, output_schema, {"provider": model["provider"], "model": model["model"]}],
+    blob = json.dumps([message_id, step, instructions, output_schema, {"provider": model.get("provider"), "model": model.get("model")}],
                       ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:20]
 
@@ -124,7 +124,11 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     instructions, texts, matters, order = check_prompt(params)
     if not isinstance(output_schema, dict):
         raise InvalidRequest("output_schema is required")
-    if not (isinstance(model, dict) and isinstance(model.get("provider"), str) and isinstance(model.get("model"), str)):
+    model = {} if model is None else model
+    if not isinstance(model, dict):
+        raise InvalidRequest("model must be an object")
+    explicit = "provider" in model or "model" in model
+    if explicit and not all(isinstance(model.get(field), str) and model[field].strip() for field in ("provider", "model")):
         raise InvalidRequest("model must carry provider and model")
     problems = schema_problems(output_schema)
     if problems:
@@ -159,6 +163,17 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
 
     # --- #memoize: a recorded step is returned without calling the LLM -------------------------------
     key = step_key(message_id, step.strip(), instructions, output_schema, model)
+    if not explicit and not journal.has(f"prompt_{cid}_{key}"):
+        # A plan may resume after migration from an explicit model to the default.
+        for line in reversed(journal.thread()):
+            if line["kind"] != "prompt":
+                continue
+            recorded = (line.get("content") or {}).get("model")
+            if isinstance(recorded, dict) and recorded.get("provider") and recorded.get("model"):
+                old_key = step_key(message_id, step.strip(), instructions, output_schema, recorded)
+                if line["id"] == f"prompt_{cid}_{old_key}":
+                    key = old_key
+                    break
     prompt_id, completion_id = f"prompt_{cid}_{key}", f"completion_{cid}_{key}"
     done = journal.message(completion_id)
     if done is not None:
@@ -177,6 +192,14 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     # the window of the continuity from the reading of the projection to the completion: nothing else is written between the prompt and its
     # completion, and no other inference runs for this continuity
     async with inference_window.hold(cid, yielding=port.yielding):
+        if not explicit:
+            done = journal.message(completion_id)
+            if done is not None:
+                content = done["content"]
+                return {"output": content["output"], "usage": content.get("usage") or {}, "step": step, "replayed": True}
+            recorded = journal.message(prompt_id)
+            route = recorded["content"]["model"] if recorded else await port.call_capacity("/root/llm/infer.resolve", {})
+            model = {**model, **route}
         frame: List[str] = []
         history: List[Dict[str, Any]] = []
         if projection is not None:
@@ -191,7 +214,7 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
                 raise ConsistencyError("this continuity has no cognitive frame to give", details={"continuity_id": cid})
         correlation = {"causation_id": message_id} if message_id else {}
         await append_trace(port, cid, "prompt", {"step": step, "instructions": instructions,
-                                                 "model": {"provider": model["provider"], "model": model["model"]}},
+                                                 "model": {key: model[key] for key in ("provider", "model", "effort") if key in model}},
                            to=f"model:{model['provider']}/{model['model']}", correlation=correlation, message_id=prompt_id)
 
         # --- #infer ------------------------------------------------------------------------------------------------------
@@ -214,6 +237,8 @@ async def _run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             "requirements": {"provider": model["provider"], "model": model["model"]},
             "output": {"format": "json_schema", "schema": output_schema},
         }
+        if model.get("effort"):
+            request["requirements"]["reasoning"] = model["effort"]
         payload = await port.call_capacity("/root/llm/infer", {"request": request, "provider": model["provider"]})
         response = payload.get("response") or {}
         output = (response.get("output") or {}).get("content")

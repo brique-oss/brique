@@ -15,13 +15,16 @@
  */
 
 import { rm } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 
-const externalRuntimeArtifacts = [
+// Built into dist/ for the runtime package, but resolved outside the VS Code extension.
+export const externalRuntimeArtifacts = [
   "dist/spark/hosts/HostResolver.js",
 ];
 
-for (const target of externalRuntimeArtifacts) {
-  await rm(target, { recursive: true, force: true });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (const target of externalRuntimeArtifacts) {
+    await rm(target, { recursive: true, force: true });
+  }
+  console.log("Pruned external UI runtime artifacts from VSCode extension dist.");
 }
-
-console.log("Pruned external UI runtime artifacts from VSCode extension dist.");

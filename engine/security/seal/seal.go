@@ -25,8 +25,9 @@
 // sign by a fixed domain string, and callers bind the ciphertext to the message that carries it
 // (binding) so that it cannot be moved to another message.
 //
-// Sealing is not authentication: it proves nothing about who sealed. The sender signs the
-// message that carries the sealed content, and the receiver checks that signature first.
+// Sender authentication is provided by the caller's signature. Payload sealing
+// is covered by the message signature. File sealing wraps an already signed
+// envelope, whose signature is verified after opening the file.
 package seal
 
 import (

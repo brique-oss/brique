@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import type { BuildOptions, Metafile } from "esbuild";
 
 import type { SparkProjectionPlan } from "../../core/types.js";
+import { sparkAssetsDirectory } from "../../util/sparkAssets.js";
 
 export const SparkPublicationFormat = "brique.spark-publication/2";
 export const SparkBootstrapFormat = "brique.spark-web-bootstrap/1";
@@ -178,6 +179,9 @@ async function buildWebBundle(input: {
   roots: Array<{ entryName: string; source: string }>;
 }): Promise<{ metafile: Metafile }> {
   const esbuild = await import("esbuild");
+  const sourceCheckout = existsSync(path.join(input.sparkRoot, "spark", "hosts", "rendererTransport.ts"));
+  const sources = sourceCheckout ? input.sparkRoot : sparkAssetsDirectory(input.sparkRoot);
+  const extension = sourceCheckout ? "ts" : "js";
   const options: BuildOptions = {
     entryPoints: Object.fromEntries([
       ["app", "spark-web-entry:web-entry"],
@@ -201,8 +205,8 @@ async function buildWebBundle(input: {
     absWorkingDir: input.sparkRoot,
     nodePaths: [path.join(input.sparkRoot, "node_modules")],
     alias: {
-      "@spark/pulse/react": path.join(input.sparkRoot, "pulse", "adapters", "react", "index.ts"),
-      "@spark/pulse/runtime": path.join(input.sparkRoot, "pulse", "runtime", "index.ts"),
+      "@spark/pulse/react": path.join(sources, "pulse", "adapters", "react", `index.${extension}`),
+      "@spark/pulse/runtime": path.join(sources, "pulse", "runtime", `index.${extension}`),
       // One React for the whole page. A UI is resolved from its own folder, upward: an instance that
       // installed its own react (its package.json asks for one) would otherwise bring a second copy next
       // to the one the Pulse adapter and the renderer use, and every hook of the page would fail with
@@ -215,7 +219,7 @@ async function buildWebBundle(input: {
       setup(build) {
         build.onResolve({ filter: /^spark-web-entry:web-entry$/ }, () => ({ path: "web-entry", namespace: "spark-web-entry" }));
         build.onLoad({ filter: /^web-entry$/, namespace: "spark-web-entry" }, () => ({
-          contents: webEntrypoint(input.sparkRoot),
+          contents: webEntrypoint(sources, extension),
           loader: "ts",
           resolveDir: input.sparkRoot,
         }));
@@ -228,9 +232,9 @@ async function buildWebBundle(input: {
   return { metafile: result.metafile };
 }
 
-function webEntrypoint(sparkRoot: string): string {
-  const rendererTransport = path.join(sparkRoot, "spark", "hosts", "rendererTransport.ts");
-  const adapterRunner = path.join(sparkRoot, "pulse", "adapters", "react", "runner.ts");
+function webEntrypoint(sources: string, extension: string): string {
+  const rendererTransport = path.join(sources, "spark", "hosts", `rendererTransport.${extension}`);
+  const adapterRunner = path.join(sources, "pulse", "adapters", "react", `runner.${extension}`);
   return `
 import { createBrowserWebPulse } from ${JSON.stringify(rendererTransport)};
 import { mountPulseRootModule } from ${JSON.stringify(adapterRunner)};

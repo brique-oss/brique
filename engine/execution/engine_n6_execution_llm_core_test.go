@@ -6,7 +6,11 @@
 package execution_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,15 +20,15 @@ import (
 	"time"
 
 	"brique_engine/engine/circulation"
+	"brique_engine/engine/junction"
+	"brique_engine/engine/security/catalog"
+	"brique_engine/engine/security/manager"
+	"brique_engine/engine/security/secadmin"
+	"brique_engine/engine/security/trust"
 )
 
-// The LLM capacities of the instance template exist twice, in llm_core_python and llm_core_rust, and a capacity runs in the
-// wrapper its descriptor names. With some capacities moved to Rust and the others left in Python, the router `infer` (a DSL
-// capacity) calls each of them through the real engine: the two implementations must answer alike. No provider is reached:
-// a request with native tools is refused by an unqualified provider before any network call (a typed error), and a provider
-// without its key fails before any call (a generic failure).
-//
-// It needs cargo and a Python venv with the wrapper's dependencies (httpx): BRIQUE_TEST_LLM_VENV=<venv dir>.
+// Exercise the real engine, the common model configuration and the two SDK wrappers
+// with an Anthropic Messages fixture. No external provider or real API key is used.
 func TestEngine_N6_EXEC_LLMCoreAnswersAlikeInPythonAndRust(t *testing.T) {
 	requireCargo(t)
 	venv := strings.TrimSpace(os.Getenv("BRIQUE_TEST_LLM_VENV"))
@@ -47,6 +51,14 @@ func TestEngine_N6_EXEC_LLMCoreAnswersAlikeInPythonAndRust(t *testing.T) {
 		t.Fatalf("build llm_core_rust: %v\n%s", err, out)
 	}
 
+	for _, language := range []string{"rust", "python"} {
+		t.Run(language, func(t *testing.T) { testLLMCoreSDK(t, template, target, venv, language) })
+	}
+}
+
+func testLLMCoreSDK(t *testing.T, template, target, venv, language string) {
+	t.Helper()
+	wrapper := "llm_core_" + language
 	rootDir := copyN6ExecutionSandboxRoot(t)
 	patchN6ExecutionSandboxForRuntime(t, rootDir)
 	instance := filepath.Dir(rootDir)
@@ -68,36 +80,159 @@ func TestEngine_N6_EXEC_LLMCoreAnswersAlikeInPythonAndRust(t *testing.T) {
 	if err := copyDirRecursiveExecution(filepath.Join(template, "root", "llm"), llmDir); err != nil {
 		t.Fatal(err)
 	}
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if json.NewDecoder(r.Body).Decode(&request) != nil {
+			http.Error(w, "unexpected body", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/chat/completions" {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "" || request["model"] != "local-model" {
+				http.Error(w, "unexpected authentication or model", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chat_fixture", "object": "chat.completion", "created": 123, "model": request["model"],
+				"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
+					"message": map[string]any{"role": "assistant", "content": "local answer"}}},
+			})
+			return
+		}
+		if r.Header.Get("x-api-key") != "loopback-fixture" {
+			http.Error(w, "unexpected authentication", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v1/messages/count_tokens" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": 25})
+			return
+		}
+		if r.URL.Path != "/v1/messages" {
+			http.Error(w, "wrong destination", http.StatusNotFound)
+			return
+		}
+		if request["model"] == "second" {
+			output, _ := request["output_config"].(map[string]any)
+			if output["effort"] != "low" {
+				http.Error(w, "configured effort was lost", http.StatusBadRequest)
+				return
+			}
+		}
+		content := []map[string]any{{"type": "text", "text": "loopback answer"}}
+		stop := "end_turn"
+		if request["tools"] != nil {
+			messages := request["messages"].([]any)
+			last := messages[len(messages)-1].(map[string]any)
+			if _, firstTurn := last["content"].(string); firstTurn {
+				stop = "tool_use"
+				content = []map[string]any{
+					{"type": "thinking", "thinking": "fixture thinking", "signature": "fixture-signature"},
+					{"type": "tool_use", "id": "tool_first", "name": "t", "input": map[string]any{}},
+					{"type": "tool_use", "id": "tool_second", "name": "t", "input": map[string]any{}},
+				}
+			} else {
+				blocks := messages[len(messages)-2].(map[string]any)["content"].([]any)
+				if blocks[0].(map[string]any)["signature"] != "fixture-signature" {
+					http.Error(w, "thinking block was lost", http.StatusBadRequest)
+					return
+				}
+				output, _ := request["output_config"].(map[string]any)
+				if format, _ := output["format"].(map[string]any); format["type"] != "json_schema" {
+					http.Error(w, "output schema was lost", http.StatusBadRequest)
+					return
+				}
+				content = []map[string]any{{"type": "text", "text": `{"ok":true}`}}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "msg_fixture", "type": "message", "role": "assistant", "model": request["model"], "content": content,
+			"stop_reason": stop, "stop_sequence": nil, "usage": map[string]any{"input_tokens": 5, "output_tokens": 2, "cache_read_input_tokens": 3},
+		})
+	}))
+	defer fixture.Close()
+	endpoint := fixture.URL + "/v1"
+	connection := map[string]any{"base_url": endpoint, "protocol": "anthropic", "authentication": "api_key"}
+	modelSettings := func(model string) map[string]any {
+		return map[string]any{"default_provider": "anthropic", "providers": map[string]any{
+			"anthropic":        map[string]any{"connection": connection, "levels": map[string]any{"fast": map[string]any{"model": model}}},
+			"mistral":          map[string]any{"connection": connection, "levels": map[string]any{"standard": map[string]any{"model": "second", "effort": "low"}}},
+			"fixture-provider": map[string]any{"connection": connection, "levels": map[string]any{}},
+			"fixture-no-key":   map[string]any{"connection": connection, "levels": map[string]any{}},
+			"openai":           map[string]any{"levels": map[string]any{"fast": map[string]any{"model": "old-model"}}},
+			"local-model-server": map[string]any{"connection": map[string]any{
+				"base_url": endpoint, "protocol": "openai-chat", "authentication": "none",
+			}, "levels": map[string]any{}},
+		}}
+	}
+	editJSON(t, filepath.Join(llmDir, "matter", "model_configuration.json"), func(doc map[string]any) {
+		clear(doc)
+		for key, value := range modelSettings("before") {
+			doc[key] = value
+		}
+	})
 	patchN6ExecutionContextForRuntime(t, filepath.Join(llmDir, "context.json"), "", false)
-	ctxPath := filepath.Join(llmDir, "context.json")
-	raw, err := os.ReadFile(ctxPath)
+	linkN6RustTarget(t, llmDir, "llm_core_rust", target)
+	if language == "python" {
+		for _, name := range []string{"infer.request", "infer.resolve", "infer.configured", "tokens.count"} {
+			editJSON(t, filepath.Join(llmDir, "capacity", name+".json"), func(doc map[string]any) {
+				brique := doc["brique"].(map[string]any)
+				brique["wrapper"], brique["kind"], brique["lang"] = wrapper, "interpreted", "python"
+			})
+		}
+	}
+
+	setRootWrapperAuth(t, rootDir, "required")
+	security := &secadmin.Dir{Root: filepath.Join(t.TempDir(), "machine"), PolicyRoot: filepath.Join(instance, "security")}
+	if err := os.MkdirAll(security.PolicyRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile(filepath.Join(template, "security", "access.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	patched := strings.Replace(string(raw), `--target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\"`, `--target-dir \"`+target+`\"`, 1)
-	patched = strings.Replace(patched, `cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/llm_core_rust\"`, `cp \"`+target+`/release/llm_core_rust\"`, 1)
-	if err := os.WriteFile(ctxPath, []byte(patched), 0o644); err != nil {
+	if err := os.WriteFile(security.SourcePath(), access, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// openai and anthropic run in Rust, mistral and scaleway stay in Python: the descriptor alone decides
-	for _, name := range []string{"infer.openai", "infer.anthropic"} {
-		editJSON(t, filepath.Join(llmDir, "capacity", name+".json"), func(doc map[string]any) {
-			brique := doc["brique"].(map[string]any)
-			brique["wrapper"], brique["kind"], brique["lang"] = "llm_core_rust", "compiled", "rust"
-		})
+	if _, err := security.Init(secadmin.InitOptions{InstanceID: "llm-test"}); err != nil {
+		t.Fatal(err)
 	}
-
-	h := startEngineN6ExecutionHarnessOnRootDir(t, rootDir)
+	for _, provider := range []string{"anthropic", "mistral", "fixture-provider"} {
+		digest := sha256.Sum256([]byte(provider + "\nanthropic\n" + endpoint))
+		name := fmt.Sprintf("llm-%x", digest[:24])
+		if _, err := security.SecretAdd(name, []byte("loopback-fixture")); err != nil {
+			t.Fatal(err)
+		}
+		if err := security.SecretAllow(name, wrapper); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := security.Apply(secadmin.ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	registry := junction.NewContextCommRegistry()
+	registry.SetMachineDirectory(security.Root)
+	policyCatalog := trust.Catalog{Capabilities: map[string][]string{}, ResourceActions: catalog.ResourceActions()}
+	securityManager, err := manager.Start(manager.Options{SecurityDirectory: security.Root,
+		RequireReadOnlyKeyFiles: true}, policyCatalog, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = securityManager.Close() })
+	h := startEngineN6ExecutionHarnessWithRegistry(t, rootDir, registry)
 	const llm = "/root/llm"
-	call := func(id, capacity string, params map[string]any) circulation.Response {
+	callFamily := func(id, capacity, family string, params map[string]any) circulation.Response {
 		t.Helper()
-		sendToN6ExecutionContext(t, h, llm, mkEngineN6ExecutionIntention(id, llm, capacity, circulation.ValueTypeUser, params))
+		sendToN6ExecutionContext(t, h, llm, mkEngineN6ExecutionIntention(id, llm, capacity, family, params))
 		for {
 			msg := recvEngineN6ExecutionMsgTimeout(t, h.sinkCh, id+" response", timeoutForLLMCore)
 			if msg.Kind == circulation.ValueKindResponse && msg.Response.Status != circulation.ValueStatusRunning {
 				return msg.Response
 			}
 		}
+	}
+	call := func(id, capacity string, params map[string]any) circulation.Response {
+		t.Helper()
+		return callFamily(id, capacity, circulation.ValueTypeUser, params)
 	}
 	withTools := func(provider string) map[string]any {
 		return map[string]any{"provider": provider, "model": "m", "parameters": map[string]any{"max_output_tokens": 8},
@@ -119,39 +254,122 @@ func TestEngine_N6_EXEC_LLMCoreAnswersAlikeInPythonAndRust(t *testing.T) {
 		return out
 	}
 
-	for _, via := range []string{"router", "direct"} {
-		ask := func(id, provider string, request map[string]any) map[string]any {
-			if via == "router" {
-				return problem(call(id+"-"+via, "infer", map[string]any{"provider": provider, "request": request}))
-			}
-			return problem(call(id+"-"+via, "infer."+provider, map[string]any{"request": request}))
+	for _, provider := range []string{"anthropic", "mistral", "fixture-provider"} {
+		request := withTools(provider)
+		request["output"] = map[string]any{"format": "json_schema", "schema": map[string]any{"type": "object"}}
+		first := call("tools-"+provider, "infer", map[string]any{"provider": provider, "request": request})
+		if first.Status != "ok" {
+			t.Fatalf("%s first tool turn: %+v error=%+v", provider, first, first.Error)
 		}
-		// the typed refusal of an unqualified provider: Rust (openai) and Python (mistral) answer the same, but the name
-		rust, python := ask("tools-openai", "openai", withTools("openai")), ask("tools-mistral", "mistral", withTools("mistral"))
-		renamed, _ := json.Marshal(python)
-		if same, _ := json.Marshal(rust); string(same) != strings.ReplaceAll(string(renamed), "mistral", "openai") {
-			t.Fatalf("%s: Rust answered %s, Python %s", via, same, renamed)
+		answer := mustExecutionPayloadMap(t, first.Payload["response"])
+		usage := mustExecutionPayloadMap(t, answer["usage"])
+		if fmt.Sprint(usage["cached_input_tokens"]) != "3" {
+			t.Fatalf("%s lost cache usage: %+v", provider, usage)
 		}
-		details, _ := rust["details"].(map[string]any)
-		if rust["code"] != "invalid" || details["reason"] != "tools_not_supported" || details["provider"] != "openai" {
-			t.Fatalf("%s: typed refusal %v", via, rust)
+		output := mustExecutionPayloadMap(t, answer["output"])
+		blocks, _ := output["assistant_content"].([]any)
+		if len(blocks) != 3 || mustExecutionPayloadMap(t, blocks[0])["provider"] != provider {
+			t.Fatalf("%s invalid tool output: %+v", provider, output)
 		}
-		// a provider without its key: the same generic failure, each with its own error_id
-		rust, python = ask("nokey-anthropic", "anthropic", plain("anthropic")), ask("nokey-scaleway", "scaleway", plain("scaleway"))
-		for _, failure := range []map[string]any{rust, python} {
-			details, _ := failure["details"].(map[string]any)
-			if failure["code"] != "internal" || failure["message"] != "wrapper capacity failed" || details["reason"] != "wrapper_capacity_failed" || details["error_id"] == nil {
-				t.Fatalf("%s: generic failure %v (Rust %v, Python %v)", via, failure, rust, python)
-			}
+		request["messages"] = append(request["messages"].([]any), map[string]any{"role": "assistant", "content": blocks},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "tool_result", "call_id": "tool_first", "content": "first"},
+				map[string]any{"type": "tool_result", "call_id": "tool_second", "content": "second"},
+			}})
+		second := call("continued-"+provider, "infer", map[string]any{"provider": provider, "request": request})
+		if second.Status != "ok" {
+			t.Fatalf("%s follow-up: %+v error=%+v", provider, second, second.Error)
+		}
+		answer = mustExecutionPayloadMap(t, second.Payload["response"])
+		output = mustExecutionPayloadMap(t, answer["output"])
+		if mustExecutionPayloadMap(t, output["content"])["ok"] != true {
+			t.Fatalf("%s wrong structured output: %+v", provider, output)
 		}
 	}
-
-	// each implementation ran in its own wrapper, and only the one its descriptors name
-	state := mustExecutionPayloadMap(t, callN6ExecutionReadState(t, h, llm, "llm-core-state").Payload)
-	for _, name := range []string{"llm_core_rust", "llm_core_python"} {
-		if ready, _ := wrapperSnapshotByName(t, state, name)[circulation.KeyReady].(bool); !ready {
-			t.Fatalf("%s did not run: %#v", name, wrapperSnapshotByName(t, state, name))
+	local := plain("local-model-server")
+	local["model"] = "local-model"
+	localAnswer := call("local-model-server", "infer", map[string]any{"provider": "local-model-server", "request": local})
+	if localAnswer.Status != "ok" {
+		t.Fatalf("anonymous compatible endpoint: %+v error=%+v", localAnswer, localAnswer.Error)
+	}
+	localResponse := mustExecutionPayloadMap(t, localAnswer.Payload["response"])
+	if mustExecutionPayloadMap(t, localResponse["output"])["content"] != "local answer" {
+		t.Fatalf("unexpected compatible endpoint answer: %+v", localResponse)
+	}
+	count := call("tokens", "tokens.count", map[string]any{"request": plain("anthropic")})
+	if count.Status != "ok" || fmt.Sprint(count.Payload["input_tokens"]) != "25" {
+		t.Fatalf("provider token count: %+v", count)
+	}
+	for _, provider := range []string{"openai", "scaleway"} {
+		failure := problem(call("noendpoint-"+provider, "infer", map[string]any{"provider": provider, "request": withTools(provider)}))
+		if details := mustExecutionPayloadMap(t, failure["details"]); details["reason"] != "missing_connection" || details["provider"] != provider {
+			t.Fatalf("%s unexpected diagnostic: %v", provider, failure)
 		}
+	}
+	missing := problem(call("nokey", "infer", map[string]any{
+		"provider": "fixture-no-key", "request": plain("fixture-no-key"),
+	}))
+	if details := mustExecutionPayloadMap(t, missing["details"]); details["reason"] != "missing_authentication" {
+		t.Fatalf("configured endpoint without a key: %v", missing)
+	}
+
+	state := mustExecutionPayloadMap(t, callN6ExecutionReadState(t, h, llm, "llm-core-state").Payload)
+	if ready, _ := wrapperSnapshotByName(t, state, wrapper)[circulation.KeyReady].(bool); !ready {
+		t.Fatalf("%s did not run: %#v", wrapper, wrapperSnapshotByName(t, state, wrapper))
+	}
+
+	route := func(id, model string) {
+		t.Helper()
+		response := call(id, "infer.resolve", nil)
+		if response.Status != "ok" || response.Payload["provider"] != "anthropic" ||
+			response.Payload["level"] != "fast" || response.Payload["model"] != model {
+			t.Fatalf("configured route: %+v error=%+v", response, response.Error)
+		}
+	}
+	route("before-write", "before")
+	written := callFamily("write-model-configuration", "matter.write", circulation.ValueTypeMatter,
+		map[string]any{"matter_id": "model_configuration", "data": modelSettings("after")})
+	if written.Status != "ok" {
+		t.Fatalf("write model configuration: %+v error=%+v", written, written.Error)
+	}
+	route("after-write", "before")
+	restarted := callFamily("restart-config-wrapper", "wrapper.restart", circulation.ValueTypeExecution, map[string]any{"name": wrapper})
+	if restarted.Status != "ok" {
+		t.Fatalf("restart model configuration wrapper: %+v error=%+v", restarted, restarted.Error)
+	}
+	route("after-restart", "after")
+
+	request := plain("mistral")
+	delete(request, "model")
+	delete(request, "provider")
+	request["messages"] = []any{map[string]any{"role": "user", "content": strings.Repeat("x", 96<<10)}}
+	successful := call("configured-success", "infer", map[string]any{"request": request, "provider": "mistral", "level": "standard"})
+	if successful.Status != "ok" {
+		t.Fatalf("configured inference: %+v error=%+v", successful, successful.Error)
+	}
+	answer := mustExecutionPayloadMap(t, successful.Payload["response"])
+	if mustExecutionPayloadMap(t, answer["output"])["content"] != "loopback answer" ||
+		mustExecutionPayloadMap(t, answer["resolved"])["model"] != "second" {
+		t.Fatalf("configured inference answer: %+v", answer)
+	}
+	failure := problem(call("unknown-level", "infer", map[string]any{"request": map[string]any{}, "level": "deep"}))
+	if details, _ := failure["details"].(map[string]any); details["reason"] != "model_level_unavailable" {
+		t.Fatalf("missing level: %v", failure)
+	}
+	// Changing just the base URL in the Matter does not authorize the old key there.
+	connection["base_url"] = endpoint + "/moved"
+	written = callFamily("move-endpoint", "matter.write", circulation.ValueTypeMatter,
+		map[string]any{"matter_id": "model_configuration", "data": modelSettings("after")})
+	if written.Status != "ok" {
+		t.Fatalf("write changed endpoint: %+v", written)
+	}
+	restarted = callFamily("restart-moved-endpoint", "wrapper.restart", circulation.ValueTypeExecution, map[string]any{"name": wrapper})
+	if restarted.Status != "ok" {
+		t.Fatalf("restart with changed endpoint: %+v", restarted)
+	}
+	failure = problem(call("credential-for-old-endpoint", "infer", map[string]any{"provider": "anthropic", "request": plain("anthropic")}))
+	if details := mustExecutionPayloadMap(t, failure["details"]); details["reason"] != "missing_authentication" {
+		t.Fatalf("moved endpoint: %v", failure)
 	}
 }
 

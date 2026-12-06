@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { existsSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { mkdir } from "fs/promises";
 import { createRequire } from "module";
 import path from "path";
@@ -30,6 +30,10 @@ type Plugin = {
         path: string;
       }) => { path: string; external?: boolean } | undefined
     ): void;
+    onLoad(
+      options: { filter: RegExp; namespace: string },
+      callback: (args: { path: string }) => { errors: Array<{ text: string }> } | undefined
+    ): void;
   }): void;
 };
 
@@ -41,6 +45,7 @@ export type ContextUIBuildInput = {
   sparkRoot: string;
   rootViewSourcePath: string;
   instanceRootDir?: string;
+  confineSources?: boolean;
 };
 
 export type ContextUIBuildOutput = {
@@ -107,6 +112,7 @@ async function buildReactContextUI(
         "@spark/pulse/runtime",
       ],
       plugins: [
+        ...(input.confineSources ? [confineContextSources(input)] : []),
         sparkPulseReactAliasPlugin(input.sparkRoot),
         typescriptSourceResolvePlugin(),
       ],
@@ -149,6 +155,28 @@ function sourceInputs(metafile: { inputs: Record<string, unknown> } | undefined,
   return [...result].sort();
 }
 
+// Opening a projection from a privileged editor must not turn a source
+// import into a read of arbitrary files on the machine.
+function confineContextSources(input: ContextUIBuildInput): Plugin {
+  const instance = input.instanceRootDir ?? input.contextDir;
+  const roots = [instance, path.resolve(instance, "..", "node_modules"), path.join(input.sparkRoot, "node_modules")]
+    .filter((directory) => existsSync(directory) && realpathSync(directory) === directory);
+  return {
+    name: "spark-confine-context-sources",
+    setup(buildApi) {
+      buildApi.onLoad({ filter: /.*/, namespace: "file" }, ({ path: filename }) => {
+        const real = realpathSync(filename);
+        const permitted = roots.some((root) => {
+          const relative = path.relative(root, real);
+          return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) &&
+            !relative.split(path.sep).some((part) => part === ".git" || part === ".brique");
+        });
+        if (!permitted) return { errors: [{ text: "A Context UI import is outside its instance and Spark dependencies." }] };
+      });
+    },
+  };
+}
+
 async function loadEsbuild(packageRoot: string): Promise<{
   build(options: unknown): Promise<unknown>;
 }> {
@@ -166,13 +194,16 @@ async function loadEsbuild(packageRoot: string): Promise<{
 }
 
 function resolveEsbuildUrl(packageRoot: string): string {
+  const requireFromPackageRoot = createRequire(path.join(packageRoot, "package.json"));
   try {
-    const requireFromPackageRoot = createRequire(path.join(packageRoot, "package.json"));
-    return pathToFileURL(requireFromPackageRoot.resolve("esbuild-wasm")).href;
-  } catch (err) {
-    throw new Error(
-      `Cannot resolve esbuild-wasm under ${packageRoot}: ${formatBuildError(err)}`
-    );
+    return pathToFileURL(requireFromPackageRoot.resolve("esbuild")).href;
+  } catch {
+    // The VS Code extension ships the platform-independent compiler.
+    try {
+      return pathToFileURL(requireFromPackageRoot.resolve("esbuild-wasm")).href;
+    } catch (err) {
+      throw new Error(`Cannot resolve the Spark UI compiler under ${packageRoot}: ${formatBuildError(err)}`);
+    }
   }
 }
 

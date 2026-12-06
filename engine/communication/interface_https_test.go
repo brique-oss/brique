@@ -254,7 +254,7 @@ func TestHTTPSInterface_N1_HTTPS_05_StartServerHandlerIngress(t *testing.T) {
 		t.Fatalf("expected server initialized")
 	}
 	t.Cleanup(func() { _ = h.Close() })
-	if h.server.TLSConfig == nil || h.server.TLSConfig.MinVersion != tls.VersionTLS12 {
+	if h.server.TLSConfig == nil || h.server.TLSConfig.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("expected TLS server config")
 	}
 

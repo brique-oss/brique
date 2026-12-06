@@ -175,21 +175,22 @@ export type ReadMeaningResultItem = {
 
 // meaning.query result item
 export type MeaningQueryResultItem = {
-  ok: boolean;
-  element_kind: string;
-  element_name: string;
+  element_id: string;
   ctx_id: string;
-  path?: string;
-  meaning?: MeaningDescriptor;
-  [key: string]: unknown;
+  element_type: string;
+  name: string;
 };
 
 export type CapabilityMeaningQueryFilter = {
   path: string;
-  op: "EXISTS" | "EQ" | "LIKE";
-  value?: unknown;
   match?: "ANY" | "ALL";
-};
+  not?: boolean;
+} & (
+  | { op: "EXISTS"; value?: unknown }
+  | { op: "EQ"; value: string | string[] | number }
+  | { op: "LIKE"; value: string | string[] }
+  | { op: "LT" | "LTE" | "GT" | "GTE"; value: number }
+);
 
 // read.state
 export type StateContextDescriptor = {
@@ -315,10 +316,12 @@ export type MeaningQueryParams = {
   ctx_mode?: "strict" | "subtree";
   limit?: number;
   offset?: number;
-  order_by?: "name" | "kind";
+  order_by?: "name" | "kind" | "number";
+  order_path?: string;
+  order_direction?: "asc" | "desc";
   filters?: CapabilityMeaningQueryFilter[];
 };
-export type MeaningQueryPayload = { result: MeaningQueryResultItem[] };
+export type MeaningQueryPayload = { result: MeaningQueryResultItem[] | null; truncated?: boolean };
 
 export type MeaningRebuildParams = { mode?: string; context?: string };
 export type MeaningRebuildPayload = {

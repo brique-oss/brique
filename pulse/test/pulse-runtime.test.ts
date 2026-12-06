@@ -78,6 +78,52 @@ test("wire protocol tolerates unknown fields", () => {
   assert.equal(message.kind, "response");
 });
 
+test("intention file actions use one-way calls and match the correlated local result", async () => {
+  const transport = new ManualTransport();
+  const manager = new TransportManager();
+  manager.register("default", transport);
+  const pulse = new PulseRuntime({ transportManager: manager, transportName: "default", uiName: "panel" });
+  try {
+    const intention = { ...sampleIntentionInput(), intention_id: "external-id", await_response: false };
+    const exported = pulse.exportIntentionFile("partner", intention, "/transfer");
+    const sent = transport.sent[0];
+    assert.equal(sent.kind, "intention");
+    if (sent.kind !== "intention") throw new Error("export was not sent");
+    assert.deepEqual(sent.intention.to, { context: "/root", type: "communication", cap: "intention.export" });
+    assert.equal(sent.intention.await_response, false);
+    assert.deepEqual(sent.intention.params, { principal_id: "partner", intention });
+
+    const feedback = (parent: string, params: Record<string, unknown>) => ({
+      kind: "intention" as const,
+      ts: new Date().toISOString(),
+      intention: {
+        ...intention,
+        intention_id: "feedback-id",
+        from: { context: "/root", type: "communication", cap: "intention.file.result" },
+        to: { ...sent.intention.from, cap: "intention.file.result" },
+        correlation: { parent_intention_id: parent },
+        params,
+      },
+    });
+    transport.receive(feedback("other-request", { action: "intention.export", ok: false, reason: "wrong_request" }));
+    const envelope = { format: "brique-encrypted-intention-file", version: "1", ciphertext: "Y2lwaGVydGV4dA" };
+    transport.receive(feedback(sent.intention.intention_id, { action: "intention.export", ok: true, envelope }));
+    const file = await exported;
+    assert.deepEqual(JSON.parse(file), envelope);
+
+    const imported = pulse.importIntentionFile(file, "/transfer");
+    const dropped = transport.sent[1];
+    assert.equal(dropped.kind, "intention");
+    if (dropped.kind !== "intention") throw new Error("import was not sent");
+    assert.equal(dropped.intention.await_response, false);
+    assert.deepEqual(dropped.intention.params, { envelope: file });
+    transport.receive(feedback(dropped.intention.intention_id, { action: "intention.import", ok: false, reason: "replay_duplicate" }));
+    await assert.rejects(imported, /replay_duplicate/);
+  } finally {
+    pulse.teardown();
+  }
+});
+
 test("wire protocol handles unknown kind best-effort", () => {
   const message = deserializeMessage(
     JSON.stringify({

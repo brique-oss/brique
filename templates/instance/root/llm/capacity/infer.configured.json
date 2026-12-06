@@ -1,0 +1,48 @@
+{
+  "brique": {
+    "cap_name": "infer.configured",
+    "kind": "compiled",
+    "wrapper": "llm_core_rust",
+    "rel_ctx": "",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "infer.configured",
+    "description": "Resolve the requested level and run a canonical inference through its provider."
+  },
+  "functional": {
+    "#root": {
+      "role": "Resolve the requested level and run a canonical inference through its provider.",
+      "inputs": {
+        "params": {
+          "request": {
+            "type": "object"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "response": {
+            "type": "object"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Resolve the requested level and run a canonical inference through its provider.",
+        "invariants": [
+          "The LLM Wrapper inserts the configured model and effort into the request and delegates inference to the selected provider Capacity."
+        ],
+        "failure": [
+          "Invalid selection or missing configuration reports a configuration error."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

@@ -24,9 +24,14 @@ import type { SparkRuntimeHandle } from "../../core/types.js";
 import { launchBrique } from "../../launchers/BriqueLauncher.js";
 import { clearTraceSegments } from "../../traceFiles.js";
 import { briqueBinaryName } from "../../util/briqueBinaryName.js";
+import { verifyEngineRuntime } from "../../util/localDiscovery.js";
 import { startVsCodeHost } from "./VsCodeHostRunner.js";
+import { watchLauncherWorkspace, type LauncherWorkspace } from "./launcherWorkspace.js";
 
 let editorRuntime: SparkRuntimeHandle | null = null;
+let editorPanel: vscode.WebviewPanel | null = null;
+let editorGeneration: string | undefined;
+let editorDiscovery: string | undefined;
 const projectionRuntimes = new Set<SparkRuntimeHandle>();
 let outputChannel: vscode.OutputChannel | null = null;
 
@@ -59,6 +64,9 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
       await createNewInstance(extensionContext);
     })
   );
+  void watchLauncherWorkspace(extensionContext, (request) =>
+    openSparkContext(extensionContext, path.join(request.root, "context.json"), request), logSpark,
+  ).catch((error: unknown) => logSpark(formatError(error)));
 }
 
 export function deactivate(): void {
@@ -75,9 +83,14 @@ export function formatBriqueEditorPanelTitle(contextPath: string): string {
 
 async function openSparkContext(
   extensionContext: vscode.ExtensionContext,
-  contextPath: string
+  contextPath: string,
+  attachment?: LauncherWorkspace,
 ): Promise<void> {
   try {
+    if (attachment && editorRuntime?.contextPath === contextPath && editorGeneration === attachment.generation && editorPanel) {
+      editorPanel.reveal(vscode.ViewColumn.One);
+      return;
+    }
     stopEditorRuntime();
     const sparkRoot = extensionContext.extensionUri.fsPath;
     const title = formatBriqueEditorPanelTitle(contextPath);
@@ -86,6 +99,7 @@ async function openSparkContext(
     const runtime = await startSpark(
       {
         contextPath,
+        runtimeDirectory: attachment?.discovery,
         sparkRoot,
         briqueBinaryPath: path.join(sparkRoot, "bin", briqueBinaryName()),
         uiConfig: {
@@ -103,7 +117,16 @@ async function openSparkContext(
         },
       },
       {
-        launchBrique,
+        launchBrique: attachment
+          ? () => { throw new Error("The Launcher engine is unavailable"); }
+          : launchBrique,
+        findEngineRuntime: attachment ? async (root, discovery) => {
+          const engine = await verifyEngineRuntime(root, discovery);
+          if (engine.state !== "ready" || engine.generation !== attachment.generation) {
+            throw new Error("The Launcher engine changed before BriqueEditor opened");
+          }
+          return engine;
+        } : undefined,
         startHost: (input) =>
           startVsCodeHost(input, {
             sparkRoot,
@@ -111,21 +134,29 @@ async function openSparkContext(
             onWebviewMessage: (message, respond) => {
               void handleEditorMessage(extensionContext, message, respond);
             },
-            createWebviewPanel: (viewType, panelTitle, showOptions, options) =>
-              vscode.window.createWebviewPanel(
+            createWebviewPanel: (viewType, panelTitle, showOptions, options) => {
+              const panel = vscode.window.createWebviewPanel(
                 viewType,
                 panelTitle,
                 showOptions,
                 options
-              ),
+              );
+              editorPanel = panel;
+              return panel;
+            },
           }),
       }
     );
 
     editorRuntime = runtime;
+    editorGeneration = attachment?.generation;
+    editorDiscovery = attachment?.discovery;
     runtime.host.onExit(() => {
       if (editorRuntime === runtime) {
         editorRuntime = null;
+        editorPanel = null;
+        editorGeneration = undefined;
+  editorDiscovery = undefined;
       }
       runtime.stop();
     });
@@ -153,6 +184,7 @@ async function launchContextUI(
       contextPath,
       editorContextPath: editorRuntime.contextPath,
       editorRootContextId: editorRuntime.uiRuntime.rootContextId,
+      runtimeDirectory: editorDiscovery,
       sparkRoot,
       onHostLog: (line) => logSpark(`[${path.basename(path.dirname(contextPath))}] ${line}`),
     });
@@ -340,6 +372,9 @@ async function filterRootContextFiles(
 }
 
 function stopEditorRuntime(): void {
+  editorPanel = null;
+  editorGeneration = undefined;
+  editorDiscovery = undefined;
   if (!editorRuntime) return;
   const runtime = editorRuntime;
   editorRuntime = null;

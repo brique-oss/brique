@@ -19,7 +19,8 @@ dependency rule is enforced by `engine/architecture_test.go`: `contracts` import
 | `cmd/brique/` | the engine's process entry: flags, security start-up, signals, shutdown |
 | `cmd/brique-sec/` | offline administration of the instance's security |
 | `cmd/brique-launcher/`, `cmd/brique-web/`, `cmd/brique-browser-host/` | the launcher, the public web host and the browser native host (composition only) |
-| `contracts/` | formats shared by several components, standard library only: `directoryobject`, `buildinfo`, `publication`, `webprofile`, `instanceselection`, `connectiondiagnosis` |
+| `contracts/` | formats shared by several components, standard library only: `directoryobject`, `buildinfo`, `publication`, `webprofile`, `instanceselection`, `connectiondiagnosis`, `securityadmin` (what BriqueSec reports as JSON) |
+| `contracts/deployment/` | deployment and prepared Wrapper inventory formats and validation |
 | `platform/` | operating-system primitives: `filesystem` (atomic files), `protectedfile`, `locking`, `storage` (free disk), `listener` (accept back-off) |
 | `engine/context/` | the context tree and its loops |
 | `engine/communication/` | routing, interfaces (ws, http, https), signed ingress and egress |
@@ -305,6 +306,483 @@ npm run qualify:matter-proxy -- --read-handle ... --read-expected ... --write-ha
 The probe verifies TLS, range resume, ETag binding, Bearer placement and the upload digest without
 printing either bearer token. `npm run test:deployment` tests the probe contract locally.
 
+## Docker deployment contract
+
+### Deploy from Brique Launcher
+
+The definition of a deployment belongs to the instance, like its Wrappers: the `deploy/`
+directory next to `root/`. It holds `Dockerfile.builder` (the toolchains that compile and
+prepare the Wrappers), `Dockerfile` (the runtime image) and `images.json` (format
+`brique.deployment.images`, version `"1"`), which pins by digest the base and toolchain images
+the recipes start from. The Compose files and the `brique-admin` entry point stay with the
+Launcher: they are the contract through which it starts and administers every deployment. A new instance receives the definition of the
+template, which fits the template's Wrappers. The person maintains it as the world evolves:
+a Wrapper in another language, a system library, a newer base image. The Launcher applies the
+instance's definition as a fixed sequence of steps and asks nothing about images, registries,
+runtimes or Wrappers; an instance without `deploy/` uses the template definition of the
+Launcher's version. When the definition no longer fits, Deploy stops at the build step with
+Docker's message, and the fix belongs in the instance's `deploy/`.
+
+Open **Deployment** on a local instance. The form asks only for the destination:
+
+* **SSH host**: a host of your SSH configuration, with a known host key, whose account runs as
+  UID 10001 and may use Docker;
+* **Remote instance name**: prefilled with the local name; it becomes the instance ID.
+
+The deployment directory defaults to `~/brique/<remote instance name>` in that account, and
+can be changed under **Advanced**; it must not exist yet. It holds what the instance
+accumulates and must survive the container: `instance/` (the world), `machine/` (identity,
+policy, secrets, replay and audit), `launcher/`, `publication/` and `deployment.json`. The
+image holds only the program and is replaced at each upgrade.
+
+**Deploy** then runs the sequence:
+
+1. Check the destination: SSH, the account, Docker and Compose, a new directory under a
+   writable parent, and the platform (`linux/amd64` or `linux/arm64`).
+2. Take the Linux runtime package of that platform the Launcher carries: packaging the
+   Launcher (`npm run setup`) cross-compiles the runtime for both platforms next to the native
+   one, into `runtime/linux-amd64` and `runtime/linux-arm64` of the repository and of the
+   application alike (`node scripts/build-runtime.mjs --output <dir> --target linux/<arch>`), so the
+   installed Launcher needs no source and no toolchain. A cross package carries no native UI
+   compiler, and its build information is read from its binaries; the image checks it by running them.
+3. Copy the instance, its `deploy/` definition included (pausing it if it runs and the
+   Launcher started it), and send it with the runtime over SSH.
+4. Build the image on the destination: a builder image compiles and prepares the Wrappers of
+   the instance (the declared commands of compiled Wrappers, the `requirements.txt` of the named
+   Python environments), seals `wrappers.json`, and `deploy/Dockerfile` assembles the runtime
+   image, both from the instance's `deploy/`. The image is never pushed; the deployment names it by its local image ID
+   (`sha256:…`) in `runtime.image_digest`. The same inputs reuse the image already built there.
+5. Verify the image against the copied Contexts, create a fresh BriqueSec identity on the
+   server and copy the local security rules and secret authorizations.
+6. Write `deployment.json`, start the instance and add it to **Remote**.
+
+**Where the image is built.** On the destination by default, as above. It can instead be built
+**on this computer**, with its Docker and the same steps, then sent over SSH (`docker save` piped
+to `docker load` on the destination, about 200 MB): for a server without Internet access or too
+small to compile the Wrappers. The image keeps its digest, so everything after step 4 is the same.
+The instance's `images.json` sets the default with `"build": "destination"` or `"local"`;
+**Advanced** in the Deployment form changes it for one deployment, and offers this computer only
+when its Docker answers (on macOS that Docker itself runs in a virtual machine, such as colima or
+Docker Desktop). A server of another architecture than this computer's Docker is built through
+emulation, which works but is much slower.
+
+Configure secret values, model keys and external principals afterwards in the remote
+instance's BriqueSec.
+
+#### Administering a deployed instance
+
+The Launcher administers a deployed instance over SSH through its `./admin`, with the screens of a
+local one: **Overview** (start, stop, restart, logs, update, how to reach it), **Models** and
+**BriqueSec**. The engine of a deployment is reachable only inside its container, so Models goes
+through the launcher there: `./admin models read|write|restart|probe` takes a JSON request on its
+standard input and answers in JSON, with the code the local Models uses; the remote engine must run.
+An API key set in a remote Models is stored by the remote BriqueSec for the LLM wrappers the
+deployed `llm/context.json` declares, like a local one.
+
+#### Versioning a deployed instance with Git
+
+When the local instance directory is a Git repository with an `origin` remote, the deployment is
+versioned with it, on a branch of its own, `instance/<remote instance name>`:
+
+1. The deployed copy carries the repository (`instance/.git`). On the server, the branch is created
+   from the local `HEAD`, and what the deployment changes or adds (the deployed `security/access.json`
+   and root `context.json`, uncommitted local changes) is committed on it, so the server's checkout is
+   clean. `deployment.json` records the remote, its URL, the branch and the `admin-only-fast-forward`
+   policy; `git-stage/` and `git-credential/` are created.
+2. The Git administration image is built on the server from `deploy/Dockerfile.git-admin`, with the
+   instance definition's `builder` image as its base (it has Git and OpenSSH) and the deployment's
+   maintenance launcher; `./admin` uses it (`BRIQUE_GIT_IMAGE`).
+3. **Connect Git**, in the remote Overview, gives the server write access to the repository once: for
+   an HTTPS URL, an account name and a token scoped to that repository, written to `git-credential/`
+   and never shown again; for an SSH URL, a deploy key generated on the server, whose public key is
+   shown to add to the Git host, and the host key recorded on first connection. It then pushes the
+   branch.
+4. **Pull** fast-forwards the server to the branch after checking the candidate against the installed
+   contracts, with a backup and a return to the previous state on failure; **Push** commits what changed
+   on the server, with a message, and pushes the branch. To deliver from the local instance, merge into
+   `instance/<name>` and push it, then Pull.
+
+A local instance without a repository is deployed as before, without Git.
+
+#### Rotating the signing key of a deployed instance
+
+A deployment pins its signing key: `deployment.json` records its identifier as
+`expected_public_key_fingerprint`, and the engine refuses to start with another key. Rotating it
+is therefore a procedure, which the remote **Instance keys** runs:
+
+1. **Prepare replacement key** creates the new key next to the active one, which stays active and
+   pinned (`brique-sec key prepare`, allowed in a deployment). Give its public key to the peers.
+2. **Activate replacement** runs `./admin identity activate <key id>`: it stops the instance,
+   activates the key offline (the only way a deployment accepts `key activate`), records the new
+   identifier in `deployment.json` (`brique-launcher deployment set-fingerprint`), and starts it again
+   if it was running. At that start the engine is still on the generation signed by the previous
+   key, with the rotated generation requested: it checks the pin on the requested generation, which
+   it adopts before readiness, never on the one it leaves. Under the previous pin it refuses it.
+   The Launcher then records the new key for this remote instance: it checks every later
+   `./admin` call against the key it registered, so a key rotated from another computer makes
+   it refuse them until the instance is forgotten and added again.
+3. The previous key is retained so older messages still verify; **Revoke retained key** ends it.
+
+**Discard replacement** removes a prepared key that was never activated.
+
+#### Updating a deployed instance
+
+A deployed instance keeps running its image until it is updated. **Update** in the remote
+instance's Overview moves it to the Brique version of this Launcher, without reinstalling it:
+
+1. The deployed copy carries its definition in `instance/deploy/` (written at deployment from the
+   local instance's `deploy/`, or the template's). The update builds the new image on the
+   destination from that definition's `Dockerfile`, the Linux runtime this Launcher carries and the
+   **Wrappers of the installed image** with their sealed inventory, taken out of it unchanged: a
+   runtime switch changes Brique, never the Wrappers, and nothing is compiled. A change of the
+   Wrappers comes with a new deployment or a Git pull, which check it against the contracts.
+2. It installs that runtime's Linux launcher at `host/brique-launcher` of the deployment, which
+   `./admin` uses for maintenance (`BRIQUE_HOST_LAUNCHER`), and writes the candidate
+   `deployment.json`: the current one with the new commit, image digest and Wrapper manifest digest.
+3. `./admin runtime switch <image> <candidate>` checks the candidate, stops the instance, takes a
+   backup, selects the new image and starts it; if the new image does not become ready, it selects
+   the previous one again. Nothing else of the deployment changes: identity, policy, secrets, data.
+
+When the Launcher's version is the one already installed, Update says so and does nothing.
+
+#### A reachable server instance
+
+A server instance is always on at a stable address, so other instances can reach it at any time. When the local Web UI is published, **Advanced** offers to serve the instance over
+HTTPS: an origin (`https://brique.example.org`, or an IP for a private network) and the server
+IPv4 that listens on port 443. The web server image comes from the instance's `images.json`.
+With an origin, the deployment makes the instance both a public page and reachable by other instances:
+
+1. Caddy serves, on port 443 only, the published Web UI at `/` (what an anonymous visitor may
+   do there is what the policy grants `public.web`, §3.3.1 of SECURITY.md) and the signed ingress
+   `/brique/msg`, through which other instances send intentions. A DNS name gets a Let's Encrypt
+   certificate, which peers trust without importing anything; an IP gets Caddy's internal CA.
+   Caddy accepts TLS 1.3 only, as does the engine everywhere (D55 in SECURITY.md); so does its
+   relay to `outerCtx`.
+2. In the deployed copy, the root signed HTTPS interface (`outerCtx`, added if the instance has
+   none) listens on `127.0.0.1:18443` with its path `/brique`, behind Caddy, with a certificate
+   made on the server for `127.0.0.1` that Caddy trusts (`proxy/trust/signed-upstream.pem`). The
+   local instance keeps its own `outerCtx` unchanged.
+3. Once deployed, the remote Overview shows **Reach this instance**, each value to copy: the
+   instance name (the audience peers address), the endpoint `https://<origin host>/brique/msg`,
+   its public signing key and the registration command a peer runs. A peer adds it in BriqueSec
+   as a principal of kind instance with a remote destination of that endpoint, and addresses it
+   as `@ext_<principal>~<instance name>:/root`.
+
+Every deployed instance can send, with or without an origin: its deployed copy always gets the
+root `outerCtx` on `127.0.0.1:18443` and a certificate made on the server, which outgoing messages
+use; only the ingress at `<origin>/brique/msg` needs an origin. A remote instance's BriqueSec runs
+**Diagnose** on a destination from the server itself (`./admin diagnose <principal> <destination>`,
+relayed to the launcher in the container): configuration, network policy, DNS, TCP, TLS and HTTP
+against that peer, with the client and roots of a real signed send. The identity and signature steps
+wait for a dedicated signed probe (SECURITY.md, D54).
+
+Building and pushing images by hand, for a registry or an isolated server, stays available on
+the command line ("Assemble a prepared Linux image" below), not in the Launcher.
+
+Open **Remote** in the Launcher to start, stop, restart, read logs or manage BriqueSec
+over SSH. A restart uses the installed image. BriqueSec remains available with the engine
+stopped. **Add remote** reads a previously installed `deployment.json` and uses the
+deployment’s executable `./admin` entry point, which supplies the environment to
+`brique-admin`.
+
+The Launcher can validate the two documents of a proposed Docker deployment on any build host.
+
+```sh
+brique-launcher deployment validate deployment.json wrappers.json --json
+```
+
+`deployment.json` declares format `brique.deployment`, version `"1"`, the installation alias,
+the expected public signing key fingerprint, the source commit, the image SHA-256 digest (the
+local image ID of an image built on the destination, or the registry digest of an image assembled by
+hand) and the target platform. The contract accepts `linux/amd64` and `linux/arm64`. It also declares the
+instance and machine directory paths and, when used, the publication and the web profile.
+`runtime.wrapper_manifest_digest` is the SHA-256 digest of the exact bytes of `wrappers.json`.
+The command checks this binding and the platform agreement. The current validation is
+document-only. Checking the actual image, mount objects, binary contents and instance identity
+requires the builder and deployment preflight.
+
+`wrappers.json` declares format `brique.deployment.wrappers`, version `"1"`, and the same platform.
+Its sorted inventory lists paths, byte sizes and SHA-256 digests relative to
+`/opt/brique/wrappers`. Each situated Wrapper declares its mode, argument-vector command,
+definition digest, bindings, resolved dependencies and the names of any secrets requested
+at launch. Bindings may refer to a Context other than the Wrapper's owner. The first command
+argument names an executable in the immutable inventory. For an interpreted Wrapper the second
+argument names its inventoried script, followed by any script arguments. The definition digest
+binds the complete Wrapper object in its Context descriptor using Go's JSON encoding of the
+decoded object. Reformatting and object key order leave it unchanged.
+
+The contract separates image contents from the paths that a running instance needs. The
+following inventory records the current filesystem responsibilities for the Docker builder and
+Launcher.
+
+| Source or state | Current location and treatment |
+|---|---|
+| Context and Capacity definitions | `context.json` and the Context's `capacity/` directory. The instance can change contracts and DSL that use delivered bindings. A Context reload may be required to adopt a file edit. |
+| Wrapper execution inputs | `code/<wrapper>/`, shared instance `wrapper/` libraries and `venv/` or `envs/<name>/venv/`. The builder prepares their production equivalents in the image. Today the development execution loop can also compile into `build/<wrapper>/`. |
+| Business data | `matter/`, including transfer staging, the durable event store under `matter/.events/` and Continuity Matters. Documents and other mutable elements stay with the instance. |
+| Observations and derived data | Context-local `trace/` segments follow the configured retention policy. The semantic index under `projection/` and generated UI builds can be rebuilt from their sources. The web host uses a separately selected immutable publication. |
+| Machine state | The protected security directory holds identity, activation and replay state, secrets, audit and `wrappers/<name>/` private state. The Launcher registry stores the installed runtime and publication selection. |
+| Temporary execution state | Context-local `tmp/wrapper_<name>/`, local control sockets and discovery files. The deployed layout must provide the writable paths required by these components. |
+
+### Assemble a prepared Linux image
+
+Prepare a Linux runtime package for the target platform with `npm run build:runtime`. Separately
+compile the selected Wrappers or prepare their interpreters and dependencies for that same
+platform. Stage their executables, scripts, imported modules and environments under one
+artifact directory. Its deployment path is `/opt/brique/wrappers`. Preserve the layout that
+the packaged scripts use to locate their libraries, and use regular files for the inventory.
+Use a digest-pinned base image containing the required system libraries and programs.
+
+The preparation plan has the `wrappers.json` shape without `files` or `definition_digest`.
+Write the resolved commands as argument arrays using the deployed paths. The seal command
+reads the actual Wrapper definitions from the instance and hashes the staged files.
+
+```sh
+brique-launcher deployment seal-wrappers /path/to/instance/root wrapper-plan.json \
+  /path/to/wrapper-artifacts > /path/to/manifest-directory/wrappers.json
+WRAPPER_DIGEST="sha256:$(sha256sum /path/to/manifest-directory/wrappers.json | cut -d ' ' -f 1)"
+
+docker buildx build --platform linux/arm64 --load -t brique-prepared:test \
+  --build-arg BASE_IMAGE="$BASE_IMAGE" \
+  --build-arg WRAPPER_MANIFEST_DIGEST="$WRAPPER_DIGEST" \
+  --build-context runtime-package=/path/to/linux-runtime \
+  --build-context wrapper-artifacts=/path/to/wrapper-artifacts \
+  --build-context wrapper-manifest=/path/to/manifest-directory deploy
+```
+
+The Dockerfile verifies the runtime package and inventory during assembly. Compile Wrappers and
+install language dependencies before this assembly step. The three build contexts should hold
+only the corresponding deployment artifacts. Identity, secrets and data are provisioned
+separately. The image uses UID/GID 10001, and the instance and machine mounts must grant
+the corresponding access. The engine entry point uses the image inventory for every Wrapper
+launch. The instance mount and private machine mount stay distinct from that inventory.
+
+To check the image against the deployed descriptors before running it:
+
+```sh
+docker run --rm --read-only \
+  --mount type=bind,src=/path/to/instance,dst=/var/lib/brique/instance,readonly \
+  brique-prepared:test check
+```
+
+### Run the installed image with Compose
+
+On the Linux host, install the image under its digest reference and provision
+`deployment.json`, `instance/root/`, `machine/` and `launcher/` under one deployment directory.
+The deployment manifest records the image and Wrapper inventory digests, the Brique commit,
+the platform and the absolute host paths for `instance/` and `machine/`. The machine directory
+contains the provisioned Brique Sec identity and active policy. Give UID 10001 access to the
+instance, and own the private directories `machine/` and `launcher/` with that UID.
+
+```sh
+export BRIQUE_PROJECT=my-instance
+export BRIQUE_DEPLOY_DIR=/srv/brique/my-instance
+export BRIQUE_IMAGE='registry.example/brique@sha256:<image-digest>'
+docker image inspect "$BRIQUE_IMAGE" >/dev/null
+deploy/brique-admin start
+deploy/brique-admin status
+deploy/brique-admin restart
+deploy/brique-admin logs
+```
+
+For a local web application, declare the prebuilt publication and its generation in the
+manifest, then export `BRIQUE_PUBLICATION_DIR` with the same absolute path. The publication
+is mounted read-only and Brique Web binds to container loopback. [Compose web overlay](../deploy/compose.web.yaml)
+
+The Launcher bootstraps its registry once and supervises the engine and optional web host.
+The health check verifies authenticated engine readiness and the web health endpoint when
+enabled. `brique-admin restart` waits for the selected runtime to start again. It uses the
+same image, mounts and identity and runs with the local Docker image cache. `brique-admin stop`
+persists the stop in `launcher/`. After a host restart or container replacement, the supervisor
+remains available for `brique-admin start` and the instance reports `stopped` until started.
+`brique-admin logs` shows the latest combined engine and web log. Use
+`brique-admin logs --component launcher` for bootstrap and supervisor output.
+
+### Administer deployment security over SSH
+
+Run `brique-admin security` on the Docker host with the same deployment environment. Use an
+SSH account authorized to administer that host's Docker daemon. The command serializes
+security changes with `start`, `stop` and `restart` using the host's `flock` command.
+
+```sh
+deploy/brique-admin security doctor
+deploy/brique-admin security status
+deploy/brique-admin security diff
+deploy/brique-admin security apply
+```
+
+For an existing identity, provision its private machine directory through a protected
+transfer and record its public signing-key fingerprint in `deployment.json`. To create a
+new identity on the host, run `deploy/brique-admin security init --instance my-instance`
+against an empty protected `machine/` before creating `deployment.json`. Use the reported
+signing-key fingerprint as `expected_public_key_fingerprint`. During startup the engine
+checks the actual signing key, including its protected file permissions.
+
+With the engine ready, `apply` installs the signed generation and confirms activation through
+the engine's owner-only local control socket. With the engine stopped, `apply` saves the
+requested generation for the next start. The engine verifies the requested generation and
+its signed policy hash before readiness. `security status` reports the latest installed
+generation, the requested generation and the live or last active generation.
+
+If the service cannot start, use `deploy/brique-admin security --offline doctor`. The
+maintenance container uses the installed image digest and the instance and machine mounts.
+It runs without network access. The `--offline` option also lets an operator install a
+correction before starting the same image. Feed a secret value over standard input, for
+example `deploy/brique-admin security secret add provider_key < /secure/provider_key`. The
+signed policy grants the wrapper access to the named secret. Restart the affected wrapper
+after a rotation or revocation to discard the value held by its old process.
+
+### Publish a prepared UI and expose it over TLS
+
+Build each UI snapshot with the installed runtime's publisher. Mount a parent publication
+directory and place each verified snapshot in a subdirectory named by its `spub1_…` ID.
+Set `BRIQUE_PUBLICATION_DIR` and `paths.publication` to that parent. The manifest's
+`publication.generation` selects the first snapshot. To activate a subsequent snapshot,
+place the complete generation in the mounted directory and run the following command.
+
+```sh
+deploy/brique-admin publish spub1_...
+deploy/brique-admin status
+```
+
+The Launcher verifies the snapshot and restarts the running instance on the same image.
+It saves the selection once the engine and web host are ready, and restores the previous
+snapshot if startup fails. On a stopped instance the selection takes effect at the next
+start. Keep the snapshots you intend to select again. A directly mounted snapshot remains
+available for fixed installations.
+
+Choose `web.profile` in `deployment.json`. With `local`, the web host stays on loopback.
+With `private` or `server`, set `web.trusted_proxy` to `caddy` and
+`web.public_origin` to the exact HTTPS origin on port 443. Export `BRIQUE_BIND_IP` as the
+host IPv4 address and `BRIQUE_PROXY_IMAGE` as an installed Caddy image pinned by digest.
+Create `proxy/trust/` and a private, UID 10001-owned `proxy/data/` under the deployment
+directory. Generate the proxy configuration with the Launcher from the same runtime.
+
+```sh
+brique-launcher deployment caddyfile "$BRIQUE_DEPLOY_DIR/deployment.json" > "$BRIQUE_DEPLOY_DIR/proxy/Caddyfile"
+deploy/brique-admin start
+deploy/brique-admin logs --component proxy
+```
+
+The private profile binds to a LAN, VPN or loopback address. Distribute Caddy's public
+local CA certificate from `proxy/data/caddy/pki/authorities/local/root.crt` to the clients
+that should trust it. The server profile uses a public DNS name and ACME TLS-ALPN-01 on
+TCP 443. The proxy shares the service's network namespace. If replacing the Brique
+container, recreate both services together so Caddy attaches to the replacement.
+[TLS Compose overlay](../deploy/compose.tls.yaml)
+
+The proxy serves the published UI, its public WebSockets and Matter bearer transfers.
+Their admission stays in the engine. Optional routes are selected independently:
+
+- `remote_mcp` opens `/mcp` to the prepared `mcp_remote` Wrapper at
+  `127.0.0.1:18220`. Its bearer-token policy applies.
+- `signed_ingress` opens `/brique/msg`. Configure the root signed HTTPS adapter with
+  `deploy/brique-admin security tls init --addr 127.0.0.1:18443 --host 127.0.0.1`.
+  Put a copy of the public certificate or its issuing CA at `proxy/trust/signed-upstream.pem`.
+- `identified_browser` opens the signed discovery descriptor and `/brique/ui`. Use the
+  same upstream TLS configuration and set the root adapter's `browser_wss` endpoint
+  to `wss://<public-host>/brique/ui` with that exact HTTPS UI origin.
+
+### Back up, restore and switch runtime versions
+
+Run maintenance on the host as the account that owns `machine/` and `launcher/` and can
+operate Compose. Put a compatible native `brique-launcher` on its path or set
+`BRIQUE_HOST_LAUNCHER` to that binary. Prepare both runtime images in the local image cache
+before switching. The installed digest is recorded when a switch completes.
+
+```sh
+deploy/brique-admin backup create
+deploy/brique-admin runtime switch 'registry.example/brique@sha256:<digest>' /path/to/candidate-deployment.json
+deploy/brique-admin runtime status
+```
+
+The cold backup stops traffic and the engine, locks the root and machine directories, and
+writes a protected archive under `backups/` with its SHA-256 digest. It includes the complete
+checkout, data, private machine state, runtime manifest, selected publication and configured
+proxy state. It preserves POSIX modes and numeric owners. Git worktrees and object stores
+that depend on paths outside the checkout need a self-contained checkout before backup.
+Backups contain private keys and secret values. Encrypt the archive before exporting it.
+If the engine was running, the command starts it again after the snapshot is written.
+
+To restore to a fresh host, fence the source so it cannot start again with that identity.
+Capture the authoritative checkpoint on the stopped source after its last activity.
+Transfer the checkpoint through the same protected channel as the archive. Reconcile any
+external effects since the snapshot. On the destination, set `BRIQUE_DEPLOY_DIR` to a
+directory that does not exist and `BRIQUE_IMAGE` to the archived digest.
+
+```sh
+# On the fenced source
+deploy/brique-admin backup checkpoint > source-checkpoint.json
+# On the destination
+deploy/brique-admin backup restore /secure/backup/<id> /secure/source-checkpoint.json --source-stopped
+```
+
+Restore verifies the archive, exact runtime, signing identity, active policy and replay.
+If the source checkpoint has advanced, use a fresh cold backup taken after fencing the
+source. The restored deployment stays stopped until explicitly started. For a web
+deployment, update the host mount variables to the restored paths before starting it.
+
+Runtime switches require both images to declare read and write support for deployment
+state format 1 and use the same prepared Wrapper inventory. The compatibility check runs
+before shutdown. Each switch saves a cold backup and writes its pending selection to
+`launcher/runtime-transition.json`. If startup fails, the Launcher can return to the
+previous image using the current durable state. After an interrupted operation,
+`deploy/brique-admin runtime recover` selects the previous image. The administrative log
+is in `launcher/administration.jsonl`.
+
+### Synchronize instance sources with Git
+
+Build the Git administration image for the deployment platform from the matching
+runtime package and a digest-pinned base containing Git,
+OpenSSH and CA certificates. Install that image and set `BRIQUE_GIT_IMAGE` to its digest
+reference. Use a self-contained checkout of the instance branch in `instance/`.
+Set the declared remote to the exact URL recorded in `deployment.json`.
+[Git administration Dockerfile](../deploy/Dockerfile.git-admin)
+
+```json
+{
+  "remote": "origin",
+  "url": "ssh://git@git.example/my-instance.git",
+  "branch": "instance/my-instance",
+  "policy": "admin-only-fast-forward"
+}
+```
+
+Place this object in the manifest's `git` field. Create `git-stage/` and
+`git-credential/` under the deployment directory as UID 10001 with mode `0700`.
+Use files with mode `0600` in `git-credential/`. For SSH, put the deploy key in
+`deploy_key` and the verified server key in `known_hosts`. For HTTPS, put the account
+name and repository-scoped token in `username` and `token`. Set
+`require_signed_commits` in the Git configuration to require SSH commit signatures,
+with trusted signers in `allowed_signers` and the push signing key in `signing_key`.
+
+```sh
+deploy/brique-admin git status
+deploy/brique-admin git pull
+deploy/brique-admin git pull --publication spub1_...
+deploy/brique-admin git push "Describe the instance source changes"
+deploy/brique-admin git recover
+```
+
+Pull checks a clean, fast-forward candidate against the installed Context and Wrapper
+contracts before stopping the instance. It takes a cold backup, advances the checkout
+in place and restores the previous operating state. For changed UI sources in a web
+deployment, build a compatible generation from the incoming revision and deliver it to
+the mounted publication store before the pull. A change to `security/access.json`
+remains a policy draft until explicitly authorized with Brique Sec. If the operation is
+interrupted during apply or restart, `git recover` returns to the previous selection.
+
+Push commits eligible instance sources while the engine is stopped. Matters, trace and
+runtime data, private files and image-owned Wrapper sources stay outside Git synchronization.
+The push report gives the local commit and the observed remote commit separately.
+When the remote has diverged, the local commit is retained and a previously running
+instance is restarted.
+
+### Qualify a deployment
+
+The operator recipe includes a repeatable instance, a two-Wrapper composition, a
+native baseline, and the Linux Compose acceptance matrix. [Qualification recipe](../deploy/qualification.md)
+
 ## Security in short
 
 An instance talks to other instances over signed HTTPS only once it has been given a name and keys:
@@ -313,7 +791,8 @@ An instance talks to other instances over signed HTTPS only once it has been giv
 brique-sec --root <instance>/root init --instance <name>                 # once
 brique-sec --root <instance>/root key show                                # what to give a peer
 brique-sec --root <instance>/root tls init --host <name or address> --addr 0.0.0.0:8443   # HTTPS certificate + interface
-brique-sec --root <instance>/root tls trust <peer's certificate.pem>
+brique-sec --root <instance>/root tls inspect <peer's certificate.pem>   # check its fingerprint with the peer
+brique-sec --root <instance>/root tls trust <peer's certificate.pem> --fingerprint <sha256>
 brique-sec --root <instance>/root principal add <peer> --kind instance --key <its public key>
 brique-sec --root <instance>/root grant add <peer> call '/root/tools/capacity/*'
 brique-sec --root <instance>/root peer add <peer> --audience <its name> --interface outerCtx --target https://host:8443/brique

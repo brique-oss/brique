@@ -7,7 +7,8 @@ const muted = "var(--syn-text-muted, rgba(232,234,237,0.55))";
 export const styles: Record<string, React.CSSProperties> = {
   root: { display: "flex", height: "100%", minHeight: 0, background: "var(--syn-surface-overlay, #1a1b1e)", color: "var(--syn-text-primary, #e8eaed)", fontFamily: "system-ui, sans-serif", fontSize: 14 },
   side: { width: 340, minWidth: 260, display: "flex", flexDirection: "column", borderRight: border, minHeight: 0 },
-  sideHeader: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", borderBottom: border },
+  sideHeader: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "10px 12px", borderBottom: border },
+  sideActions: { display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 },
   title: { fontWeight: 600 },
   list: { overflow: "auto", flex: 1, padding: 6 },
   row: { display: "flex", flexDirection: "column", gap: 2, padding: "7px 9px", borderRadius: 6, cursor: "pointer", border: "1px solid transparent" },

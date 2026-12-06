@@ -150,6 +150,7 @@ const styles: Record<string, React.CSSProperties> = {
     gridTemplateRows: "4fr 96fr",
     boxSizing: "border-box",
     overflow: "hidden",
+    backgroundColor: "var(--syn-app-bg)",
   },
   navigation: {
     minHeight: 0,

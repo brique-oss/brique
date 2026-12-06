@@ -81,7 +81,7 @@ class TransientRetry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(broken.posts, 3)
 
     def test_an_answer_cut_at_max_tokens_says_so(self):
-        anthropic = load("infer_anthropic")
+        anthropic = load("anthropic_messages")
         cut = {"content": [{"type": "text", "text": '{"intentions": [{"id"'}], "stop_reason": "max_tokens", "usage": {}}
         with self.assertRaises(anthropic.CapacityCallError) as caught:                 # a stable code, not a bare ValueError
             anthropic._normalize_response(cut, 1, "json_schema")

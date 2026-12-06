@@ -34,7 +34,7 @@ The content is the substance of the Matter (`<matter_id>.json`), never its descr
 |---|---|
 | `id` | Unique identifier of the pilot definition. |
 | `prompt` | Main prompt defining the cognitive identity of the pilot. It can describe in particular its role, its way of reasoning, its domain, its responsibilities, its cognitive constraints, its decision style. |
-| `model` | LLM model used by default. |
+| `model` | Optional explicit provider and model override. Omission uses the instance defaults in `/root/llm`. |
 | `parameters` | Inference parameters associated with the model. Possible examples: `temperature`, `max_tokens`, reasoning effort, parameters specific to the provider or the model. The exact content remains dependent on the inference capacity used. |
 | `default_projection` | Definition of the continuity projection used by default to build the context of the pilot. |
 | `known_capacities[]` | Set of the Capacities explicitly known by this pilot from the start of a continuity. |
@@ -59,11 +59,7 @@ It must not contain the particular state of a continuity. It therefore does not 
 
 ## `model`
 
-`model` designates the inference model to use by default.
-
-It does not directly represent the execution provider of the model if this distinction is already handled by the context or by the inference Capacity.
-
-The exact definition of this reference will depend on the contract of the LLM subsystem.
+`model` designates an explicit provider and model. Omission uses the instance's default provider and default level, initially `fast`. The shipped Guide uses this default. A resumed conversation retains its recorded provider and model.
 
 ## `parameters`
 
@@ -175,7 +171,7 @@ The separation is therefore:
 ## Invariants
 
 - `prompt` is mandatory.
-- `model` is mandatory.
+- `model` is optional.
 - `default_projection` is defined explicitly or has a default value known to the system.
 - `known_capacities[]` can be empty.
 - `rules[]` can be empty.

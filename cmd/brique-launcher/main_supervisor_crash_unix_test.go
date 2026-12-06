@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +22,15 @@ import (
 )
 
 func TestKilledLauncherCausesManagedEngineShutdown(t *testing.T) {
+	testLauncherTermination(t, syscall.SIGKILL, false)
+}
+
+func TestTerminatedLauncherStopsManagedEngine(t *testing.T) {
+	testLauncherTermination(t, syscall.SIGTERM, true)
+}
+
+func testLauncherTermination(t *testing.T, signal syscall.Signal, graceful bool) {
+	t.Helper()
 	build := t.TempDir()
 	engineBinary := filepath.Join(build, "brique-engine")
 	launcherBinary := filepath.Join(build, "brique-launcher")
@@ -63,7 +73,7 @@ func TestKilledLauncherCausesManagedEngineShutdown(t *testing.T) {
 		t.Fatalf("register: %v\n%s", err, output)
 	}
 	var serveOutput bytes.Buffer
-	serve := exec.Command(launcherBinary, append(launcherArgs, "serve")...)
+	serve := exec.Command(launcherBinary, append(launcherArgs, "serve", "--no-ui")...)
 	serve.Stdout, serve.Stderr = &serveOutput, &serveOutput
 	if err := serve.Start(); err != nil {
 		t.Fatal(err)
@@ -100,11 +110,11 @@ func TestKilledLauncherCausesManagedEngineShutdown(t *testing.T) {
 	if err != nil || descriptor.State != localruntime.StateReady {
 		t.Fatalf("ready descriptor unavailable: %#v, %v", descriptor, err)
 	}
-	if err := serve.Process.Kill(); err != nil {
+	if err := serve.Process.Signal(signal); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-serveExited; err == nil {
-		t.Fatal("killed launcher exited successfully")
+	if err := <-serveExited; (err == nil) != graceful {
+		t.Fatalf("launcher exit after %s: %v\n%s", signal, err, serveOutput.String())
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -125,5 +135,5 @@ func TestKilledLauncherCausesManagedEngineShutdown(t *testing.T) {
 		_, _ = localruntime.CallControl(current, localruntime.ControlRequest{Format: localruntime.LocalControlProtocol,
 			Generation: current.Generation, Operation: localruntime.OperationStop})
 	}
-	t.Fatalf("managed engine survived launcher kill: %#v", current)
+	t.Fatalf("managed engine survived launcher %s: %#v", signal, current)
 }

@@ -276,6 +276,17 @@ func waitForExecution(t *testing.T, timeout time.Duration, pred func() bool, msg
 	t.Fatalf("timeout waiting: %s", msg)
 }
 
+func linkN6RustTarget(t *testing.T, contextDir, wrapper, target string) {
+	t.Helper()
+	buildDir := filepath.Join(contextDir, "build", wrapper)
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(buildDir, "target")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func copyDirRecursiveExecution(src, dst string) error {
 	info, err := os.Stat(src)
 	if err != nil {

@@ -47,9 +47,8 @@ const (
 	Environment = "BRIQUE_SECURITY_DIR"
 
 	// TemplateInstanceID is the name the instance template ships with. It is reserved: an
-	// access source that still carries it has not been given a name by its owner, so nothing
-	// is configured for it, and two instances made from the template can never share a
-	// directory on a machine.
+	// access source that still carries it has not been assigned a machine security directory.
+	// Two instances made from the template can never share that directory.
 	TemplateInstanceID = "my-brique-instance"
 
 	maxAccessBytes = 4 << 20

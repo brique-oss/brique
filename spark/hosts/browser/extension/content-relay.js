@@ -43,6 +43,9 @@
     if (event.source !== window || event.origin !== location.origin || event.data?.marker !== marker ||
         event.data?.direction !== "page" || typeof event.data.message?.kind !== "string") return;
     const message = event.data.message;
+    // The MAIN and ISOLATED content-script worlds have no specified startup order.
+    // Repeat readiness when the page announces itself after our first message.
+    if (message.kind === "page-ready") { toPage({ kind: "relay-ready" }); return; }
     if (message.kind === "open") { pendingOpen = message; tryOpen(); return; }
     if (message.kind === "descriptor") { releaseWithDescriptor(message.descriptorB64); return; }
     if (message.kind === "send" || message.kind === "close") port.postMessage(message);

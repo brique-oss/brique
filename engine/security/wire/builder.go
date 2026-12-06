@@ -87,7 +87,17 @@ func (built *BuiltEnvelope) SignedEnvelopeHash() string {
 }
 
 func BuildClearIntention(ctx context.Context, messageSigner signer.Signer, request ClearIntention) (*BuiltEnvelope, error) {
+	return buildIntention(ctx, messageSigner, request, Format)
+}
+
+// BuildFileIntention signs an Intention for the file entry point.
+func BuildFileIntention(ctx context.Context, messageSigner signer.Signer, request ClearIntention) (*BuiltEnvelope, error) {
+	return buildIntention(ctx, messageSigner, request, FileFormat)
+}
+
+func buildIntention(ctx context.Context, messageSigner signer.Signer, request ClearIntention, format string) (*BuiltEnvelope, error) {
 	return buildClear(ctx, messageSigner, clearBuild{
+		format:      format,
 		audience:    request.AudienceInstanceID,
 		intentionID: request.IntentionID,
 		issuedAt:    request.IssuedAt,
@@ -104,6 +114,7 @@ func BuildClearResponse(ctx context.Context, messageSigner signer.Signer, respon
 		return nil, ErrConstruction
 	}
 	return buildClear(ctx, messageSigner, clearBuild{
+		format:           Format,
 		audience:         response.AudienceInstanceID,
 		intentionID:      response.IntentionID,
 		issuedAt:         response.IssuedAt,
@@ -118,6 +129,7 @@ func BuildClearResponse(ctx context.Context, messageSigner signer.Signer, respon
 }
 
 type clearBuild struct {
+	format           string
 	audience         string
 	intentionID      string
 	issuedAt         time.Time
@@ -132,7 +144,8 @@ type clearBuild struct {
 }
 
 func buildClear(ctx context.Context, messageSigner signer.Signer, request clearBuild) (*BuiltEnvelope, error) {
-	if messageSigner == nil || request.issuedAt.IsZero() || request.expiresAt.IsZero() || len(request.payload) > MaxPayloadBytes {
+	if messageSigner == nil || request.issuedAt.IsZero() || len(request.payload) > MaxPayloadBytes ||
+		(request.format == FileFormat) != request.expiresAt.IsZero() {
 		return nil, ErrConstruction
 	}
 	descriptor := messageSigner.Descriptor()
@@ -151,14 +164,16 @@ func buildClear(ctx context.Context, messageSigner signer.Signer, request clearB
 		mode, recipientKeyID = ContentModeHPKE, keyID
 	}
 	protected := Protected{
-		Format: Format, Version: Version, Purpose: request.purpose,
+		Format: request.format, Version: Version, Purpose: request.purpose,
 		AudienceInstanceID: request.audience, KeyID: descriptor.KeyID,
 		IssuedAtMS:  strconv.FormatInt(request.issuedAt.UnixMilli(), 10),
-		ExpiresAtMS: strconv.FormatInt(request.expiresAt.UnixMilli(), 10),
 		IntentionID: request.intentionID,
 		ContentMode: mode, RecipientKeyID: recipientKeyID, PayloadEncoding: "base64url",
 		RequestHash: request.requestHash, ResponseSequence: request.responseSequence, ResponsePhase: request.responsePhase,
 		ActorID: request.actorID,
+	}
+	if !request.expiresAt.IsZero() {
+		protected.ExpiresAtMS = strconv.FormatInt(request.expiresAt.UnixMilli(), 10)
 	}
 	if request.seal != nil {
 		binding, err := sealBinding(protected)
@@ -174,7 +189,7 @@ func buildClear(ctx context.Context, messageSigner signer.Signer, request clearB
 	// Using issuedAt as the construction reference checks the fixed fields,
 	// canonical times and lifetime without coupling deterministic construction
 	// to a second wall-clock read. Receiver freshness is checked independently.
-	if _, _, _, err := validateProtected(protected, request.audience, request.issuedAt); err != nil {
+	if _, _, _, err := validateProtected(protected, request.audience, request.issuedAt, request.format); err != nil {
 		return nil, ErrConstruction
 	}
 	protectedJSON, err := json.Marshal(protected)

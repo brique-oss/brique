@@ -720,10 +720,11 @@ async def _compact(ctx: Ctx) -> str:
         await append_trace(port, cid, "error", {"event": "compaction_failed", "error": str(ctx.disposition_error)})
         ctx.compaction_failed = True
         return "failed"
-    request = build_request(ctx.pilot, continuity, view, None, {"kind": "compaction", "instruction": COMPACTION_GUIDE},
-                            tools=tools, tool_choice="none" if tools else None, disposition=ctx.disposition,
-                            cognitive=cognitive_section(ctx.cognitive_vocabulary, ctx.cognitive_unavailable, ctx.cognitive_instances))
     try:
+        await _prepare_model(ctx, await continuity_store.get(port, cid))
+        request = build_request(ctx.pilot, continuity, view, None, {"kind": "compaction", "instruction": COMPACTION_GUIDE},
+                                tools=tools, tool_choice="none" if tools else None, disposition=ctx.disposition,
+                                cognitive=cognitive_section(ctx.cognitive_vocabulary, ctx.cognitive_unavailable, ctx.cognitive_instances))
         answer = await _infer(ctx, request)
         summary = (answer.get("succession") or {}).get("summary") if isinstance(answer, dict) else None
         if not (isinstance(summary, (str, dict)) and summary):
@@ -768,6 +769,7 @@ async def _chain_step(ctx: Ctx, message_id: str, stimulus: Optional[Dict[str, An
         return await _capacity_step(ctx, continuity, current, stimulus, group)
     if ctx.disposition_error is not None:
         raise ctx.disposition_error          # an explicit disposition that cannot be composed: no inference, the treatment fails (prompt_composition)
+    await _prepare_model(ctx, journal)
 
     # --- #cognition: projection, context, inference, validation (one correction at most) -------
     # The inference window: from the reading of the journal to the writing of the decision nothing else enters the continuity and no other
@@ -877,6 +879,25 @@ async def _project(ctx: Ctx, projection: Dict[str, Any], mode: str, budget) -> D
     return await ctx.port.call_capacity(f"{CONTEXT}/continuity.project", params)
 
 
+async def _prepare_model(ctx: Ctx, journal) -> None:
+    if ctx.pilot.get("model") is not None:
+        return
+    # Keep one route for the journal whose assistant blocks may belong to that provider.
+    for line in reversed(journal.thread()):
+        if line.get("kind") != "completion":
+            continue
+        content = line.get("content") or {}
+        origin = line.get("from", "")
+        if content.get("step") in ("decision", mcp.TOOL_TURN) and origin.startswith("model:"):
+            provider, _, model = origin[len("model:"):].partition("/")
+            if provider and model:
+                ctx.pilot = {**ctx.pilot, "model": {"provider": provider, "model": model, "effort": content.get("inference_effort"),
+                                                   "protocol": content.get("inference_protocol")}}
+                return
+    route = await ctx.port.call_capacity("/root/llm/infer.resolve", {})
+    ctx.pilot = {**ctx.pilot, "model": route}
+
+
 def _model_of(pilot: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     model = pilot.get("model")
     if isinstance(model, dict):
@@ -907,7 +928,9 @@ def schema_style(pilot: Dict[str, Any]) -> str:
     """Provider-facing schema style: Anthropic limits union-typed parameters, so it gets optional properties
     (absent when unused); the other providers get the strict all-required nullable form."""
     provider, _ = _model_of(pilot)
-    upstream = (pilot.get("parameters") or {}).get("upstream_provider") or provider
+    route = pilot.get("model")
+    protocol = route.get("protocol") if isinstance(route, dict) else None
+    upstream = (pilot.get("parameters") or {}).get("upstream_provider") or protocol or provider
     return "optional" if upstream == "anthropic" else "nullable"
 
 
@@ -986,6 +1009,9 @@ def build_request(pilot: Dict[str, Any], continuity: Dict[str, Any], view: Dict[
         # a strict-compatible projection of pilot_output: accepted by every provider adapter
         "output": {"format": "json_schema", "schema": remote.output_schema(provider_schema("pilot_output", style=style, describe_depth=0), pilot)},
     }
+    model_config = pilot.get("model")
+    if isinstance(model_config, dict) and model_config.get("effort"):
+        request["requirements"]["reasoning"] = model_config["effort"]
     if tools:                       # the native MCP tools of a pilot that has some, in the gateway's fixed order (a stable cache prefix)
         request["tools"] = tools
         if tool_choice:
@@ -1231,8 +1257,14 @@ def validate_output(output: Any, used_intention_ids: Optional[set] = None, insta
 async def _record_decision(ctx: Ctx, message_id: Optional[str], said: Any) -> None:
     """The decision of the pilot, as it wrote it, is a line of the journal before any of its effects: it is what the model reads back of itself."""
     provider, model = _model_of(ctx.pilot)
+    content = {"step": "decision", "output": said}
+    route = ctx.pilot.get("model")
+    if isinstance(route, dict) and route.get("effort"):
+        content["inference_effort"] = route["effort"]
+    if isinstance(route, dict) and route.get("protocol"):
+        content["inference_protocol"] = route["protocol"]
     await continuity_store.append(ctx.port, ctx.cid, [{
-        "kind": "completion", "id": new_id("decision"), "content": {"step": "decision", "output": said},
+        "kind": "completion", "id": new_id("decision"), "content": content,
         "from": f"model:{provider}/{model}", "to": f"continuity:{ctx.cid}", "correlation": {"causation_id": message_id} if message_id else {}}])
 
 
@@ -1556,10 +1588,16 @@ async def _record_tool_turn(ctx: Ctx, message_id: Optional[str], output: Dict[st
              for c in output.get("tool_calls") or []]
     projection_id = (ctx.mcp_projection or {}).get("projection_id")
     provider, model = _model_of(ctx.pilot)
+    content = {"step": mcp.TOOL_TURN, "assistant_content": output.get("assistant_content") or [], "projection_id": projection_id,
+               "calls": [{k: c[k] for k in ("id", "call_id", "name")} for c in calls]}
+    route = ctx.pilot.get("model")
+    if isinstance(route, dict) and route.get("effort"):
+        content["inference_effort"] = route["effort"]
+    if isinstance(route, dict) and route.get("protocol"):
+        content["inference_protocol"] = route["protocol"]
     await continuity_store.append(ctx.port, ctx.cid, [{
         "kind": "completion", "id": new_id("decision"),
-        "content": {"step": mcp.TOOL_TURN, "assistant_content": output.get("assistant_content") or [], "projection_id": projection_id,
-                    "calls": [{k: c[k] for k in ("id", "call_id", "name")} for c in calls]},
+        "content": content,
         "from": f"model:{provider}/{model}", "to": f"continuity:{ctx.cid}", "correlation": {"causation_id": message_id} if message_id else {}}])
     return {"calls": calls, "projection_id": projection_id}
 

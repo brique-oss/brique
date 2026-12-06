@@ -46,6 +46,9 @@ type connectorTestReplay struct{}
 func (*connectorTestReplay) Reserve(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
 	return replay.Reservation{}, nil
 }
+func (*connectorTestReplay) ReserveRefusal(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
+	return replay.Reservation{}, nil
+}
 func (*connectorTestReplay) MarkDispatched(replay.Key, string) error        { return nil }
 func (*connectorTestReplay) RecordRunning(replay.Key, string, []byte) error { return nil }
 func (*connectorTestReplay) Complete(replay.Key, string, []byte) error      { return nil }

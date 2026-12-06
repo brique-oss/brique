@@ -1,0 +1,43 @@
+name: "${BRIQUE_PROJECT:?Set BRIQUE_PROJECT to the instance Compose project name}"
+
+services:
+  brique:
+    image: "${BRIQUE_IMAGE:?Set BRIQUE_IMAGE to the installed repository@sha256 digest}"
+    pull_policy: never
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 90s
+    environment:
+      BRIQUE_IMAGE: "${BRIQUE_IMAGE}"
+      BRIQUE_DEPLOY_DIR: "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+    tmpfs:
+      - "/run/brique:rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=10001,gid=10001"
+      - "/tmp:rw,nosuid,nodev,size=64m,mode=1777"
+    volumes:
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/deployment.json"
+        target: /etc/brique/deployment.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/instance"
+        target: /var/lib/brique/instance
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/machine"
+        target: /var/lib/brique/machine
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/launcher"
+        target: /var/lib/brique/launcher
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "/opt/brique/runtime/bin/brique-launcher", "deployment", "container", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

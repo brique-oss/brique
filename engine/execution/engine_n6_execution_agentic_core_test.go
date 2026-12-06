@@ -69,22 +69,13 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 		t.Fatal(err)
 	}
 	// the Rust crate is built where it is, from the template: its memory capacities and schemas are read from the template tree
-	ctxPath := filepath.Join(agenticDir, "context.json")
-	patchN6ExecutionContextForRuntime(t, ctxPath, "", false)
-	raw, err := os.ReadFile(ctxPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	patched := strings.Replace(string(raw), `--target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\"`, `--target-dir \"`+target+`\"`, 1)
-	patched = strings.Replace(patched, `cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/agentic_core_rust\"`, `cp \"`+target+`/release/agentic_core_rust\"`, 1)
-	if err := os.WriteFile(ctxPath, []byte(patched), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// the mailbox and the projection run in Rust, the rest stays in Python: the descriptor alone decides
-	for _, name := range []string{"mailbox.send", "mailbox.read", "mailbox.ack", "mailbox.release", "continuity.project", "continuity.stranded"} {
+	patchN6ExecutionContextForRuntime(t, filepath.Join(agenticDir, "context.json"), "", false)
+	linkN6RustTarget(t, agenticDir, "agentic_core_rust", target)
+	// Keep the pilot run and continuity creation in Python to exercise cross-wrapper calls.
+	for _, name := range []string{"pilot.activate", "pilot.infer", "continuity.create"} {
 		editJSON(t, filepath.Join(agenticDir, "capacity", name+".json"), func(doc map[string]any) {
 			brique := doc["brique"].(map[string]any)
-			brique["wrapper"], brique["kind"], brique["lang"] = "agentic_core_rust", "compiled", "rust"
+			brique["wrapper"], brique["kind"], brique["lang"] = "agentic_core_python", "interpreted", "python"
 		})
 	}
 	// a pilot_definition for the continuity: its model is not reached, /root/llm does not exist here

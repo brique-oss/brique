@@ -94,7 +94,7 @@ func (c *ContextLoop) parentAlive() (bool, shared.ContextState) {
 
 // newChild builds and starts one child loop from its directory.
 func (c *ContextLoop) newChild(op childOp, name string) (*ContextLoop, string) {
-	child, err := newContextLoop(filepath.Join(c.dir, name), c.frame.CtxId+"/"+name, c.frame.CtxCommReg, c.matterHTTP)
+	child, err := newContextLoop(filepath.Join(c.dir, name), c.frame.CtxId+"/"+name, c.frame.CtxCommReg, c.matterHTTP, "")
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -163,9 +163,17 @@ func (c *ContextLoop) controlOneChild(op childOp, name string) (bool, string) {
 		if _, err := os.Stat(filepath.Join(c.dir, name, briqueContextFilename)); err != nil {
 			return false, fmt.Sprintf("cannot start child %q: no context.json on disk (%s)", name, err.Error())
 		}
+		if err := c.validatePreparedChild(name); err != nil {
+			return false, err.Error()
+		}
 	case childOpStop, childOpRestart:
 		if old == nil {
 			return false, fmt.Sprintf("child %q not found", name)
+		}
+		if op == childOpRestart {
+			if err := c.validatePreparedChild(name); err != nil {
+				return false, err.Error()
+			}
 		}
 		c.removeChild(name, old)
 		if op == childOpStop {

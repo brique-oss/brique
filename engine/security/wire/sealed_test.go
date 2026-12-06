@@ -22,8 +22,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"brique_engine/engine/security/seal"
+	"brique_engine/engine/security/signer"
 	"brique_engine/engine/security/trust"
 )
 
@@ -31,6 +33,12 @@ type sealedRecipient struct {
 	public  ed25519.PublicKey
 	private ed25519.PrivateKey
 	keyID   string
+}
+
+type fileOpenerBackend struct{ builderBackend }
+
+func (backend *fileOpenerBackend) Open(_ context.Context, binding, ciphertext []byte) ([]byte, error) {
+	return seal.Open(backend.privateKey, binding, ciphertext)
 }
 
 func newSealedRecipient(t *testing.T) sealedRecipient {
@@ -104,6 +112,60 @@ func TestSealedResponseRoundTrip(t *testing.T) {
 	verified, err := VerifyClear(built.Bytes(), "prod-b", fixture.now, fixture.snapshot)
 	if err != nil || verified.Open(builderContext(t), recipient) != nil || string(verified.Payload()) != "answer" {
 		t.Fatalf("response did not round trip: %v", err)
+	}
+}
+
+func TestSealedFileKeepsItsProfileAndCanBeOpenedLater(t *testing.T) {
+	fixture := newFixture(t)
+	messageSigner, _ := newBuilderSigner(t, fixture)
+	recipient := newSealedRecipient(t)
+	request := clearIntention(fixture, []byte("sealed file"))
+	request.ExpiresAt = time.Time{}
+	request.Seal = recipient.target()
+	built, err := BuildFileIntention(builderContext(t), messageSigner, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeSigner := func(name string, key sealedRecipient) signer.Signer {
+		t.Helper()
+		current, err := signer.New(signer.Descriptor{
+			Name: name, KeyID: key.keyID, Algorithm: signer.AlgorithmEd25519, PublicKey: key.public, Provider: "test",
+		}, &fileOpenerBackend{builderBackend{privateKey: key.private}}, signer.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current
+	}
+	keys, err := signer.NewSet("1", "active", map[string]signer.Signer{
+		"active": makeSigner("active", newSealedRecipient(t)), "retained": makeSigner("retained", recipient),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keys.Close()
+	file, err := SealIntentionFile(built.Bytes(), recipient.public, MaxEnvelopeBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SealIntentionFile(built.Bytes(), recipient.public, len(file)-1); err != ErrIntentionFileTooLarge {
+		t.Fatalf("encrypted file size limit: %v", err)
+	}
+	signed, err := OpenIntentionFile(builderContext(t), file, keys)
+	if err != nil || !bytes.Equal(signed, built.Bytes()) {
+		t.Fatalf("could not recover exact signed bytes with the retained key: %v", err)
+	}
+	if _, err := VerifyClear(built.Bytes(), "prod-b", fixture.now, fixture.snapshot); err == nil {
+		t.Fatal("network verifier accepted file profile")
+	}
+	verified, _, err := VerifyFileIntention(signed, "prod-b", fixture.now.Add(24*time.Hour), fixture.snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verified.Sealed() || verified.Payload() != nil {
+		t.Fatal("opening the outer file also opened the inner payload")
+	}
+	if err := verified.Open(builderContext(t), keys); err != nil || string(verified.Payload()) != "sealed file" {
+		t.Fatalf("could not open sealed file: %v", err)
 	}
 }
 

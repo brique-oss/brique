@@ -230,6 +230,9 @@ func NewCommLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Com
 		if err != nil || rt == nil {
 			continue
 		}
+		if !allowedDeploymentListener(frame, rt.Impl) {
+			continue
+		}
 
 		if rt.Name == "" {
 			rt.Name = ic.Name

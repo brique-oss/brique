@@ -26,6 +26,8 @@ import (
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/junction"
 	"brique_engine/engine/security/replay"
+	securityruntime "brique_engine/engine/security/runtime"
+	"brique_engine/engine/security/trust"
 	"brique_engine/engine/security/wire"
 )
 
@@ -46,9 +48,9 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 		l.abortSignedExternal(message, reservation, "external response security context is unavailable")
 		return false
 	}
-	// The answer goes to the machine the request came from: the one the key that signed it lives on.
+	// An open browser route carries the answer back on the authenticated session.
 	signingKeyID, _ := reservation.SealTo()
-	peer, machine, found := securityRuntime.DestinationOfKey(reservation.PrincipalID(), signingKeyID)
+	peer, machine, found := externalResponseDestination(securityRuntime, reservation.PrincipalID(), signingKeyID, reservation.RouteID())
 	if !found {
 		l.abortSignedExternal(message, reservation, "external peer is not configured")
 		return false
@@ -117,7 +119,7 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 	}
 	if item.RouteID != "" {
 		hub := l.signedTransportHub()
-		if hub == nil || !hub.HasRouteID(item.RouteID) {
+		if hub == nil || !hub.RouteMatches(item.RouteID, item.RemoteInstanceID, signingKeyID) {
 			l.sendToTrace(message, circulation.ValueTraceCommReject, "signed_external_interface_unavailable", "authenticated response route is unavailable; exact response remains cached")
 			return true
 		}
@@ -147,6 +149,14 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "signed_external_queue_full", "protected external interface queue is full")
 	}
 	return true
+}
+
+func externalResponseDestination(runtime *securityruntime.Runtime, principalID, keyID, routeID string) (securityruntime.Peer, trust.PeerEndpoint, bool) {
+	if routeID != "" {
+		audience, ok := runtime.BrowserAudience(principalID, keyID)
+		return securityruntime.Peer{AudienceInstanceID: audience}, trust.PeerEndpoint{}, ok
+	}
+	return runtime.DestinationOfKey(principalID, keyID)
 }
 
 func (l *CommLoop) abortSignedExternal(message circulation.Message, reservation junction.ResponseReservation, detail string) {

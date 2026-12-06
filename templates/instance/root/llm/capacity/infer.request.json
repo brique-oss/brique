@@ -1,0 +1,42 @@
+{
+  "brique": {
+    "cap_name": "infer.request",
+    "kind": "compiled",
+    "lang": "rust",
+    "rel_ctx": "",
+    "wrapper": "llm_core_rust"
+  },
+  "objective": {
+    "name": "infer.request",
+    "description": "Execute a canonical inference request on a configured provider connection."
+  },
+  "functional": {
+    "#root": {
+      "role": "Adapt a request for the connection protocol, invoke the inference SDK and normalize the response.",
+      "inputs": {
+        "params": {
+          "provider": { "type": "string" },
+          "request": { "type": "object", "_comment": "Resolved transit value conforming to /root/llm/schema/request with an explicit model." }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "response": { "type": "object", "_comment": "Canonical response as defined by /root/llm/schema/response." }
+        }
+      },
+      "effects": {},
+      "transformation_contract": {
+        "morphing": "A canonical request and a provider identifier become a normalized inference response.",
+        "invariants": [
+          "Use the connection loaded at wrapper startup.",
+          "Deliver a credential only to the base URL and protocol it was authorized for.",
+          "Keep requests and responses transient."
+        ],
+        "failure": [
+          "A missing connection, missing key or rejected provider request produces an explicit refusal."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

@@ -8,6 +8,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,32 +20,43 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"brique_engine/engine/security/hostdir"
+	"brique_engine/engine/security/policysrc"
+	"brique_engine/engine/security/secadmin"
+	"brique_engine/platform/locking"
 )
 
 const templateInstanceName = "my-brique-instance" // the name the template carries; init refuses it for a real instance
 
 var instanceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
-// CreateInstanceOptions describes a new instance made from the template of the repository.
+// CreateInstanceOptions describes a new local instance or the activation of an existing checkout.
 type CreateInstanceOptions struct {
-	// Name is both the alias in the registry and the identifier of the instance.
+	// Name is the registry alias. It also names an instance whose policy has no assigned identity.
 	Name string
 	// ParentDirectory is an absolute folder; the instance is created in <ParentDirectory>/<Name>.
 	ParentDirectory   string
+	ExistingDirectory string // an instance folder (or its root/ folder) to initialize in place
 	TemplateDirectory string // the instance template (templates/instance of the repository)
 	SecurityBinary    string // brique-sec
 	// RuntimePath is the runtime package the instance runs from (preferred: only a package can serve
 	// a web page); EnginePath is the bare engine used when there is no package.
 	RuntimePath string
 	EnginePath  string
+
+	// prepare runs before registration and can supply the instance's first Web publication.
+	prepare func(ctx context.Context, root string) (publicationPath string)
+	stage   func(string)
 }
 
 // CreationDefaults says whether this launcher can create instances (it is run from a built
 // repository) and with which tools.
 type CreationDefaults struct {
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
-	Parent    string `json:"parent"`
+	Available           bool   `json:"available"`
+	ActivationAvailable bool   `json:"activation_available"`
+	Reason              string `json:"reason,omitempty"`
+	Parent              string `json:"parent"`
 
 	template, security, engine, runtime string
 }
@@ -66,11 +78,12 @@ func DetectCreationDefaults(executable string) CreationDefaults {
 	if home, err := os.UserHomeDir(); err == nil {
 		result.Parent = filepath.Join(home, "Brique")
 	}
+	result.ActivationAvailable = isFile(result.security) && (isFile(result.engine) || result.runtime != "")
 	switch {
+	case !result.ActivationAvailable:
+		result.Reason = "brique and brique-sec are not built: run npm run setup"
 	case !isDirectory(result.template):
 		result.Reason = "the instance template (templates/instance) was not found next to the launcher"
-	case !isFile(result.security) || (!isFile(result.engine) && result.runtime == ""):
-		result.Reason = "brique and brique-sec are not built: run npm run setup"
 	case result.Parent == "":
 		result.Reason = "home directory not found"
 	default:
@@ -85,20 +98,39 @@ func isFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// CreateInstance copies the template to a new folder, gives the instance its own security
-// (brique-sec init --solo) and registers it. A folder that already exists is never reused.
-// When a step fails after the folder was created, that folder is removed again.
+// CreateInstance initializes and registers an instance. With ExistingDirectory it prepares
+// the checkout in place. Otherwise it copies the template into a newly created directory
+// that it removes if setup fails.
 func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions) (Instance, error) {
 	name := options.Name
 	if !instanceNamePattern.MatchString(name) || !validAlias(name) || name == templateInstanceName {
 		return Instance{}, errors.New("instance name: lowercase letters, digits, '.', '_' or '-', starting with a letter")
 	}
+	if !isFile(options.SecurityBinary) ||
+		(options.RuntimePath == "" && !isFile(options.EnginePath)) || (options.RuntimePath != "" && !isDirectory(options.RuntimePath)) {
+		return Instance{}, errors.New("brique-sec or engine/runtime package not found")
+	}
+	registry, err := s.List()
+	if err != nil {
+		return Instance{}, err
+	}
+	for _, registered := range registry.Instances {
+		if registered.Alias == name {
+			return Instance{}, fmt.Errorf("instance %q is already registered", name)
+		}
+	}
+	if options.ExistingDirectory != "" {
+		root, err := activationRoot(options.ExistingDirectory)
+		if err != nil {
+			return Instance{}, err
+		}
+		return s.initializeInstance(ctx, root, options, registry)
+	}
 	if !filepath.IsAbs(options.ParentDirectory) {
 		return Instance{}, errors.New("the parent folder must be an absolute path")
 	}
-	if !isDirectory(options.TemplateDirectory) || !isFile(options.SecurityBinary) ||
-		(options.RuntimePath == "" && !isFile(options.EnginePath)) || (options.RuntimePath != "" && !isDirectory(options.RuntimePath)) {
-		return Instance{}, errors.New("template, brique-sec, or engine/runtime package not found")
+	if !isDirectory(options.TemplateDirectory) {
+		return Instance{}, errors.New("instance template not found")
 	}
 	if err := os.MkdirAll(options.ParentDirectory, 0o755); err != nil {
 		return Instance{}, err
@@ -110,7 +142,7 @@ func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions
 		}
 		return Instance{}, err
 	}
-	instance, err := s.populateInstance(ctx, target, options)
+	instance, err := s.copyAndInitialize(ctx, target, options)
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return Instance{}, err
@@ -118,21 +150,104 @@ func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions
 	return instance, nil
 }
 
-func (s Store) populateInstance(ctx context.Context, target string, options CreateInstanceOptions) (Instance, error) {
+func (s Store) copyAndInitialize(ctx context.Context, target string, options CreateInstanceOptions) (Instance, error) {
 	if err := copyTemplate(options.TemplateDirectory, target); err != nil {
 		return Instance{}, fmt.Errorf("copy the template: %w", err)
 	}
-	root := filepath.Join(target, "root")
+	return s.initializeInstance(ctx, filepath.Join(target, "root"), options, Registry{})
+}
+
+func activationRoot(directory string) (string, error) {
+	if !filepath.IsAbs(directory) {
+		return "", errors.New("the instance folder must be an absolute path")
+	}
+	directory = filepath.Clean(directory)
+	root := filepath.Join(directory, "root")
+	if filepath.Base(directory) == "root" && isFile(filepath.Join(directory, "context.json")) {
+		root = directory
+	}
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		return "", errors.New("choose the instance folder containing root/context.json, or its root folder")
+	}
+	canonical, _, err := resolveDirectory(root)
+	if err != nil {
+		return "", errors.New("choose the instance folder containing root/context.json, or its root folder")
+	}
+	raw, err := readColdFile(filepath.Join(canonical, "context.json"), maxContextDescriptor)
+	if err != nil {
+		return "", fmt.Errorf("invalid root Context: %w", err)
+	}
+	var descriptor struct {
+		Brique struct {
+			ContextType string `json:"ctx_type"`
+		} `json:"brique"`
+	}
+	if err := json.Unmarshal(raw, &descriptor); err != nil || descriptor.Brique.ContextType != "root" {
+		return "", errors.New("root/context.json must describe a root Context")
+	}
+	return canonical, nil
+}
+
+func (s Store) initializeInstance(ctx context.Context, root string, options CreateInstanceOptions, registered Registry) (Instance, error) {
+	lock, err := locking.AcquireDirectoryLock(root)
+	if err != nil {
+		if errors.Is(err, locking.ErrDirectoryLocked) && options.ExistingDirectory != "" {
+			return Instance{}, errors.New("this instance is in use. Use Add existing for a running instance")
+		}
+		return Instance{}, fmt.Errorf("lock the instance root: %w", err)
+	}
+	defer lock.Close()
+	for _, current := range registered.Instances {
+		if current.RootObject.Key() == lock.Identity().Key() {
+			return Instance{}, fmt.Errorf("this folder is already registered as %q", current.Alias)
+		}
+	}
+	if options.stage != nil {
+		options.stage("security")
+	}
 	runContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	// The instance starts with the browser of its owner admitted as local.ui, holding every right on the
-	// instance: on a machine one person controls, the owner's own browser is the owner. The signed policy is
-	// applied once so that the first start already carries it. Narrower rights are a later, explicit choice.
-	steps := [][]string{{"init", "--instance", options.Name, "--solo"}, {"principal", "add", "local.ui", "--kind", "local"}}
-	for _, verb := range []string{"read", "write", "create", "call", "control", "define"} {
-		steps = append(steps, []string{"grant", "add", "local.ui", verb, "/root/**"})
+	policyDir := hostdir.PolicyDirectory(root)
+	accessFile := filepath.Join(policyDir, hostdir.AccessFile)
+	seedOwner := true
+	instanceID := options.Name
+	if options.ExistingDirectory != "" {
+		if err := checkActivationPolicyPath(policyDir, accessFile); err != nil {
+			return Instance{}, err
+		}
 	}
-	steps = append(steps, []string{"apply"})
+	if raw, err := os.ReadFile(accessFile); err == nil {
+		source, err := policysrc.Decode(raw)
+		if err != nil {
+			return Instance{}, fmt.Errorf("read instance security policy: %w", err)
+		}
+		if err := policysrc.Validate(source); err != nil {
+			return Instance{}, fmt.Errorf("validate instance security policy: %w", err)
+		}
+		_, hasOwner := source.Principals["local.ui"]
+		seedOwner = !hasOwner
+		if options.ExistingDirectory != "" && source.InstanceID != templateInstanceName {
+			instanceID = source.InstanceID
+			seedOwner = false
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Instance{}, fmt.Errorf("read instance security policy: %w", err)
+	}
+	if options.ExistingDirectory != "" {
+		if err := checkActivationIdentity(root, instanceID); err != nil {
+			return Instance{}, err
+		}
+	}
+	steps := [][]string{{"init", "--instance", instanceID, "--solo"}}
+	// Older templates rely on the Launcher to add the owner's browser principal.
+	// Init already signs the source when the template provides it.
+	if seedOwner {
+		steps = append(steps, []string{"principal", "add", "local.ui", "--kind", "local"})
+		for _, verb := range []string{"read", "write", "create", "call", "control", "define"} {
+			steps = append(steps, []string{"grant", "add", "local.ui", verb, "/root/**"})
+		}
+		steps = append(steps, []string{"apply"})
+	}
 	for _, step := range steps {
 		command := exec.CommandContext(runContext, options.SecurityBinary, append([]string{"--root", root}, step...)...)
 		var output bytes.Buffer
@@ -145,12 +260,59 @@ func (s Store) populateInstance(ctx context.Context, target string, options Crea
 			return Instance{}, fmt.Errorf("brique-sec %s failed: %v: %s", step[0], err, message)
 		}
 	}
+	var publicationPath string
+	if options.prepare != nil {
+		canonicalRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return Instance{}, err
+		}
+		publicationPath = options.prepare(ctx, canonicalRoot)
+		if err := ctx.Err(); err != nil {
+			return Instance{}, err
+		}
+	}
 	return s.Add(ctx, AddOptions{Alias: options.Name, RootPath: root, RuntimePath: options.RuntimePath,
-		EnginePath: runtimeFreeEngine(options), Supervision: SupervisionManaged})
+		EnginePath: runtimeFreeEngine(options), PublicationPath: publicationPath, Supervision: SupervisionManaged})
 }
 
-// copyTemplate copies regular files and folders; it skips dependency folders and refuses links,
-// which a template has no reason to carry.
+func checkActivationPolicyPath(policyDir, accessFile string) error {
+	if info, err := os.Lstat(policyDir); err == nil && !info.IsDir() {
+		return errors.New("the instance security folder must be a directory in the checkout")
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if info, err := os.Lstat(accessFile); err == nil && !info.Mode().IsRegular() {
+		return errors.New("security/access.json must be a regular file in the checkout")
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func checkActivationIdentity(root, instanceID string) error {
+	if hostdir.CarriesGenerations(root) {
+		return errors.New("this checkout carries signed policies. Initialize it with its policy authority in BriqueSec, then use Add existing")
+	}
+	machine := os.Getenv(hostdir.Environment)
+	if machine == "" {
+		var err error
+		machine, err = hostdir.Default(instanceID)
+		if err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{secadmin.MessageKeyFile, secadmin.BootstrapFile, "source/bootstrap.template.json"} {
+		if _, err := os.Lstat(filepath.Join(machine, filepath.FromSlash(name))); err == nil {
+			return fmt.Errorf("a local security identity already exists for %q. Use Add existing for the instance that owns it", instanceID)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyTemplate copies source files and refuses links. Generated build and
+// dependency folders belong to the instance that produced them.
 func copyTemplate(source, target string) error {
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -160,7 +322,15 @@ func copyTemplate(source, target string) error {
 		if err != nil || relative == "." {
 			return err
 		}
-		if entry.Name() == "node_modules" || entry.Name() == ".DS_Store" {
+		switch entry.Name() {
+		case "build", "tmp":
+			if entry.IsDir() {
+				// Exclude generated Context directories, including artifacts from previous local builds.
+				if info, err := os.Stat(filepath.Join(filepath.Dir(path), "context.json")); err == nil && info.Mode().IsRegular() {
+					return filepath.SkipDir
+				}
+			}
+		case "node_modules", "target", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store":
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -231,24 +401,36 @@ func currentRuntimePackage(repository string) string {
 }
 
 // PreparePythonEnvironments builds the Python environments of an instance: one for each folder envs/<name>/ that has a requirements.txt
-// (the engine runs a wrapper under envs/<name>/venv and never makes it). It is the one step of a creation that needs the network and may
-// fail, so it does not fail the creation: what went wrong comes back as a sentence the person can act on, and the instance still starts
-// (the wrappers that need nothing from the environment, the MCP and the web, do not depend on it).
+// (the engine runs a wrapper under envs/<name>/venv). A failure is reported without failing instance creation.
 func PreparePythonEnvironments(ctx context.Context, instanceDirectory string) []string {
+	return preparePythonEnvironments(ctx, instanceDirectory, func(string, int, int) {})
+}
+
+func preparePythonEnvironments(ctx context.Context, instanceDirectory string, progress func(string, int, int)) []string {
 	entries, err := os.ReadDir(filepath.Join(instanceDirectory, "envs"))
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return []string{fmt.Sprintf("Could not read Python environments (%v).", err)}
+		}
 		return nil
 	}
-	var warnings []string
+	var environments []string
 	for _, entry := range entries {
-		directory := filepath.Join(instanceDirectory, "envs", entry.Name())
-		requirements := filepath.Join(directory, "requirements.txt")
-		if !entry.IsDir() || !isFile(requirements) {
-			continue
+		if entry.IsDir() && isFile(filepath.Join(instanceDirectory, "envs", entry.Name(), "requirements.txt")) {
+			environments = append(environments, entry.Name())
 		}
+	}
+	var warnings []string
+	for index, name := range environments {
+		if ctx.Err() != nil {
+			break
+		}
+		progress(name, index+1, len(environments))
+		directory := filepath.Join(instanceDirectory, "envs", name)
+		requirements := filepath.Join(directory, "requirements.txt")
 		if err := buildPythonEnvironment(ctx, directory, requirements); err != nil {
 			warnings = append(warnings, fmt.Sprintf("Python environment %q was not built (%v). The wrappers written in Python need it: run python3 -m venv %s, then %s install -r %s",
-				entry.Name(), err, filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
+				name, err, filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
 		}
 	}
 	return warnings
@@ -262,21 +444,12 @@ func pythonVenvBin() string {
 }
 
 func buildPythonEnvironment(ctx context.Context, directory, requirements string) error {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		if python, err = exec.LookPath("python"); err != nil {
-			return errors.New("python3 was not found")
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	venv := filepath.Join(directory, "venv")
-	for _, step := range [][]string{{"-m", "venv", venv}, {filepath.Join(venv, pythonVenvBin(), "python"), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", requirements}} {
-		name, args := python, step
-		if len(step) > 0 && filepath.IsAbs(step[0]) {
-			name, args = step[0], step[1:]
-		}
+	run := func(name string, args ...string) error {
 		command := exec.CommandContext(ctx, name, args...)
+		command.WaitDelay = 2 * time.Second
 		var output bytes.Buffer
 		command.Stdout, command.Stderr = &output, &output
 		if err := command.Run(); err != nil {
@@ -284,9 +457,32 @@ func buildPythonEnvironment(ctx context.Context, directory, requirements string)
 			if len(message) > 400 {
 				message = message[len(message)-400:]
 			}
-			_ = os.RemoveAll(venv)
 			return fmt.Errorf("%v: %s", err, message)
 		}
+		return nil
 	}
-	return nil
+	info, err := os.Lstat(venv)
+	created := errors.Is(err, fs.ErrNotExist)
+	if created {
+		python, err := exec.LookPath("python3")
+		if err != nil {
+			python, err = exec.LookPath("python")
+			if err != nil {
+				return errors.New("python3 was not found")
+			}
+		}
+		if err := run(python, "-m", "venv", venv); err != nil {
+			_ = os.RemoveAll(venv)
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if !info.IsDir() || !isFile(filepath.Join(venv, "pyvenv.cfg")) {
+		return errors.New("venv already exists and is not a local Python virtual environment")
+	}
+	err = run(filepath.Join(venv, pythonVenvBin(), "python"), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", requirements)
+	if err != nil && created {
+		_ = os.RemoveAll(venv)
+	}
+	return err
 }

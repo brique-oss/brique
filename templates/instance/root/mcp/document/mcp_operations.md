@@ -81,7 +81,21 @@ A Matter pilot gets native MCP tools with a section of its `pilot_definition`: `
 
 ## 4. Authority key of Agentic
 
-Created once, never displayed:
+**At creation.** Brique Launcher provisions the authority when it creates an instance, after BriqueSec has initialized it:
+
+1. It generates a 32-byte Ed25519 seed in memory and stores it, base64url, as the secret `mcp_authority_key` through the standard
+   input of `brique-sec secret add`. The seed is never written to a file, a log or the page.
+2. It authorizes that secret for exactly the wrappers whose `run.secrets` declares `mcp_authority_key`, and no other.
+3. It writes the public key into `security/mcp_registry.json`: a registry with no server (`{"format": "brique-mcp-registry",
+   "version": 1, "authority_public_key": "…", "servers": {}}`), or the existing registry when it names no authority yet (its
+   `version` raised by one).
+4. It installs that registry for `client_mcp_gateway` and applies the policy.
+
+Nothing is overwritten: if `mcp_authority_key` is already stored, or the registry already names an authority key, the Launcher
+leaves both as they are and reports it. A failed step stops the provisioning; the result of the creation says which steps were done
+and which remain, and the instance stays usable without MCP tools. An instance with no wrapper declaring the secret gets nothing.
+
+**By hand** (an older instance, or a rotation). Created once, never displayed:
 
 ```sh
 # a 32-byte Ed25519 seed in base64url into the secret, its public key into the registry

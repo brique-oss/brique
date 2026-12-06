@@ -26,11 +26,13 @@ const (
 	diagnoseDeadline = 30 * time.Second
 	maxDiagnoseName  = 128
 
-	OperationStatus     = "status"
-	OperationVersion    = "version"
-	OperationRoot       = "root"
-	OperationGeneration = "generation"
-	OperationStop       = "stop"
+	OperationStatus           = "status"
+	OperationVersion          = "version"
+	OperationRoot             = "root"
+	OperationGeneration       = "generation"
+	OperationStop             = "stop"
+	OperationSecurityStatus   = "security_status"
+	OperationSecurityActivate = "security_activate"
 	// OperationDiagnoseConnection probes one declared peer endpoint. It is reachable only
 	// through this owner-only socket: no message, signed or not, can start it.
 	OperationDiagnoseConnection = "diagnose_connection"
@@ -57,6 +59,13 @@ type ControlResponse struct {
 	RootObject *directoryobject.ID         `json:"root_object,omitempty"`
 	Build      *buildinfo.Info             `json:"build,omitempty"`
 	Diagnosis  *connectiondiagnosis.Result `json:"diagnosis,omitempty"`
+	Security   *SecurityStatus             `json:"security,omitempty"`
+}
+
+type SecurityStatus struct {
+	Generation string `json:"generation"`
+	PolicyHash string `json:"policy_hash"`
+	KeyID      string `json:"key_id"`
 }
 
 type ControlOptions struct {
@@ -83,6 +92,7 @@ type ControlServer struct {
 	wg         sync.WaitGroup
 	closeErr   error
 	diagnose   func(ctx context.Context, peer, endpoint string) connectiondiagnosis.Result
+	security   func(activate bool) (SecurityStatus, error)
 }
 
 func StartControl(options ControlOptions) (*ControlServer, error) {
@@ -129,6 +139,16 @@ func (server *ControlServer) Descriptor() EngineRuntimeDescriptor {
 }
 
 func (server *ControlServer) StopRequested() <-chan struct{} { return server.stop }
+
+func (server *ControlServer) RequestStop() {
+	server.stopOnce.Do(func() { close(server.stop) })
+}
+
+func (server *ControlServer) SetSecurityControl(operation func(activate bool) (SecurityStatus, error)) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.security = operation
+}
 
 func (server *ControlServer) SetState(state string) error {
 	server.mu.Lock()
@@ -263,6 +283,22 @@ func (server *ControlServer) handle(connection net.Conn) {
 		response.RootPath, response.RootObject = descriptor.RootPath, &rootObject
 	case OperationGeneration:
 	case OperationStop:
+	case OperationSecurityStatus, OperationSecurityActivate:
+		server.mu.RLock()
+		operation := server.security
+		ready := server.descriptor.State == StateReady
+		server.mu.RUnlock()
+		if !ready || operation == nil || request.Peer != "" || request.Endpoint != "" {
+			response.OK, response.ErrorCode = false, "security_control_unavailable"
+			break
+		}
+		_ = connection.SetDeadline(time.Now().Add(diagnoseDeadline))
+		status, err := operation(request.Operation == OperationSecurityActivate)
+		if err != nil {
+			response.OK, response.ErrorCode = false, "security_activation_refused"
+			break
+		}
+		response.Security = &status
 	case OperationDiagnoseConnection:
 		if server.diagnose == nil {
 			response.OK, response.ErrorCode = false, "unsupported_operation"
@@ -281,7 +317,7 @@ func (server *ControlServer) handle(connection net.Conn) {
 		response.OK, response.ErrorCode = false, "unknown_operation"
 	}
 	if err := writeControlResponse(connection, response); err == nil && request.Operation == OperationStop && response.OK {
-		server.stopOnce.Do(func() { close(server.stop) })
+		server.RequestStop()
 	}
 }
 
@@ -343,7 +379,7 @@ func CallControl(descriptor EngineRuntimeDescriptor, request ControlRequest) (Co
 		return ControlResponse{}, err
 	}
 	deadline := controlDeadline
-	if request.Operation == OperationDiagnoseConnection {
+	if request.Operation == OperationDiagnoseConnection || request.Operation == OperationSecurityActivate {
 		deadline = diagnoseDeadline
 	}
 	connection, err := dialLocalControl(descriptor.Control, controlDeadline)

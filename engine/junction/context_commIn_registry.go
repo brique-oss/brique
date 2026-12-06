@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"brique_engine/contracts/deployment"
 	"brique_engine/engine/security/audit"
 	securityruntime "brique_engine/engine/security/runtime"
 	"brique_engine/engine/security/trust"
@@ -49,7 +50,9 @@ type ContextCommEntry struct {
 // - byUIName: compatibility UI handler resolution (ui_name -> last ctx_id)
 // - byUINameOwners: scoped UI handler resolution (ui_name -> all owner ctx_ids)
 type ContextCommRegistry struct {
-	mu sync.RWMutex
+	mu                  sync.RWMutex
+	preparedWrappers    atomic.Pointer[deployment.Prepared]
+	deploymentUsesProxy atomic.Bool
 
 	// securityRuntime is the authoritative complete generation pointer.
 	// trustRuntime remains only as a fallback for isolated trust-only tests and

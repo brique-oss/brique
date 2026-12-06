@@ -1,0 +1,54 @@
+{
+  "brique": {
+    "file": "engine/communication/comm_intention_file.go",
+    "function": "exportIntentionFile",
+    "cap_name": "intention.export",
+    "family": "communication"
+  },
+  "objective": {
+    "name": "intention.export",
+    "description": "Export a complete Intention in a signed and encrypted file for a named remote principal."
+  },
+  "functional": {
+    "#root": {
+      "role": "Resolve the recipient, sign the file envelope and encrypt it in full for the requesting UI block to download.",
+      "inputs": {
+        "params": {
+          "principal_id": {
+            "type": "string",
+            "required": true,
+            "_comment": "Configured principal name. It resolves the recipient instance and associated keys without requiring a network endpoint."
+          },
+          "intention": {
+            "type": "object",
+            "required": true,
+            "_comment": "Complete external Intention, including its identifier, destination, parameters and references, with await_response set to false."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {}
+      },
+      "effects": {
+        "ui_download": "Emits an intention.file.result Intention to the originating UI block, correlated by parent_intention_id, with action, ok and envelope on success or reason on refusal."
+      },
+      "transformation_contract": {
+        "morphing": "A complete Intention and a recipient principal become a signed envelope encrypted for that recipient instance.",
+        "invariants": [
+          "An authorized local UI invokes the Capacity explicitly at the instance root. An admitted local.ui principal needs root control and send on the named peer.",
+          "Both the export call and the exported Intention use await_response=false. A local true acknowledges the trigger only.",
+          "The signed file profile has no expiry. The active communication policy controls inner payload encryption.",
+          "The complete signed envelope is always encrypted to the recipient, including the signature and sender key identifier. The outer file exposes only its format, version and ciphertext.",
+          "The exported Intention keeps its identifier. Communication does not send it over HTTP as part of this action."
+        ],
+        "success": [
+          "The originating UI block obtains the encrypted file."
+        ],
+        "failure": [
+          "The export fails locally if the Intention is invalid, the caller lacks authority, the recipient cannot be resolved, or the envelope cannot be protected and signed."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

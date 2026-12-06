@@ -37,6 +37,7 @@ type Config struct {
 	PublicOrigins         []string
 	TrustedProxyAddresses []string
 	PublicWebBackend      string
+	Ready                 func() bool
 }
 
 type Server struct {
@@ -96,6 +97,16 @@ func Start(config Config) (*Server, error) {
 			_ = listener.Close()
 			return nil, err
 		}
+	}
+	if config.Ready != nil {
+		upstream := handler
+		handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if !config.Ready() {
+				http.Error(writer, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(writer, request)
+		})
 	}
 	httpServer := &http.Server{
 		Handler:           handler,

@@ -619,11 +619,13 @@ func validateExternalPeers(policy *Policy) error {
 		if err := validateIdentifier("external peer audience_instance_id", peer.AudienceInstanceID); err != nil {
 			return err
 		}
-		if peer.Interface == "" {
-			return fmt.Errorf("external peer %q needs an interface", peer.PrincipalID)
-		}
-		if err := validatePeerEndpoints(&peer, keysOf[peer.PrincipalID]); err != nil {
-			return err
+		if peer.Interface != "" || peer.Target != "" || len(peer.Endpoints) != 0 {
+			if peer.Interface == "" {
+				return fmt.Errorf("external peer %q needs an interface for its network destination", peer.PrincipalID)
+			}
+			if err := validatePeerEndpoints(&peer, keysOf[peer.PrincipalID]); err != nil {
+				return err
+			}
 		}
 		if _, declared := known[peer.PrincipalID]; !declared {
 			return fmt.Errorf("external peer %q is not a principal of the policy", peer.PrincipalID)
@@ -664,6 +666,11 @@ func validatePeerEndpoints(peer *ExternalPeer, principalKeys map[string]struct{}
 		names[endpoint.Name] = struct{}{}
 		if endpoint.Target == "" {
 			return fmt.Errorf("external peer %q endpoint %q needs a target", peer.PrincipalID, endpoint.Name)
+		}
+		if endpoint.AudienceInstanceID != "" {
+			if err := validateIdentifier("external peer endpoint audience_instance_id", endpoint.AudienceInstanceID); err != nil {
+				return fmt.Errorf("external peer %q endpoint %q: %w", peer.PrincipalID, endpoint.Name, err)
+			}
 		}
 		if len(endpoint.KeyIDs) == 0 || len(endpoint.KeyIDs) > maxSigningKeysPerUser {
 			return fmt.Errorf("external peer %q endpoint %q needs between 1 and %d keys", peer.PrincipalID, endpoint.Name, maxSigningKeysPerUser)

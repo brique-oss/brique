@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import os
-
 import httpx
 
 from retry import post_with_retry
 
-API_URL = "https://api.anthropic.com/v1/messages/count_tokens"
 ANTHROPIC_VERSION = "2023-06-01"
 
 
@@ -17,20 +14,26 @@ def _body_of(provider_request: dict) -> dict:
 
 # <brique:capacity name="tokens.count">
 async def tokens_count(runtime, params: dict) -> dict:
-    from infer_anthropic import _adapt_request    # the same adaptation as the inference: what is counted is what would be sent
+    from anthropic_messages import _adapt_request    # the same adaptation as the inference: what is counted is what would be sent
+    from provider_sdk import connection_for
     request = dict(await params.value("request") or {})
-    provider = request.get("provider") or "anthropic"
-    if provider != "anthropic":
+    provided = params.get("provider")
+    provider = request.get("provider", provided)
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("tokens.count requires a provider")
+    if provided is not None and provided != provider:
+        raise ValueError("The request and counting providers differ")
+    protocol, endpoint, api_key = await connection_for(runtime, provider)
+    if protocol != "anthropic":
         raise ValueError(f"tokens.count does not count for provider '{provider}'")
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise ValueError("ANTHROPIC_API_KEY is unavailable")
     request.setdefault("parameters", {}).setdefault("max_output_tokens", 1)     # required by the adaptation, unused by the count
-    body = _body_of(_adapt_request(request))
-    headers = {"x-api-key": api_key, "anthropic-version": ANTHROPIC_VERSION, "Content-Type": "application/json"}
+    body = _body_of(_adapt_request(request, provider))
+    headers = {"anthropic-version": ANTHROPIC_VERSION, "Content-Type": "application/json"}
+    if api_key:
+        headers["x-api-key"] = api_key
     async with httpx.AsyncClient(timeout=60) as client:
-        resp = await post_with_retry(client, API_URL, headers=headers, json=body)
-    if resp.status_code >= 400:
-        raise ValueError(f"Anthropic token count failed ({resp.status_code}): {resp.text}")
+        resp = await post_with_retry(client, endpoint.rstrip("/") + "/messages/count_tokens", headers=headers, json=body)
+    if not resp.is_success:
+        raise ValueError(f"Anthropic token count failed ({resp.status_code})")
     return {"input_tokens": int(resp.json().get("input_tokens", 0))}
 # </brique:capacity>

@@ -132,7 +132,8 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     let cid = check_continuity_id(params.get("continuity_id"))?;
     let run_id = params.get("run_id").cloned().unwrap_or(Value::Null);
     let step = params.get("step").cloned().unwrap_or(Value::Null);
-    let (output_schema, model) = (params.get("output_schema").cloned().unwrap_or(Value::Null), params.get("model").cloned().unwrap_or(Value::Null));
+    let output_schema = params.get("output_schema").cloned().unwrap_or(Value::Null);
+    let mut model = params.get("model").filter(|value| !value.is_null()).cloned().unwrap_or_else(|| json!({}));
     if !run_id.as_str().is_some_and(|r| !r.is_empty()) {
         return Err(invalid("run_id is required", Map::new()));
     }
@@ -143,7 +144,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     if !output_schema.is_object() {
         return Err(invalid("output_schema is required", Map::new()));
     }
-    if !(model.is_object() && model.get("provider").is_some_and(Value::is_string) && model.get("model").is_some_and(Value::is_string)) {
+    if !model.is_object() {
+        return Err(invalid("model must be an object", Map::new()));
+    }
+    let explicit = model.get("provider").is_some() || model.get("model").is_some();
+    if explicit && !["provider", "model"].iter().all(|field| model.get(*field).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())) {
         return Err(invalid("model must carry provider and model", Map::new()));
     }
     let problems = schema_problems(&output_schema);
@@ -191,7 +196,23 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         None => assemble(port, texts, &matters, order.as_deref())?, // from here on the prompt is one text, however it was given
     };
     // --- #memoize: a recorded step is returned without calling the LLM -------------------------------
-    let key = step_key(&message_id, step.trim(), &instructions, &output_schema, &model);
+    let mut key = step_key(&message_id, step.trim(), &instructions, &output_schema, &model);
+    if !explicit {
+        let j = continuity_store::lock(&journal);
+        if !j.has(&format!("prompt_{cid}_{key}")) {
+            for line in j.thread().iter().rev().filter(|line| line["kind"] == "prompt") {
+                let recorded = &line["content"]["model"];
+                if !recorded["provider"].is_string() || !recorded["model"].is_string() {
+                    continue;
+                }
+                let old_key = step_key(&message_id, step.trim(), &instructions, &output_schema, recorded);
+                if line["id"] == format!("prompt_{cid}_{old_key}") {
+                    key = old_key;
+                    break;
+                }
+            }
+        }
+    }
     let (prompt_id, completion_id) = (format!("prompt_{cid}_{key}"), format!("completion_{cid}_{key}"));
     let (done, used, has_prompt, thread) = {
         let j = continuity_store::lock(&journal);
@@ -214,6 +235,22 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #prompt: recorded before the model is asked, inside the window of the continuity ------------------------------
     let yielding = || port.yielding();
     let _window = inference_window::hold(&cid, &[], Some(&yielding));
+    if !explicit {
+        let (done, recorded) = {
+            let j = continuity_store::lock(&journal);
+            (j.message(&completion_id), j.message(&prompt_id))
+        };
+        if let Some(done) = done {
+            let content = &done["content"];
+            return Ok(obj(json!({"output": crate::substrate::states::field(content, "output")?, "usage": py::or(content.get("usage"), json!({})),
+                "step": step, "replayed": true})));
+        }
+        let route = match recorded {
+            Some(line) => py::obj(line["content"].get("model")),
+            None => port.call("/root/llm/infer.resolve", &json!({}))?,
+        };
+        model.as_object_mut().unwrap().extend(route);
+    }
     let (mut frame, mut history) = (Vec::new(), Vec::new());
     if !projection.is_null() {
         let view = port.call(&format!("{CONTEXT}/continuity.project"), &json!({"continuity_id": cid, "projection": projection, "mode": "replace"}))?;
@@ -230,12 +267,16 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         frame = texts;
     }
     let (provider, model_name) = (py::str_of(&model["provider"]), py::str_of(&model["model"]));
+    let mut recorded_model = json!({"provider": provider, "model": model_name});
+    if let Some(effort) = model.get("effort") {
+        recorded_model["effort"] = effort.clone();
+    }
     let correlation = if py::truthy(Some(&message_id)) { json!({"causation_id": message_id}) } else { json!({}) };
     append_trace(
         port,
         &cid,
         "prompt",
-        json!({"step": step, "instructions": instructions, "model": {"provider": provider, "model": model_name}}),
+        json!({"step": step, "instructions": instructions, "model": recorded_model}),
         Some(&format!("model:{provider}/{model_name}")),
         Some(correlation),
         Some(&prompt_id),
@@ -262,13 +303,16 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         let user = py::dumps(&json!({"continuity_id": cid, "step": step}), py::Dumps { sort_keys: false, ensure_ascii: false, compact: false });
         vec![json!({"role": "system", "content": system.join(PART_SEPARATOR), "cache": true}), json!({"role": "user", "content": user})]
     };
-    let request = json!({
+    let mut request = json!({
         "provider": provider, "model": model_name, "messages": messages,
         "metadata": {"continuity_id": cid, "step": step},
         "parameters": py::or(model.get("parameters"), json!({})),
         "requirements": {"provider": provider, "model": model_name},
         "output": {"format": "json_schema", "schema": output_schema},
     });
+    if let Some(effort) = model.get("effort").filter(|value| py::truthy(Some(value))) {
+        request["requirements"]["reasoning"] = effort.clone();
+    }
     let payload = port.call("/root/llm/infer", &json!({"request": request, "provider": provider}))?;
     let response = py::or(payload.get("response"), json!({}));
     let mut output = py::obj(Some(&py::or(response.get("output"), json!({})))).get("content").cloned().unwrap_or(Value::Null);

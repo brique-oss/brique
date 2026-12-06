@@ -112,7 +112,7 @@ export async function findEngineRuntime(rootPath: string, runtimeDirectory = def
   }
   const root = await directoryObjectIdentity(rootPath);
   const key = discoveryKey(root.identity);
-  const raw = await readProtectedDescriptor(path.join(runtimeDirectory, "instances", `${key}.json`));
+  const raw = await readProtectedRuntimeFile(path.join(runtimeDirectory, "instances", `${key}.json`));
   const descriptor = JSON.parse(raw) as EngineRuntimeDescriptor;
   if (
     !["brique.engine-runtime/1", "brique.engine-runtime/2"].includes(descriptor.format) ||
@@ -148,7 +148,7 @@ function validLoopbackPublicWebSocket(value: string): boolean {
   }
 }
 
-async function readProtectedDescriptor(descriptorPath: string): Promise<string> {
+export async function readProtectedRuntimeFile(descriptorPath: string): Promise<string> {
   const handle = await open(descriptorPath, "r");
   try {
     const metadata = await handle.stat();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentRuntime, launcherBinary, parseArgs, runtimeName, runtimePaths, serviceDefinition } from "./setup.mjs";
+import { currentRuntime, launcherBinary, macApplicationPath, parseArgs, runtimeName, runtimePaths, serviceDefinition } from "./setup.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,10 @@ import path from "node:path";
 test("the launcher binary follows the platform", () => {
   assert.equal(launcherBinary("/r", "linux"), "/r/bin/brique-launcher");
   assert.match(launcherBinary("C:\\r", "win32"), /brique-launcher\.exe$/);
+});
+
+test("the macOS desktop application has a stable installation path", () => {
+  assert.equal(macApplicationPath("/Users/a"), "/Users/a/Applications/Brique Launcher.app");
 });
 
 test("macOS uses a launchd agent that runs serve at load and keeps it alive", () => {

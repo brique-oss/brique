@@ -39,13 +39,18 @@ func buildSupervisorTestWebHost(t *testing.T) string {
 
 func supervisorTestPublication(t *testing.T) string {
 	t.Helper()
+	return supervisorTestPublicationWithAsset(t, "export const ready = true;\n")
+}
+
+func supervisorTestPublicationWithAsset(t *testing.T, asset string) string {
+	t.Helper()
 	directory := t.TempDir()
 	if err := os.Mkdir(filepath.Join(directory, "assets"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	files := map[string][]byte{
 		"index.html":              []byte("<!doctype html><script type=module src=/assets/root.abcdef12.js></script>\n"),
-		"assets/root.abcdef12.js": []byte("export const ready = true;\n"),
+		"assets/root.abcdef12.js": []byte(asset),
 	}
 	bootstrap := map[string]any{"format": "brique.spark-web-bootstrap/1", "contextPath": "/root",
 		"childContextPaths": []string{}, "uiName": "main", "uiAddressPrefix": "@ui_main",

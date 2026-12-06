@@ -70,11 +70,11 @@ func (l *ExecutionLoop) wrapperStoreEnv(cfg WrapperRuntimeCfg) (map[string]strin
 	return map[string]string{wrapperStoreVariable: directory}, nil
 }
 
-// withoutMachineDirectory removes the variable that names the machine's directory from an environment.
+// withoutMachineDirectory removes inherited values reserved for the engine's secret delivery.
 func withoutMachineDirectory(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
-		if strings.HasPrefix(entry, hostdir.Environment+"=") {
+		if strings.HasPrefix(entry, hostdir.Environment+"=") || strings.HasPrefix(entry, "BRIQUE_WRAPPER_SECRETS=") {
 			continue
 		}
 		out = append(out, entry)

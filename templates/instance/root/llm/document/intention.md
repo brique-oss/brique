@@ -131,6 +131,31 @@ A request requiring greater capability, context, or reasoning may be routed to a
 
 Model selection is therefore an inference-resolution decision, not a fixed property of the caller.
 
+## Instance model configuration
+
+The `model_configuration` Matter in `/root/llm` starts as `{}`. Configure a provider connection and a default model before the first inference. The Launcher offers `fast` as the initial level. Every inference Wrapper applies the same saved configuration.
+
+In Brique Launcher's Models view, select a provider and choose model identifiers from Models.dev or enter a custom provider and model. Enter the base URL if the catalog omits it, then save the URL with its protocol and authentication mode. Each Wrapper uses that saved connection for inference and token counting. A model selection without a connection returns `missing_connection` when used for inference. Refreshing the catalog updates the available choices. It leaves saved connections and model selections intact. A connection can use an API key managed by BriqueSec through the same view. The authorized secret is bound to the provider, protocol and exact base URL. A changed URL requires a key authorized for that URL. The stored key can be replaced or removed, and the affected wrapper must be restarted to change the value in use.
+
+GenAI in Rust and LiteLLM in Python make the inference requests for Anthropic Messages, OpenAI Responses and OpenAI-compatible Chat Completions. The Wrapper translates the canonical request and normalizes the response. Native tools follow the connection protocol. `tokens.count` uses the Messages counting endpoint on an Anthropic connection.
+
+`/root/llm/infer` selects the model from its parameters.
+
+| Selection | Resolution |
+|---|---|
+| Explicit provider and model | Use the requested pair through the existing direct call. |
+| Level | Look up the level under the instance's default provider. |
+| Provider and level | Look up the level under the requested provider. |
+| No model selection | Use the instance's default provider and default level. |
+
+If the requested mapping is missing, return a configuration error that identifies the provider and level.
+
+### In-memory configuration (implementation constraint)
+
+After connecting to the instance at process startup, the inference Wrapper reads and validates the configuration Matter once. It keeps the loaded configuration and its source revision in a read-only object for the lifetime of the process. Requests by level use this object directly. The Matter remains the persistent source.
+
+The Launcher indicates that a saved change takes effect after a Wrapper restart. The next process loads the latest saved configuration. If loading fails, inference reports a configuration error for explicit and level-based requests.
+
 ## Result
 
 `/root/llm` returns the response produced by inference.
@@ -139,14 +164,14 @@ The transformation that requested the inference is responsible for understanding
 
 The LLM context stops at returning the inference result.
 
-## Inference is purely transient
+## Inference requests and responses are transient
 
-`/root/llm` retains nothing. It receives a request, calls the model, and returns the response: the request and response are **intermediate products**, consumed by the next step and never treated as state. No Matter is created, read, or written by the inference path.
+`/root/llm` receives a request, calls the model, and returns the response. Both are **intermediate products** consumed by the next step.
 
 - The **request** arrives as the `request` parameter. Below 64 KiB it travels by value; above that threshold, the wrapper runtime transports it as `@file` (the calling contexts and `/root/llm` belong to different wrappers) and deletes it after reading. Neither the caller nor the Capacity chooses this representation: it depends on the address.
-- **Routing does not read the request**: the provider is a separate parameter (`provider`) and the sole selection input. The request remains opaque to the router, which forwards it unchanged; its content is validated by the provider Capacity. The caller is responsible for keeping `provider` consistent with the provider declared in the request.
+- **Direct routing uses the separate `provider` parameter.** The router forwards the opaque request to the provider Capacity, which validates its content. The caller supplies the same provider in the routing parameter and in the request.
 - The **response** returns in the same way, as a return value.
-- The **Capacity contract does not change**: Capacities declare an `object` parameter named `request`, not how it arrives. A request passed by value remains valid for every caller.
+- The **transport representation is transparent to the Capacity**. Capacities declare an `object` parameter named `request`. A request passed by value remains valid for every caller.
 - A Capacity that reads its request must resolve the parameter (`await params.value("request")`): reading the dictionary directly would return the unresolved transit reference.
 - Anything that must be retained—for example, the model response as a fact in a Continuity—is retained by the transformation that requested inference, never by `/root/llm`. Keeping a record of exchanges is a testing or observation need carried by a dedicated provider (`infer.recorded` in the `agentic` test context), not by the inference path.
 

@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "memory.read",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "memory",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "memory.read",

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { sparkAssetsDirectory } from "../../util/sparkAssets.js";
+
 import { spawn, type ChildProcess } from "child_process";
 import { existsSync, readFileSync } from "fs";
 import { createRequire } from "module";
@@ -30,10 +32,9 @@ import type { ElectronHostConfig, ElectronHostHandle } from "./types.js";
 export function startElectronHost(input: SparkHostInput): ElectronHostHandle {
   const hostConfig = getElectronHostConfig(input.hostConfig);
   const sparkRoot = hostConfig?.sparkRoot ?? process.cwd();
-  const electronBinary = resolveElectronBinary(hostConfig?.packageRoot ?? sparkRoot);
+  const electronBinary = resolveElectronBinary(hostConfig?.packageRoot ?? sparkRoot, sparkRoot);
   const electronMain = path.resolve(
-    sparkRoot,
-    "dist",
+    sparkAssetsDirectory(sparkRoot),
     "spark",
     "hosts",
     "electron",
@@ -41,7 +42,7 @@ export function startElectronHost(input: SparkHostInput): ElectronHostHandle {
   );
   const rendererEntrypoint =
     hostConfig?.renderer?.entrypoint ??
-    path.join(sparkRoot, "dist", "spark", "hosts", "electron", "renderer", "index.html");
+    path.join(sparkAssetsDirectory(sparkRoot), "spark", "hosts", "electron", "renderer", "index.html");
   const absRendererEntrypoint = path.resolve(rendererEntrypoint);
   const { ELECTRON_RUN_AS_NODE: _removed, ...parentEnv } = process.env;
   const exitCallbacks: Array<() => void> = [];
@@ -51,6 +52,7 @@ export function startElectronHost(input: SparkHostInput): ElectronHostHandle {
     env: {
       ...parentEnv,
       ...buildElectronEnv(input, absRendererEntrypoint),
+      SPARK_WINDOW_TITLE: hostConfig?.window?.title ?? input.ui.rootView.name,
     },
   });
 
@@ -59,16 +61,24 @@ export function startElectronHost(input: SparkHostInput): ElectronHostHandle {
     attachLogPipe(proc.stderr, hostConfig.onLog);
   }
 
-  proc.on("exit", () => {
-    for (const callback of exitCallbacks) callback();
+  let exited = false;
+  function onExit() {
+    exited = true;
+    for (const callback of exitCallbacks.splice(0)) callback();
+  }
+  proc.once("error", (error) => {
+    hostConfig?.onLog?.(`Electron could not open: ${error.message}`);
+    onExit();
   });
+  proc.once("exit", onExit);
 
   return {
     stop: () => {
       if (!proc.killed) proc.kill();
     },
     onExit: (callback) => {
-      exitCallbacks.push(callback);
+      if (exited) queueMicrotask(callback);
+      else exitCallbacks.push(callback);
     },
   };
 }
@@ -110,9 +120,11 @@ function getElectronHostConfig(hostConfig: unknown): ElectronHostConfig | undefi
   return undefined;
 }
 
-export function resolveElectronBinary(sparkRoot = process.cwd()): string {
-  const packageBinary = resolveElectronPackageBinary(sparkRoot);
-  if (packageBinary) return packageBinary;
+export function resolveElectronBinary(sparkRoot = process.cwd(), workspaceRoot = sparkRoot): string {
+  for (const root of new Set([sparkRoot, workspaceRoot])) {
+    const packageBinary = resolveElectronPackageBinary(root);
+    if (packageBinary && existsSync(packageBinary)) return packageBinary;
+  }
 
   try {
     const require = createRequire(path.join(sparkRoot, "package.json"));

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sources = [
+  ["communication", "engine/communication/capacity"],
   ["reflexive", "engine/reflexive/capacity"],
   ["matter", "engine/matter/capacity"],
   ["execution", "engine/execution/capacity"],

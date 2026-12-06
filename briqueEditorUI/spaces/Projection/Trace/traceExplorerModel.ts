@@ -416,3 +416,32 @@ function normalizeAbsoluteContext(value: string | undefined): string | undefined
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+const FLOW_ROOT_MARGIN_NS = 1_000_000_000;
+const FLOW_LOOKBACK_NS = 3_600_000_000_000;
+const FLOW_FUTURE_NS = 60_000_000_000;
+
+/**
+ * The window an instance-wide flow read covers, from what the list already shows: nothing in a flow precedes its root
+ * intention, so the read starts there and skips every older trace segment. When only later events of the flow are
+ * known, it starts an hour before the earliest one. Undefined when nothing of the flow is known: the whole trace is read.
+ */
+export function traceFlowTimeRange(events: TraceEvent[], rootId: string, nowNs: number): TraceTimeRange | undefined {
+  let earliest: number | undefined;
+  let rootSeen = false;
+  for (const event of events) {
+    const own = event.intention_id === rootId;
+    if (!own && event.root_intention_id !== rootId) continue;
+    if (own && event.msg_kind === "intention") rootSeen = true;
+    if (Number.isFinite(event.ts_ns) && (earliest === undefined || event.ts_ns < earliest)) earliest = event.ts_ns;
+  }
+  if (earliest === undefined) return undefined;
+  return { from_ts_ns: earliest - (rootSeen ? FLOW_ROOT_MARGIN_NS : FLOW_LOOKBACK_NS), to_ts_ns: Math.max(nowNs, earliest) + FLOW_FUTURE_NS };
+}
+
+/** Whether a trace read stopped on its time, size or segment budget before reading everything it was asked. */
+export function traceReadIsPartial(diagnostics: unknown): boolean {
+  if (!diagnostics || typeof diagnostics !== "object") return false;
+  const record = diagnostics as Record<string, unknown>;
+  return record.resource_truncated === true || record.segments_truncated === true;
+}

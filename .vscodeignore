@@ -8,8 +8,14 @@ build_brique.sh
 index.ts
 
 node_modules/**
-!node_modules/esbuild-wasm/
-!node_modules/esbuild-wasm/**
+# The extension host uses the Node entry point and its WASM worker.
+!node_modules/esbuild-wasm/package.json
+!node_modules/esbuild-wasm/LICENSE.md
+!node_modules/esbuild-wasm/lib/main.js
+!node_modules/esbuild-wasm/bin/esbuild
+!node_modules/esbuild-wasm/wasm_exec_node.js
+!node_modules/esbuild-wasm/wasm_exec.js
+!node_modules/esbuild-wasm/esbuild.wasm
 dist/**/*.map
 
 concept_spark.md
@@ -20,9 +26,12 @@ pulse/**
 scripts/**
 brique/**
 briqueEditorUI/**
+design/**
+spark/**
 test/**
 ui/**
 util/**
+work/**
 
 package-lock.json
 tsconfig.json
@@ -68,10 +77,9 @@ dist/pulse/adapters/**
 
 validation/**
 
-!templates/
-!templates/**
 # Generated dependency/build state may appear while template conformance tests
 # run. It is neither a template source nor stable enough to package.
+# vsce gives any inclusion pattern precedence over exclusions.
 templates/**/target/**
 templates/**/node_modules/**
 templates/**/.venv/**
@@ -99,6 +107,7 @@ tailwind.config.ts
 /brique-launcher
 bin/brique-launcher
 bin/brique-launcher.exe
+bin/brique-launcher.png
 bin/brique-web
 bin/brique-web.exe
 bin/brique-browser-host

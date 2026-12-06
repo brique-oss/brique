@@ -22,6 +22,8 @@
 package secadmin
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,6 +137,28 @@ func (d *Dir) readSource(max int64) ([]byte, error) {
 	return d.readProtected(SourceFile, max)
 }
 
+// SourcePath is the source used by the administrative commands.
+func (d *Dir) SourcePath() string {
+	if d.InstanceSource() {
+		return filepath.Join(d.PolicyRoot, InstanceSourceFile)
+	}
+	return d.abs(SourceFile)
+}
+
+func sourceDigest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// SourceDigest identifies the exact source bytes being reviewed.
+func (d *Dir) SourceDigest() (string, error) {
+	content, err := d.readSource(maxSourceBytes)
+	if err != nil {
+		return "", err
+	}
+	return sourceDigest(content), nil
+}
+
 func (d *Dir) writeSource(content []byte) error {
 	if d.InstanceSource() {
 		return shared.WriteInstanceFile(d.PolicyRoot, InstanceSourceFile, content, 0o644)
@@ -157,9 +181,16 @@ func (d *Dir) writeFile(rel string, content []byte, mode os.FileMode) error {
 
 // LoadSource reads and strictly decodes the access source.
 func (d *Dir) LoadSource() (*policysrc.Source, error) {
+	return d.loadSource("")
+}
+
+func (d *Dir) loadSource(expectedDigest string) (*policysrc.Source, error) {
 	content, err := d.readSource(maxSourceBytes)
 	if err != nil {
 		return nil, fmt.Errorf("access source unavailable: %w", err)
+	}
+	if expectedDigest != "" && expectedDigest != sourceDigest(content) {
+		return nil, errors.New("access source changed since it was reviewed; review the changes again")
 	}
 	return policysrc.Decode(content)
 }

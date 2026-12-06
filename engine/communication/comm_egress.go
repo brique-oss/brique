@@ -256,19 +256,10 @@ func (l *CommLoop) routeEgressLocal(msg circulation.Message, source ...junction.
 			return
 		}
 
-		// A local browser return is owned by the root bridge adapter. Child
-		// contexts never resolve its channel directly.
-		if tag == "local_ui" {
+		// Browser return channels are owned by root, including responses from
+		// a user Capacity running in a child Context.
+		if tag == "local_ui" || (tag == "public_web" && msg.Kind == circulation.ValueKindResponse) {
 			l.forwardToRoot(msg, source...)
-			return
-		}
-
-		if tag == "public_web" {
-			_, path, _ := parseAtAddress(toCtx)
-			if !l.sendToPublicBrowserUI(path, msg) {
-				l.sendToTrace(msg, circulation.ValueTraceCommDrop, circulation.ValueReasonInvalidToContextName,
-					fmt.Sprintf("unknown public web UI route: %s", toCtx))
-			}
 			return
 		}
 
@@ -474,9 +465,9 @@ func (l *CommLoop) routeEgressRoot(msg circulation.Message, source ...junction.D
 
 		if tag == "public_web" {
 			_, path, _ := parseAtAddress(toCtx)
-			if !l.sendToPublicBrowserUI(path, msg) {
+			if msg.Kind != circulation.ValueKindResponse || !l.sendToPublicBrowserUI(path, msg) {
 				l.sendToTrace(msg, circulation.ValueTraceCommDrop, circulation.ValueReasonInvalidToContextName,
-					fmt.Sprintf("unknown public web UI route: %s", toCtx))
+					"unknown public web response route")
 			}
 			return
 		}

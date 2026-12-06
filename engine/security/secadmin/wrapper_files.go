@@ -40,6 +40,13 @@ import (
 // MaxWrapperFileBytes bounds one installed file.
 const MaxWrapperFileBytes = 1 << 20
 
+// WrapperFiles is one wrapper and the names of its installed private files.
+// Contents are deliberately absent from inventories.
+type WrapperFiles struct {
+	Wrapper string   `json:"wrapper"`
+	Files   []string `json:"files"`
+}
+
 func wrapperFilePath(wrapper, name string) (string, error) {
 	if !policysrc.ValidSecretName(wrapper) {
 		return "", fmt.Errorf("invalid wrapper name %q: expected [a-z][a-z0-9._-]{0,63}", wrapper)
@@ -118,4 +125,31 @@ func (d *Dir) WrapperFileList(wrapper string) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// WrapperFileInventory lists every wrapper private directory that contains at
+// least one valid installed file. It never reads or returns file contents.
+func (d *Dir) WrapperFileInventory() ([]WrapperFiles, error) {
+	entries, err := os.ReadDir(d.abs(shared.WrappersDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return []WrapperFiles{}, nil
+	}
+	if err != nil {
+		return nil, errors.New("the wrapper private files are unavailable")
+	}
+	inventory := []WrapperFiles{}
+	for _, entry := range entries {
+		if !entry.IsDir() || !policysrc.ValidSecretName(entry.Name()) {
+			continue
+		}
+		files, err := d.WrapperFileList(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			inventory = append(inventory, WrapperFiles{Wrapper: entry.Name(), Files: files})
+		}
+	}
+	sort.Slice(inventory, func(i, j int) bool { return inventory[i].Wrapper < inventory[j].Wrapper })
+	return inventory, nil
 }

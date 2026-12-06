@@ -36,8 +36,9 @@ import (
 )
 
 const (
-	Format  = "brique-external-message"
-	Version = "1"
+	Format     = "brique-external-message"
+	FileFormat = "brique-external-intention-file"
+	Version    = "1"
 
 	PurposeIntention = "intention"
 	PurposeResponse  = "response"
@@ -78,7 +79,7 @@ type Protected struct {
 	AudienceInstanceID string `json:"audience_instance_id"`
 	KeyID              string `json:"key_id"`
 	IssuedAtMS         string `json:"issued_at_ms"`
-	ExpiresAtMS        string `json:"expires_at_ms"`
+	ExpiresAtMS        string `json:"expires_at_ms,omitempty"`
 	IntentionID        string `json:"intention_id"`
 	ContentMode        string `json:"content_mode"`
 	// RecipientKeyID names the key the payload is sealed to. Present exactly when the content
@@ -192,7 +193,16 @@ func fail(reason string, format string, args ...any) error {
 // returned error is still the opaque ErrAuthentication: the class never reaches
 // the network.
 func VerifyClearDiagnosed(data []byte, audience string, now time.Time, snapshot *trust.Snapshot) (*Verified, Diagnosis, error) {
-	verified, claimed, err := verifyClear(data, audience, now, snapshot)
+	return verifyDiagnosed(data, audience, now, snapshot, Format)
+}
+
+// VerifyFileIntention verifies the file-only profile under the current trust policy.
+func VerifyFileIntention(data []byte, audience string, now time.Time, snapshot *trust.Snapshot) (*Verified, Diagnosis, error) {
+	return verifyDiagnosed(data, audience, now, snapshot, FileFormat)
+}
+
+func verifyDiagnosed(data []byte, audience string, now time.Time, snapshot *trust.Snapshot, format string) (*Verified, Diagnosis, error) {
+	verified, claimed, err := verifyClear(data, audience, now, snapshot, format)
 	if err != nil {
 		diagnosis := Diagnosis{Reason: audit.ReasonUnsupported, ClaimedKeyID: claimed}
 		var c *classified
@@ -211,7 +221,7 @@ func VerifyClearDiagnosed(data []byte, audience string, now time.Time, snapshot 
 	return verified, Diagnosis{}, nil
 }
 
-func verifyClear(data []byte, audience string, now time.Time, snapshot *trust.Snapshot) (*Verified, string, error) {
+func verifyClear(data []byte, audience string, now time.Time, snapshot *trust.Snapshot, format string) (*Verified, string, error) {
 	if len(data) > MaxEnvelopeBytes {
 		return nil, "", fail(audit.ReasonPayloadLimit, "envelope exceeds bounds")
 	}
@@ -237,7 +247,7 @@ func verifyClear(data []byte, audience string, now time.Time, snapshot *trust.Sn
 	if protected.AudienceInstanceID != audience {
 		return nil, claimed, fail(audit.ReasonAudienceMismatch, "message is addressed to another instance")
 	}
-	_, _, payloadSize, err := validateProtected(protected, audience, now)
+	_, _, payloadSize, err := validateProtected(protected, audience, now, format)
 	if err != nil {
 		return nil, claimed, err
 	}
@@ -284,8 +294,8 @@ func verifyClear(data []byte, audience string, now time.Time, snapshot *trust.Sn
 	}, claimed, nil
 }
 
-func validateProtected(protected Protected, audience string, now time.Time) (issuedMS, expiresMS, payloadSize uint64, err error) {
-	if protected.Format != Format || protected.Version != Version ||
+func validateProtected(protected Protected, audience string, now time.Time, format string) (issuedMS, expiresMS, payloadSize uint64, err error) {
+	if protected.Format != format || protected.Version != Version ||
 		(protected.Purpose != PurposeIntention && protected.Purpose != PurposeResponse) ||
 		protected.AudienceInstanceID != audience || protected.AudienceInstanceID == "" {
 		return 0, 0, 0, fmt.Errorf("invalid fixed protected fields")
@@ -312,15 +322,22 @@ func validateProtected(protected Protected, audience string, now time.Time) (iss
 	if err != nil || issuedMS > math.MaxInt64 {
 		return 0, 0, 0, fmt.Errorf("invalid issued_at_ms")
 	}
-	expiresMS, err = parseCanonicalUint(protected.ExpiresAtMS)
-	if err != nil || expiresMS > math.MaxInt64 || expiresMS <= issuedMS || expiresMS-issuedMS > uint64(MaxLifetime/time.Millisecond) {
-		return 0, 0, 0, fmt.Errorf("invalid expires_at_ms")
-	}
 	nowMS := now.UnixMilli()
 	issuedAt := int64(issuedMS)
-	expiresAt := int64(expiresMS)
 	tooFarInFuture := issuedAt > nowMS && issuedAt-nowMS > FutureClockSkew.Milliseconds()
-	tooFarExpired := nowMS > expiresAt && nowMS-expiresAt > ExpiryClockSkew.Milliseconds()
+	var tooFarExpired bool
+	if format == FileFormat {
+		if protected.Purpose != PurposeIntention || protected.ExpiresAtMS != "" {
+			return 0, 0, 0, fmt.Errorf("invalid file profile")
+		}
+	} else {
+		expiresMS, err = parseCanonicalUint(protected.ExpiresAtMS)
+		if err != nil || expiresMS > math.MaxInt64 || expiresMS <= issuedMS || expiresMS-issuedMS > uint64(MaxLifetime/time.Millisecond) {
+			return 0, 0, 0, fmt.Errorf("invalid expires_at_ms")
+		}
+		expiresAt := int64(expiresMS)
+		tooFarExpired = nowMS > expiresAt && nowMS-expiresAt > ExpiryClockSkew.Milliseconds()
+	}
 	if tooFarInFuture || tooFarExpired {
 		return 0, 0, 0, fail(audit.ReasonExpired, "message is outside freshness window")
 	}

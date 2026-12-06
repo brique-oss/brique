@@ -130,11 +130,12 @@ func validatePeers(src *Source) error {
 			return fmt.Errorf("access source: peer %d: %q is a keyless principal and has no remote instance", index, peer.PrincipalID)
 		case seen[peer.PrincipalID]:
 			return fmt.Errorf("access source: peer %d: %q is declared twice", index, peer.PrincipalID)
-		case !identifierPattern.MatchString(peer.AudienceInstanceID) || peer.Interface == "":
-			return fmt.Errorf("access source: peer %d (%q): audience and interface are required", index, peer.PrincipalID)
+		case !identifierPattern.MatchString(peer.AudienceInstanceID):
+			return fmt.Errorf("access source: peer %d (%q): audience is required", index, peer.PrincipalID)
 		}
-		if len(peer.Endpoints) == 0 && peer.Target == "" {
-			return fmt.Errorf("access source: peer %d (%q): a target, or endpoints, are required", index, peer.PrincipalID)
+		hasDestination := len(peer.Endpoints) > 0 || peer.Target != ""
+		if (peer.Interface != "") != hasDestination {
+			return fmt.Errorf("access source: peer %d (%q): a network destination requires both an interface and a target or endpoints", index, peer.PrincipalID)
 		}
 		if err := checkPeerEndpoints(index, peer, principal); err != nil {
 			return err
@@ -165,6 +166,9 @@ func checkPeerEndpoints(index int, peer trust.ExternalPeer, principal *Principal
 	}
 	bound := map[string]string{}
 	for _, endpoint := range peer.Endpoints {
+		if endpoint.AudienceInstanceID != "" && !identifierPattern.MatchString(endpoint.AudienceInstanceID) {
+			return fmt.Errorf("access source: peer %d (%q): endpoint %q has an invalid audience", index, peer.PrincipalID, endpoint.Name)
+		}
 		for _, keyID := range endpoint.KeyIDs {
 			switch {
 			case !own[keyID]:
@@ -308,6 +312,9 @@ func validatePrincipal(id string, p *Principal, seenKeys map[string]string) erro
 		raw, err := base64.RawURLEncoding.DecodeString(key.PublicKey)
 		if err != nil || len(raw) != ed25519.PublicKeySize {
 			return fmt.Errorf("%s: keys[%d].public_key must be a base64url (no padding) Ed25519 public key", where, i)
+		}
+		if len(key.Description) > 160 || strings.ContainsAny(key.Description, "\x00\r\n") {
+			return fmt.Errorf("%s: keys[%d].description must be a single line of at most 160 bytes", where, i)
 		}
 		switch key.State {
 		case "", "active", "retired", "revoked":

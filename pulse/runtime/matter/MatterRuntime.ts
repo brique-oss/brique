@@ -40,6 +40,7 @@ export type MatterRuntimeConfig = {
   identity?: Identity;
   sourcePathUI?: UIPath;
   maxHTTPLeaseBytes?: number;
+  fetchLease?: typeof fetch;
 };
 
 export type MatterReadInput = {
@@ -94,6 +95,7 @@ export class MatterRuntime extends MatterRegistry {
   private readonly identity: Identity;
   private readonly sourcePathUI: UIPath;
   private readonly maxHTTPLeaseBytes: number;
+  private readonly fetchLease: typeof fetch;
   private readonly pendingReads: Map<string, Promise<MatterSnapshot>> = new Map();
   private readonly pendingSubscribes: Map<string, Promise<MatterSnapshot>> = new Map();
   private readonly keyVersions: Map<string, number> = new Map();
@@ -107,6 +109,7 @@ export class MatterRuntime extends MatterRegistry {
     this.sourceAddressForPath = config.sourceAddressForPath;
     this.identity = config.identity ?? DEFAULT_IDENTITY;
     this.sourcePathUI = config.sourcePathUI ?? DEFAULT_SOURCE_PATH_UI;
+    this.fetchLease = config.fetchLease ?? ((input, init) => fetch(input, init));
     this.maxHTTPLeaseBytes = Number.isSafeInteger(config.maxHTTPLeaseBytes) && (config.maxHTTPLeaseBytes ?? 0) > 0
       ? config.maxHTTPLeaseBytes!
       : 256 * 1024 * 1024;
@@ -237,7 +240,7 @@ export class MatterRuntime extends MatterRegistry {
     if (!lease) {
       throw new Error("Matter write response did not contain an HTTP lease");
     }
-    const upload = await fetch(lease.url, {
+    const upload = await this.fetchLease(lease.url, {
       method: "PUT",
       body: input.body,
       headers: { Authorization: `Bearer ${lease.token}` },
@@ -538,7 +541,7 @@ export class MatterRuntime extends MatterRegistry {
 	  if (lease.totalBytes !== undefined && lease.totalBytes > this.maxHTTPLeaseBytes) {
 	    throw new Error("HTTP lease exceeds the configured read limit");
 	  }
-      const response = await fetch(lease.url, {
+      const response = await this.fetchLease(lease.url, {
         ...(lease.token ? { headers: { Authorization: `Bearer ${lease.token}` } } : {}),
         signal: stream.controller.signal,
       });
@@ -603,7 +606,7 @@ type HTTPLease = {
   totalBytes?: number;
 };
 
-function extractHTTPLease(payload: unknown): HTTPLease | null {
+export function extractHTTPLease(payload: unknown): HTTPLease | null {
   if (typeof payload !== "object" || payload === null) return null;
 
   const data = (payload as Record<string, unknown>).data;
@@ -632,7 +635,7 @@ function extractHTTPLease(payload: unknown): HTTPLease | null {
   return null;
 }
 
-function extractHTTPWriteLease(payload: unknown): { url: string; token: string } | null {
+export function extractHTTPWriteLease(payload: unknown): { url: string; token: string } | null {
   if (typeof payload !== "object" || payload === null) return null;
   const handle = (payload as Record<string, unknown>).http_data;
   if (typeof handle !== "object" || handle === null) return null;

@@ -821,6 +821,9 @@ func (l *CommLoop) routeIngressRoot(
 
 		// UI → root (explicit or implicit): enter local root handling (control/family only)
 		if toCtx == shared.RootContextID {
+			if l.routeIntentionFileAction(msg, endpoint, source...) {
+				return
+			}
 			// scattered fan-out (root-only)
 			if l.isScatteredIntention(&msg) {
 				l.handleScatteredIngress(msg, endpoint, ifacename)
@@ -841,6 +844,9 @@ func (l *CommLoop) routeIngressRoot(
 
 		// Inner → root: enter local root handling (control/family only)
 		if toCtx == shared.RootContextID {
+			if l.routeIntentionFileAction(msg, endpoint, source...) {
+				return
+			}
 			// scattered fan-out (root-only)
 			if l.isScatteredIntention(&msg) {
 				l.handleScatteredIngress(msg, endpoint, ifacename)
@@ -870,6 +876,11 @@ func (l *CommLoop) routeIngressRoot(
 			}
 
 			if tag == "local_ui" {
+				l.routeEgressRoot(msg, source...)
+				return
+			}
+
+			if tag == "public_web" && msg.Kind == circulation.ValueKindResponse {
 				l.routeEgressRoot(msg, source...)
 				return
 			}

@@ -1,0 +1,49 @@
+services:
+  brique:
+    environment:
+      BRIQUE_BIND_IP: "${BRIQUE_BIND_IP:?Set BRIQUE_BIND_IP to the host IPv4 bind address}"
+    ports:
+      - "${BRIQUE_BIND_IP}:443:8443/tcp"
+    volumes:
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/proxy/Caddyfile"
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: {create_host_path: false}
+  proxy:
+    image: "${BRIQUE_PROXY_IMAGE:?Set BRIQUE_PROXY_IMAGE to the installed Caddy repository@sha256 digest}"
+    pull_policy: never
+    network_mode: service:brique
+    depends_on:
+      brique:
+        condition: service_started
+        restart: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    entrypoint: ["caddy"]
+    command: ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    volumes:
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/proxy/Caddyfile"
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/proxy/trust"
+        target: /etc/caddy/trust
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/proxy/data"
+        target: /data
+        bind: {create_host_path: false}
+    tmpfs:
+      - "/config:rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=10001,gid=10001"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"

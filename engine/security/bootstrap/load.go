@@ -35,7 +35,7 @@ const (
 	Format              = "brique-security-bootstrap"
 	FormatVersion       = "1"
 	maxBootstrapBytes   = 64 << 10
-	maxMessageSigners   = 8
+	MaxMessageSigners   = 8
 	messageSigningRole  = "message-signing"
 	messageSignerFile   = "file"
 	phaseOneThreshold   = "1"
@@ -206,7 +206,7 @@ func load(options Options, open signerOpener) (*Candidate, error) {
 
 func validateDocument(document *Document) (trust.Authority, *securityruntime.PeerDirectory, error) {
 	if document.Format != Format || document.FormatVersion != FormatVersion || !validIdentifier(document.InstanceID) ||
-		!validIdentifier(document.ActiveMessageSigner) || document.MessageSigners == nil || len(document.MessageSigners) == 0 || len(document.MessageSigners) > maxMessageSigners ||
+		!validIdentifier(document.ActiveMessageSigner) || document.MessageSigners == nil || len(document.MessageSigners) == 0 || len(document.MessageSigners) > MaxMessageSigners ||
 		document.PolicyAuthorities == nil || len(document.PolicyAuthorities) != 1 || document.PolicySignatureThreshold != phaseOneThreshold || len(document.MessageRecipients) != 0 {
 		return trust.Authority{}, nil, bootstrapError(ErrorConfiguration)
 	}

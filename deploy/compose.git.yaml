@@ -1,0 +1,50 @@
+name: "${BRIQUE_PROJECT:?Set BRIQUE_PROJECT to the instance Compose project name}"
+
+x-git-role: &git-role
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pull_policy: never
+  profiles: [maintenance]
+
+services:
+  brique-git:
+    <<: *git-role
+    image: "${BRIQUE_GIT_IMAGE:?Set BRIQUE_GIT_IMAGE to the installed Git administration image digest}"
+    network_mode: bridge
+    environment:
+      BRIQUE_IMAGE: "${BRIQUE_IMAGE:?Set BRIQUE_IMAGE to the installed Brique image digest}"
+      BRIQUE_DEPLOY_DIR: "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+    volumes:
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/instance"
+        target: /var/lib/brique/instance
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/deployment.json"
+        target: /etc/brique/deployment.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/git-credential"
+        target: /var/lib/brique/git-credential
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/git-stage"
+        target: /var/lib/brique/git-stage
+        bind: {create_host_path: false}
+    tmpfs:
+      - "/tmp:rw,nosuid,nodev,size=16m,mode=1777"
+  brique-git-check:
+    <<: *git-role
+    image: "${BRIQUE_IMAGE:?Set BRIQUE_IMAGE to the installed Brique image digest}"
+    network_mode: none
+    command: ["check"]
+    volumes:
+      - type: bind
+        source: "${BRIQUE_DEPLOY_DIR}/git-stage/candidate"
+        target: /var/lib/brique/instance
+        read_only: true
+        bind: {create_host_path: false}

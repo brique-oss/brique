@@ -329,6 +329,13 @@ func (context *Context) AuthorizeSend(runtime *trust.Runtime, peer string) bool 
 		runtime.AuthorizeSend(context.trustAdmission, peer)
 }
 
+// AuthorizeUIFileExport applies the peer send grant to the explicit local
+// file action. It does not release the admission for normal network egress.
+func (context *Context) AuthorizeUIFileExport(runtime *trust.Runtime, peer string) bool {
+	return context.Valid() && runtime != nil && context.localUI &&
+		runtime.AuthorizeSend(context.trustAdmission, peer)
+}
+
 // AuthorizeVerb checks that the principal holds a verb on one context, against the
 // admitting and the current snapshots.
 func (context *Context) AuthorizeVerb(runtime *trust.Runtime, contextPath, verb string) bool {

@@ -133,8 +133,8 @@ const CONTRACTS: CapabilityContract[] = [
   contract("edit.patch_meaning", ["items"], ["result"]),
   contract(
     "meaning.query",
-    ["element_kind", "ctx_id", "limit", "offset", "order_by", "filters"],
-    ["result"]
+    ["element_kind", "ctx_id", "ctx_mode", "limit", "offset", "order_by", "order_path", "order_direction", "filters"],
+    ["result", "truncated"]
   ),
   contract(
     "meaning.rebuild",

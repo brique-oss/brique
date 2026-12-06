@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use brique_wrapper::{json, CallError, Error, Value};
 
 use crate::retry::{delay_s, post_with_retry, Answer, Poster, Transport, RETRIABLE_STATUS};
-use crate::{infer_anthropic, infer_mistral, infer_openai, infer_scaleway, native_tools, tokens_count};
+use crate::{anthropic_messages, chat_completions, openai_responses, native_tools, tokens_count};
 
 fn corpus() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/llm_adapters.json");
@@ -44,10 +44,10 @@ fn agree(name: &str, got: Value, want: &Value) {
 
 fn adapter(provider: &str) -> fn(&Value) -> Result<Value, Error> {
     match provider {
-        "anthropic" => infer_anthropic::adapt_request,
-        "openai" => infer_openai::adapt_request,
-        "mistral" => infer_mistral::adapt_request,
-        "scaleway" => infer_scaleway::adapt_request,
+        "anthropic" => anthropic_messages::adapt_request,
+        "openai" => openai_responses::adapt_request,
+        "mistral" => chat_completions::adapt_request,
+        "scaleway" => |request| crate::provider_sdk::sdk_body(request, "scaleway", false),
         other => panic!("unknown provider {other}"),
     }
 }
@@ -69,10 +69,9 @@ fn responses_are_normalized_as_in_python() {
     for case in corpus["normalize"].as_array().unwrap() {
         let (response, ms, format) = (&case["response"], case["duration_ms"].as_i64().unwrap(), case["format"].as_str().unwrap());
         let result = match case["provider"].as_str().unwrap() {
-            "anthropic" => infer_anthropic::normalize_response(response, ms, format, case["native_tools"].as_bool().unwrap()),
-            "openai" => infer_openai::normalize_response(response, ms, format),
-            "mistral" => infer_mistral::normalize_response(response, ms, format),
-            "scaleway" => infer_scaleway::normalize_response(response, ms, format),
+            "anthropic" => anthropic_messages::normalize_response(response, ms, format, case["native_tools"].as_bool().unwrap()),
+            "openai" => openai_responses::normalize_response(response, ms, format),
+            provider @ ("mistral" | "scaleway") => chat_completions::normalize_response(response, ms, format, provider),
             other => panic!("unknown provider {other}"),
         };
         agree(case["name"].as_str().unwrap(), outcome(result), &case["expect"]);
@@ -84,7 +83,7 @@ fn token_count_bodies_are_those_of_python() {
     let corpus = corpus();
     for case in corpus["token_count_body"].as_array().unwrap() {
         let result = tokens_count::with_count_defaults(&case["request"])
-            .and_then(|request| infer_anthropic::adapt_request(&request))
+            .and_then(|request| anthropic_messages::adapt_request(&request))
             .and_then(|body| tokens_count::body_of(&body));
         agree(case["name"].as_str().unwrap(), outcome(result), &case["expect"]);
     }

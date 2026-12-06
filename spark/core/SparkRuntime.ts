@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { sparkAssetsDirectory } from "../util/sparkAssets.js";
+
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -48,6 +50,7 @@ export type ContextUIBuildInput = {
   sparkRoot: string;
   rootViewSourcePath: string;
   instanceRootDir?: string;
+  confineSources?: boolean;
 };
 
 export type ContextUIBuildOutput = {
@@ -201,7 +204,7 @@ function createAttachedBriqueHandle(): BriqueHandle {
 
 async function loadDefaultContextUIBuilder(sparkRoot: string): Promise<ContextUIBuilder> {
   const moduleUrl = pathToFileURL(
-    path.join(sparkRoot, "dist", "spark", "ui", "build", "ContextUIBuilder.js")
+    path.join(sparkAssetsDirectory(sparkRoot), "spark", "ui", "build", "ContextUIBuilder.js")
   ).href;
   const dynamicImport = Function("specifier", "return import(specifier)") as (specifier: string) => Promise<unknown>;
   const mod = await dynamicImport(moduleUrl) as {
@@ -218,7 +221,7 @@ async function loadDefaultHost(
   sparkRoot: string
 ): Promise<SparkHostRunner> {
   const moduleUrl = pathToFileURL(
-    path.join(sparkRoot, "dist", "spark", "hosts", hostName, "index.js")
+    path.join(sparkAssetsDirectory(sparkRoot), "spark", "hosts", hostName, "index.js")
   ).href;
   const dynamicImport = Function("specifier", "return import(specifier)") as (specifier: string) => Promise<unknown>;
   const mod = await dynamicImport(moduleUrl) as {

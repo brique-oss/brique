@@ -51,7 +51,7 @@ type InitResult struct {
 
 // Init creates the directory, the instance message-signing key, the policy
 // authority (a protected key file in solo mode, a public key in strict mode),
-// the bootstrap and the first generation: revision 1, no principal.
+// the bootstrap and the first generation of the local access source.
 //
 // When the instance already carries its access source (a checkout on a new machine), init
 // keeps it and creates only what belongs to the machine: a new message key and an authority.
@@ -69,13 +69,17 @@ func (d *Dir) Init(options InitOptions) (*InitResult, error) {
 	}
 	if d.InstanceSource() {
 		if src, err := d.LoadSource(); err == nil && src.InstanceID == hostdir.TemplateInstanceID {
-			// An instance made from the template carries an empty source under the template's name:
-			// giving it a name is all init has to do to it.
+			// The template may carry local profiles. Only the instance name is assigned here.
 			if options.InstanceID == "" {
 				return nil, fmt.Errorf("this instance still carries the name of the template: choose its name with --instance")
 			}
-			if len(src.Principals) != 0 || len(src.Peers) != 0 || len(src.Secrets) != 0 {
-				return nil, fmt.Errorf("the source carries the template's name but is not empty: rename it by hand")
+			if len(src.Peers) != 0 || len(src.Secrets) != 0 {
+				return nil, fmt.Errorf("the template source already names peers or secrets: give it an instance id explicitly in the source")
+			}
+			for _, principal := range src.Principals {
+				if principal.Kind != trust.PrincipalKindLocal {
+					return nil, fmt.Errorf("the template source already names a non-local principal: give it an instance id explicitly in the source")
+				}
 			}
 			src.InstanceID = options.InstanceID
 			if err := d.SaveSource(src); err != nil {

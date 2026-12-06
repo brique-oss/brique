@@ -28,10 +28,9 @@ import (
 
 const templateSecurityDir = "../../../templates/instance/security"
 
-// The template ships a security folder that is initialized but configures nothing: a valid
-// empty access source under the reserved name. An instance made from it runs locally until its
-// owner names it with init.
-func TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource(t *testing.T) {
+// The template carries local profiles under a reserved name. Init names the
+// instance and signs those rights with its own keys.
+func TestTheInstanceTemplateInitializesWithItsLocalPolicy(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(templateSecurityDir, "access.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -43,8 +42,13 @@ func TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource(t *testing.T) {
 	if err := policysrc.Validate(src); err != nil {
 		t.Fatal(err)
 	}
-	if src.InstanceID != hostdir.TemplateInstanceID || len(src.Principals) != 0 || len(src.Peers) != 0 {
+	if src.InstanceID != hostdir.TemplateInstanceID || len(src.Peers) != 0 || len(src.Secrets) != 0 {
 		t.Fatalf("the template source is %+v", src)
+	}
+	for _, name := range []string{"local.ui", "local.mcp_reader", "local.mcp_remote", "local.agentic_core_rust", "local.llm_core_rust"} {
+		if principal := src.Principals[name]; principal == nil || principal.Kind != "local" || len(principal.Grants) == 0 {
+			t.Fatalf("template is missing local policy for %s", name)
+		}
 	}
 
 	// An instance made from it: <instance>/root next to <instance>/security.
@@ -78,14 +82,16 @@ func TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource(t *testing.T) {
 		t.Fatalf("naming the instance: %v", err)
 	}
 	renamed, err := d.LoadSource()
-	if err != nil || renamed.InstanceID != "monsite" {
+	if err != nil || renamed.InstanceID != "monsite" || len(renamed.Principals) != len(src.Principals) {
 		t.Fatalf("the source after init = %+v, %v", renamed, err)
+	}
+	if generation, err := d.LoadGeneration("g000001"); err != nil || len(generation.Policy.Principals) != len(src.Principals) {
+		t.Fatalf("the first signed policy does not include the local profiles: %+v, %v", generation, err)
 	}
 	if id, err := hostdir.InstanceID(root); err != nil || id != "monsite" {
 		t.Fatalf("the instance is named %q, %v", id, err)
 	}
-	// A source that already has principals under the template's name is not renamed behind the
-	// owner's back.
+	// An existing external identity under the reserved name still requires an explicit rename.
 	filled, _ := policysrc.Decode(raw)
 	public, _ := newPublicKey(t)
 	filled.Principals = map[string]*policysrc.Principal{"alice": {Kind: "instance", Keys: []policysrc.Key{{PublicKey: public}}}}
@@ -94,6 +100,6 @@ func TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := other.Init(InitOptions{InstanceID: "monsite"}); err == nil {
-		t.Fatal("a non-empty source was renamed")
+		t.Fatal("a source with an external identity was renamed")
 	}
 }

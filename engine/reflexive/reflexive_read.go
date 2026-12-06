@@ -2284,7 +2284,7 @@ func (l *ReflexiveLoop) capReadCapacity(msg circulation.Message) {
 		return
 	}
 
-	b, err := loadEngineCapacityJSON(capName)
+	b, err := l.loadEngineCapacityJSON(capName)
 	if err != nil {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeNotFound,
 			map[string]any{circulation.KeyReason: "capacity_not_found", "cap_name": capName},

@@ -8,20 +8,24 @@
   },
   "objective": {
     "name": "infer",
-    "description": "Route a canonical LLM inference request to the capacity responsible for its declared provider."
+    "description": "Resolve a model selection and route a canonical LLM inference request to the selected provider."
   },
   "functional": {
     "#root": {
-      "role": "Route an inference request to the provider capacity identified by the provider parameter and return its canonical response, without reading the request.",
+      "role": "Resolve the explicit or configured model selection, delegate inference to its provider and return the canonical response.",
       "inputs": {
         "params": {
           "request": {
             "type": "object",
-            "_comment": "Required request conforming to /root/llm/schema/request. Transit parameter: forwarded as is to the provider capacity and never read by the router, so it may arrive as a value or as a transit reference."
+            "_comment": "Required request conforming to /root/llm/schema/request. It may arrive as a value or a transit reference. For explicit selection, use request.provider and request.model as in the direct call. For configured selection, supply the inference content and let the LLM Context resolve the concrete route."
           },
           "provider": {
-            "_comment": "Required. Provider that executes the inference (openai, anthropic, mistral, scaleway, fake or recorded). It must be the provider declared in request.provider: the router reads only this parameter, never the request.",
+            "_comment": "Provider to use. For a direct call, required and equal to request.provider, with an explicit request.model. With level, optional and defaults to the instance's configured provider.",
             "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "_comment": "Optional model level: fast, standard or deep. Selects that level on the named provider or on the instance's default provider. When both provider and explicit model are absent, omitting level selects the instance's configured default level, initially fast."
           }
         }
       },
@@ -35,106 +39,119 @@
       },
       "effects": {},
       "transformation_contract": {
-        "morphing": "A canonical inference request addressed to a provider becomes the canonical response returned by that provider capacity.",
+        "morphing": "An inference request with an explicit or configured model selection becomes the canonical response of the resolved provider and model.",
         "invariants": [
-          "The request is forwarded without cognitive modification.",
-          "infer performs no provider API adaptation.",
-          "infer performs no inference itself.",
-          "infer holds no provider credentials.",
-          "The provider capacity is responsible for provider-specific adaptation, execution, and response normalization.",
-          "The request and the response are transit values: no Matter is read, written or created, and nothing is persisted.",
-          "The provider parameter is mandatory and is the only input of the provider selection.",
-          "The request is opaque to infer: its content (model, messages, parameters, requirements) is never read by the router and is validated by the provider capacity.",
-          "The provider parameter designates the same provider as request.provider; keeping them consistent is the caller's responsibility."
+          "An explicit provider and model take the existing direct route. The router forwards that request as an opaque transit value.",
+          "Configured selection resolves the chosen level on the chosen provider. The instance default supplies the provider when omitted. An entirely unqualified request uses both instance defaults.",
+          "Configured selection supplies the concrete provider, model and optional configured provider effort to the canonical request. The inference content stays intact.",
+          "All real providers use the same inference Capacity. The Wrapper uses the SDK for the configured connection protocol.",
+          "Inference requests and responses are transit values. Level resolution uses the configuration already loaded in the Wrapper."
         ],
         "success": [
-          "The declared provider corresponds to a supported provider capacity.",
-          "The selected provider capacity completes successfully.",
-          "The provider capacity returns a canonical response."
+          "The inference Capacity returns a canonical response with the actual provider and model in response.resolved."
         ],
         "failure": [
-          "The declared provider is unsupported.",
-          "The selected provider capacity returns an error.",
-          "The provider parameter is absent."
+          "Configured selection refuses an explicit model, a provider without a level or a provider constraint conflicting with the selected provider.",
+          "An unsupported level, unavailable configuration or missing provider and level mapping yields a configuration error. A missing mapping identifies the requested provider and level.",
+          "The SDK or selected provider returns an inference error."
+        ],
+        "notes": [
+          "Implementation constraint: the inference Wrapper reads and validates the model_configuration Matter once at startup and keeps a read-only copy with its source revision. Restarting the Wrapper activates a saved change."
         ]
       },
       "resolution": {
-        "\u003eswitch": {
-          "on": "$input.provider",
-          "cases": [
-            {
-              "value": "openai",
-              "then": {
+        ">if": {
+          "when": {
+            "left": "$input.level",
+            "op": "exists"
+          },
+          ">then": {
+            ">if": {
+              "when": {
+                "left": "$input.provider",
+                "op": "exists"
+              },
+              ">then": {
                 "invoke": {
-                  "@capacity": "/root/llm/infer.openai",
+                  "@capacity": "/root/llm/infer.configured",
                   "with": {
-                    "request": "$input.request"
+                    "request": "$input.request",
+                    "level": "$input.level",
+                    "provider": "$input.provider"
                   },
                   "await_response": true
-                }
-              }
-            },
-            {
-              "value": "anthropic",
-              "then": {
-                "invoke": {
-                  "@capacity": "/root/llm/infer.anthropic",
-                  "with": {
-                    "request": "$input.request"
-                  },
-                  "await_response": true
-                }
-              }
-            },
-            {
-              "value": "mistral",
-              "then": {
-                "invoke": {
-                  "@capacity": "/root/llm/infer.mistral",
-                  "with": {
-                    "request": "$input.request"
-                  },
-                  "await_response": true
-                }
-              }
-            },
-            {
-              "value": "scaleway",
-              "then": {
-                "invoke": {
-                  "@capacity": "/root/llm/infer.scaleway",
-                  "with": {
-                    "request": "$input.request"
-                  },
-                  "await_response": true
-                }
-              }
-            },
-            {
-              "then": {
-                "invoke": {
-                  "@capacity": "/root/agentic/test/infer.fake",
-                  "await_response": true,
-                  "with": {
-                    "request": "$input.request"
-                  }
                 }
               },
-              "value": "fake"
-            },
-            {
-              "then": {
+              ">else": {
                 "invoke": {
-                  "@capacity": "/root/agentic/test/infer.recorded",
-                  "await_response": true,
+                  "@capacity": "/root/llm/infer.configured",
                   "with": {
-                    "request": "$input.request"
-                  }
+                    "request": "$input.request",
+                    "level": "$input.level"
+                  },
+                  "await_response": true
                 }
-              },
-              "value": "recorded"
+              }
             }
-          ]
+          },
+          ">else": {
+            ">switch": {
+              "on": "$input.provider",
+              "cases": [
+                {
+                  "then": {
+                    "invoke": {
+                      "@capacity": "/root/agentic/test/infer.fake",
+                      "await_response": true,
+                      "with": {
+                        "request": "$input.request"
+                      }
+                    }
+                  },
+                  "value": "fake"
+                },
+                {
+                  "then": {
+                    "invoke": {
+                      "@capacity": "/root/agentic/test/infer.recorded",
+                      "await_response": true,
+                      "with": {
+                        "request": "$input.request"
+                      }
+                    }
+                  },
+                  "value": "recorded"
+                }
+              ],
+              ">default": {
+                ">if": {
+                  "when": {
+                    "left": "$input.provider",
+                    "op": "exists"
+                  },
+                  ">then": {
+                    "invoke": {
+                      "@capacity": "/root/llm/infer.request",
+                      "with": {
+                        "request": "$input.request",
+                        "provider": "$input.provider"
+                      },
+                      "await_response": true
+                    }
+                  },
+                  ">else": {
+                    "invoke": {
+                      "@capacity": "/root/llm/infer.configured",
+                      "with": {
+                        "request": "$input.request"
+                      },
+                      "await_response": true
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

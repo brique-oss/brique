@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "continuity.create",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "continuity.create",
@@ -140,7 +140,6 @@
           "Fails with an invalid request when pilot_ref designates a Matter that is not a pilot_definition or a Capacity that does not declare itself a pilot, before anything is written."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "The four Matter creations are explicitly delegated to the engine-native matter.create capacity.",
           "Updating an existing parent Matter belongs to matter.write.",
           "Updating an existing Structure belongs to structure.patch.",

@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "mailbox.release",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "mailbox.release",
@@ -92,7 +92,6 @@
           "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "mailbox.release delegates no architectural behavior to another capacity.",
           "Clearing runtime.current_message_id belongs to pilot.activate after a safe release.",
           "Expected-message recovery may require coordinated runtime reconstruction; mailbox.release alone must not reinterpret an expected result as normal work.",

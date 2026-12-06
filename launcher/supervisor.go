@@ -81,6 +81,7 @@ type supervisedProcess struct {
 	descriptor   localruntime.EngineRuntimeDescriptor
 	done         chan struct{}
 	exitError    error
+	engineExited bool
 	stopping     bool
 	log          *os.File
 	lifetime     *supervisorLifetime
@@ -120,14 +121,31 @@ func (supervisor *Supervisor) Start(ctx context.Context, alias string) (Status, 
 	commandLock := supervisor.commandLock(alias)
 	commandLock.Lock()
 	defer commandLock.Unlock()
-	return supervisor.startLocked(ctx, alias)
+	return supervisor.startRequestedLocked(ctx, alias)
 }
 
-func (supervisor *Supervisor) startLocked(ctx context.Context, alias string) (Status, error) {
+func (supervisor *Supervisor) startRequestedLocked(ctx context.Context, alias string) (Status, error) {
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
 	instance, err := supervisor.store.Get(alias)
 	if err != nil {
 		return Status{}, err
 	}
+	if instance.Prepared != nil && !instance.Autostart {
+		instance, err = supervisor.store.setAutostart(alias, true, true)
+		if err != nil {
+			return Status{}, err
+		}
+	}
+	return supervisor.startLocked(ctx, instance)
+}
+
+func (supervisor *Supervisor) startLocked(ctx context.Context, instance Instance) (Status, error) {
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
+	alias := instance.Alias
 	if status, err, handled := supervisor.existingEntryOutcome(alias); handled {
 		return status, err
 	}
@@ -170,8 +188,17 @@ func (supervisor *Supervisor) startLocked(ctx context.Context, alias string) (St
 			return supervisor.failEntry(entry, err), err
 		}
 	}
-	supervisor.setState(entry, StateReady, "")
-	return supervisor.status(entry), nil
+	supervisor.mu.Lock()
+	if entry.engineExited || (instance.PublicationPath != "" && entry.status.WebPID == 0) {
+		supervisor.mu.Unlock()
+		err := errors.New("managed process exited before readiness")
+		_ = supervisor.stopOwned(entry)
+		return supervisor.failEntry(entry, err), err
+	}
+	entry.status.State, entry.status.Error = StateReady, ""
+	status := entry.status
+	supervisor.mu.Unlock()
+	return status, nil
 }
 
 // existingEntryOutcome answers a start request from the state already recorded for
@@ -210,6 +237,10 @@ func (supervisor *Supervisor) existingEntryOutcome(alias string) (Status, error,
 // this supervisor must launch the engine itself.
 func (supervisor *Supervisor) adoptRunningOrRefuse(instance Instance, alias string) (Status, error, bool) {
 	if descriptor, discoveryErr := supervisor.discover(instance); discoveryErr == nil {
+		if instance.Prepared != nil {
+			err := errors.New("prepared instance is owned by another process")
+			return supervisor.failure(instance, err), err, true
+		}
 		// An engine that is already running is simply active: the launcher shows it as such and
 		// does not own it (Owned false), so it never stops or restarts it.
 		status := statusFromDescriptor(instance, descriptor, false)
@@ -244,6 +275,20 @@ func (supervisor *Supervisor) spawnEngine(instance Instance, alias string, entry
 	}
 	if instance.SecurityDirectory != "" {
 		arguments = append(arguments, "-security_dir", instance.SecurityDirectory)
+	}
+	if profile := instance.Prepared; profile != nil {
+		arguments = append(arguments, "-prepared_wrappers", profile.WrapperManifest,
+			"-prepared_wrappers_digest", profile.Manifest.Runtime.WrapperManifestDigest,
+			"-expected_security_key", profile.Manifest.ExpectedPublicKeyFingerprint)
+		if web := profile.Manifest.Web; web != nil && web.Profile != "local" {
+			arguments = append(arguments, "-deployment_web_origin", web.PublicOrigin)
+			if web.SignedIngress {
+				arguments = append(arguments, "-deployment_signed_ingress")
+			}
+			if web.IdentifiedBrowser {
+				arguments = append(arguments, "-deployment_identified_browser")
+			}
+		}
 	}
 	command := exec.Command(instance.EnginePath, arguments...)
 	// Use the file directly: an os/exec copy pipe would disappear with a hard
@@ -281,13 +326,21 @@ func (supervisor *Supervisor) Stop(ctx context.Context, alias string) (Status, e
 	commandLock := supervisor.commandLock(alias)
 	commandLock.Lock()
 	defer commandLock.Unlock()
-	return supervisor.stopLocked(ctx, alias)
+	return supervisor.stopLocked(ctx, alias, true)
 }
 
-func (supervisor *Supervisor) stopLocked(ctx context.Context, alias string) (Status, error) {
+func (supervisor *Supervisor) stopLocked(ctx context.Context, alias string, explicit bool) (Status, error) {
+	if err := ctx.Err(); explicit && err != nil {
+		return Status{}, err
+	}
 	instance, err := supervisor.store.Get(alias)
 	if err != nil {
 		return Status{}, err
+	}
+	if explicit && instance.Prepared != nil && instance.Autostart {
+		if _, err := supervisor.store.setAutostart(alias, false, true); err != nil {
+			return Status{}, err
+		}
 	}
 	if instance.Supervision == SupervisionExternal {
 		status, _ := supervisor.Status(ctx, alias)
@@ -346,6 +399,9 @@ func (supervisor *Supervisor) stopLocked(ctx context.Context, alias string) (Sta
 	case <-timer.C:
 		_ = entry.command.Process.Kill()
 		<-done
+		if instance.Prepared != nil {
+			return supervisor.status(entry), errors.New("engine required a forced stop")
+		}
 	}
 	status := supervisor.status(entry)
 	if webStopErr != nil {
@@ -366,13 +422,13 @@ func (supervisor *Supervisor) Restart(ctx context.Context, alias string) (Status
 		status, _ := supervisor.Status(ctx, alias)
 		return status, errors.New("external instance is not owned by the launcher")
 	}
-	if _, err := supervisor.stopLocked(ctx, alias); err != nil {
+	if _, err := supervisor.stopLocked(ctx, alias, false); err != nil {
 		return Status{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Status{Alias: alias, State: StateStopped, Supervision: instance.Supervision}, err
 	}
-	return supervisor.startLocked(ctx, alias)
+	return supervisor.startRequestedLocked(ctx, alias)
 }
 
 func (supervisor *Supervisor) UpdateEngine(ctx context.Context, alias, enginePath string) (Instance, error) {
@@ -540,6 +596,12 @@ func (supervisor *Supervisor) Status(_ context.Context, alias string) (Status, e
 	if entry != nil && entry.status.State != StateStopped && entry.status.State != StateFailed && entry.status.State != StateInterrupted {
 		status := entry.status
 		supervisor.mu.Unlock()
+		if instance.Prepared != nil && status.State == StateReady {
+			descriptor, err := supervisor.discover(instance)
+			if err != nil || descriptor.PID != status.PID || descriptor.Generation != status.Generation || descriptor.State != localruntime.StateReady {
+				status.State, status.Error = StateFailed, "engine readiness verification failed"
+			}
+		}
 		return status, nil
 	}
 	supervisor.mu.Unlock()
@@ -602,11 +664,33 @@ func (supervisor *Supervisor) StartAutostart(ctx context.Context) map[string]err
 		if !instance.Autostart || instance.Supervision != SupervisionManaged {
 			continue
 		}
-		if _, err := supervisor.Start(ctx, instance.Alias); err != nil {
+		if err := supervisor.startOnBoot(ctx, instance.Alias); err != nil {
 			failures[instance.Alias] = err
 		}
 	}
 	return failures
+}
+
+func (supervisor *Supervisor) startOnBoot(ctx context.Context, alias string) error {
+	commandLock := supervisor.commandLock(alias)
+	commandLock.Lock()
+	defer commandLock.Unlock()
+	instance, err := supervisor.store.Get(alias)
+	if err != nil || !instance.Autostart || instance.Supervision != SupervisionManaged {
+		return err
+	}
+	if instance.Prepared != nil {
+		transition, err := ReadRuntimeTransition(supervisor.store.Directory)
+		if err != nil || transition != nil {
+			return err
+		}
+		git, err := ReadGitTransition(supervisor.store.Directory)
+		if err != nil || git != nil {
+			return err
+		}
+	}
+	_, err = supervisor.startLocked(ctx, instance)
+	return err
 }
 
 func (supervisor *Supervisor) Shutdown(ctx context.Context) error {
@@ -619,7 +703,11 @@ func (supervisor *Supervisor) Shutdown(ctx context.Context) error {
 		if instance.Supervision != SupervisionManaged {
 			continue
 		}
-		if _, err := supervisor.Stop(ctx, instance.Alias); err != nil {
+		commandLock := supervisor.commandLock(instance.Alias)
+		commandLock.Lock()
+		_, err := supervisor.stopLocked(ctx, instance.Alias, false)
+		commandLock.Unlock()
+		if err != nil {
 			joined = errors.Join(joined, err)
 		}
 	}
@@ -663,11 +751,20 @@ func (supervisor *Supervisor) discover(instance Instance) (localruntime.EngineRu
 	if err != nil || !response.OK || response.PID != descriptor.PID {
 		return localruntime.EngineRuntimeDescriptor{}, errors.New("running engine control verification failed")
 	}
+	switch response.State {
+	case localruntime.StateStarting, localruntime.StateReady, localruntime.StateStopping, localruntime.StateFailed:
+		descriptor.State = response.State
+	default:
+		return localruntime.EngineRuntimeDescriptor{}, errors.New("running engine returned an invalid state")
+	}
 	return descriptor, nil
 }
 
 func (supervisor *Supervisor) reap(alias string, entry *supervisedProcess) {
 	err := entry.command.Wait()
+	supervisor.mu.Lock()
+	entry.engineExited = true
+	supervisor.mu.Unlock()
 	if entry.lifetime != nil {
 		_ = entry.lifetime.close()
 	}
@@ -706,6 +803,50 @@ func (supervisor *Supervisor) setState(entry *supervisedProcess, state State, me
 	supervisor.mu.Lock()
 	entry.status.State, entry.status.Error = state, message
 	supervisor.mu.Unlock()
+}
+
+func (supervisor *Supervisor) changeInstanceAlias(alias, newAlias string) (Instance, error) {
+	first, second := alias, newAlias
+	if second != "" && second < first {
+		first, second = second, first
+	}
+	lock := supervisor.commandLock(first)
+	lock.Lock()
+	defer lock.Unlock()
+	if second != "" && second != first {
+		other := supervisor.commandLock(second)
+		other.Lock()
+		defer other.Unlock()
+	}
+	supervisor.mu.Lock()
+	entry := supervisor.entries[alias]
+	supervisor.mu.Unlock()
+	if entry != nil {
+		for _, done := range []chan struct{}{entry.done, entry.webDone} {
+			if done == nil {
+				continue
+			}
+			select {
+			case <-done:
+			default:
+				return Instance{}, errors.New("stop the instance before changing its alias or removing it from the Launcher")
+			}
+		}
+	}
+	var instance Instance
+	var err error
+	if newAlias == "" {
+		instance, err = supervisor.store.Remove(alias)
+	} else {
+		instance, err = supervisor.store.Rename(alias, newAlias)
+	}
+	if err == nil && alias != newAlias {
+		supervisor.mu.Lock()
+		delete(supervisor.entries, alias)
+		delete(supervisor.entries, newAlias)
+		supervisor.mu.Unlock()
+	}
+	return instance, err
 }
 
 func (supervisor *Supervisor) commandLock(alias string) *sync.Mutex {
@@ -872,7 +1013,30 @@ func (supervisor *Supervisor) startWeb(ctx context.Context, instance Instance, e
 	if err != nil {
 		return err
 	}
+	// The engine publishes its descriptor, then adds its public web backend to it: a web host serving public origins
+	// started between the two refused to start ("public web origins require a public web backend"). Wait for it,
+	// from the same engine generation.
+	if instance.Web != nil && len(instance.Web.PublicOrigins) != 0 && entry.descriptor.PublicWebSocket == "" {
+		deadline := time.Now().Add(15 * time.Second)
+		for entry.descriptor.PublicWebSocket == "" {
+			if time.Now().After(deadline) {
+				return errors.New("the engine did not announce its public web backend")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+			if descriptor, err := supervisor.discover(instance); err == nil && descriptor.Generation == entry.descriptor.Generation {
+				entry.descriptor = descriptor
+			}
+		}
+	}
 	arguments := webHostArguments(instance)
+	if instance.Prepared != nil {
+		arguments = append(arguments, "-engine_root", instance.RootPath, "-engine_discovery_dir", supervisor.runtimeDirectory,
+			"-engine_generation", entry.descriptor.Generation)
+	}
 	if entry.descriptor.PublicWebSocket != "" {
 		arguments = append(arguments, "-public_web_backend", entry.descriptor.PublicWebSocket)
 	}
@@ -887,19 +1051,27 @@ func (supervisor *Supervisor) startWeb(ctx context.Context, instance Instance, e
 		return fmt.Errorf("create web host supervisor lifetime: %w", err)
 	}
 	ready := make(chan webReadyResult, 1)
-	entry.webCommand, entry.webLifetime = command, lifetime
-	entry.webDone = make(chan struct{})
+	supervisor.mu.Lock()
+	if entry.engineExited {
+		supervisor.mu.Unlock()
+		_ = lifetime.close()
+		_ = stdout.Close()
+		return errors.New("engine exited before the web host could start")
+	}
 	if err := command.Start(); err != nil {
+		supervisor.mu.Unlock()
 		_ = lifetime.close()
 		return fmt.Errorf("start web host: %w", err)
 	}
 	if err := lifetime.afterStart(); err != nil {
+		supervisor.mu.Unlock()
 		_ = lifetime.close()
 		_ = command.Process.Kill()
 		_ = command.Wait()
 		return fmt.Errorf("release web host lifetime handle: %w", err)
 	}
-	supervisor.mu.Lock()
+	entry.webCommand, entry.webLifetime = command, lifetime
+	entry.webDone = make(chan struct{})
 	entry.status.WebPID = command.Process.Pid
 	supervisor.mu.Unlock()
 	go copyWebReady(stdout, entry.log, ready)
@@ -996,11 +1168,14 @@ func (supervisor *Supervisor) stopWeb(entry *supervisedProcess) error {
 		return nil
 	default:
 	}
+	requestStop := !entry.webStopping
 	entry.webStopping = true
 	process, done := entry.webCommand.Process, entry.webDone
 	supervisor.mu.Unlock()
-	if err := process.Signal(os.Interrupt); err != nil {
-		_ = process.Kill()
+	if requestStop {
+		if err := process.Signal(os.Interrupt); err != nil {
+			_ = process.Kill()
+		}
 	}
 	timer := time.NewTimer(supervisor.stopTimeout)
 	defer timer.Stop()

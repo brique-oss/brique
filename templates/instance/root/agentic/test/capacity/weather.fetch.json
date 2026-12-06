@@ -57,7 +57,7 @@
           "The weather service is unreachable or does not answer within 10 seconds."
         ],
         "notes": [
-          "Executed by the test_tools Python wrapper. Test infrastructure: the only capacity of the world that leaves the machine."
+          "Test infrastructure: the only capacity of the world that leaves the machine."
         ]
       },
       "effects": {

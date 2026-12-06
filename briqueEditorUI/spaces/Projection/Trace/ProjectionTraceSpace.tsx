@@ -20,7 +20,7 @@ import { createCapabilityClient } from "../../../Brique_Substrate/capability/ind
 import type { CapabilityClient, TraceCapacityStatistics, TraceEvent, TraceFilters, TraceTimeRange } from "../../../Brique_Substrate/capability/typed.js";
 import type { InspectionTarget } from "../../Inspection/contracts.js";
 import { HoverText } from "../../shared/HoverText.js";
-import { buildTraceCausalGraph, deduplicateTraceEvents, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceRouteContexts, traceScrollReachedLoadBoundary, traceSearchTimeRangeBetween, traceWindowRangeBetween, type TraceCausalGraph, type TraceCapacityLayer, type TraceIntentionNode, type TraceLayerSelection, type TraceMatterRef, type TraceWindowUnit } from "./traceExplorerModel.js";
+import { buildTraceCausalGraph, deduplicateTraceEvents, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceFlowTimeRange, traceReadIsPartial, traceRouteContexts, traceScrollReachedLoadBoundary, traceSearchTimeRangeBetween, traceWindowRangeBetween, type TraceCausalGraph, type TraceCapacityLayer, type TraceIntentionNode, type TraceLayerSelection, type TraceMatterRef, type TraceWindowUnit } from "./traceExplorerModel.js";
 
 type TraceMode = "context" | "flow";
 type MessageFilter = "all" | "intention" | "response" | "anomaly";
@@ -142,14 +142,15 @@ export function ProjectionTraceSpace({ active, context, onSelectedElementChange 
     const request = ++flowRequestRef.current;
     setFlowState({ kind: "loading", rootId });
     try {
-      const flow = await readTraceEvents(client, "/root", { root_intention_id: rootId }, includePayloads, 5_000, "ts_ns ASC", undefined, "instance");
+      const timeRange = traceFlowTimeRange(localEvents(localState), rootId, Date.now() * 1_000_000);
+      const flow = await readTraceEvents(client, "/root", { root_intention_id: rootId }, includePayloads, 5_000, "ts_ns ASC", timeRange, "instance");
       if (request !== flowRequestRef.current) return;
-      const failures = flow.limitReached ? ["5,000-event flow limit reached"] : [];
+      const failures = [...(flow.limitReached ? ["5,000-event flow limit reached"] : []), ...(flow.partial ? ["trace read budget reached"] : [])];
       setFlowState({ kind: "ready", rootId, graph: buildTraceCausalGraph(flow.events), events: flow.events, contexts: traceRouteContexts(flow.events), failures });
     } catch (error) {
       if (request === flowRequestRef.current) setFlowState({ kind: "error", rootId, message: errorMessage(error) });
     }
-  }, [client, includePayloads, inspectedContext]);
+  }, [client, includePayloads, inspectedContext, localState]);
 
   const allEvents = localEvents(localState);
   const events = allEvents.filter((event) => traceEventVisibleInLayers(event, layers) && (messageKind !== "anomaly" || traceEventIsAnomaly(event)));
@@ -257,7 +258,7 @@ function FlowView({ flowState, selectedId, onNode, onContext }: { flowState: Flo
       <span style={styles.treeNavigation}>
         {root && selected?.id !== root.id && <InlineButton onClick={() => onNode(root)}>root {shortId(root.id)}</InlineButton>}
         {parent && <InlineButton onClick={() => onNode(parent)}>parent {shortId(parent.id)}</InlineButton>}
-        {flowState.failures.length > 0 && <span style={styles.warning}>{flowState.failures.length} incomplete Context(s) · partial tree</span>}
+        {flowState.failures.length > 0 && <span style={styles.warning}>{flowState.failures.join(" · ")} · partial tree</span>}
       </span>
     </div>
     <div style={styles.flowCanvas}>{roots.length === 0 && <EmptyState text="No correlated intention was found for this root." />}{roots.map((id) => <FlowBranch graph={flowState.graph} id={id} key={id} onContext={onContext} onNode={onNode} selectedId={selectedId} visited={new Set()} />)}</div>
@@ -356,7 +357,7 @@ function EventDetail({ client, context, event, includePayloads, timeRange, onClo
         time_range: timeRange,
       });
       if (!result.ok || !result.payload?.statistics) throw new Error(result.error?.message ?? "Unable to compute statistics");
-      setStatistics({ kind: "ready", value: result.payload.statistics, partial: statisticsArePartial(result.payload.diagnostics) });
+      setStatistics({ kind: "ready", value: result.payload.statistics, partial: traceReadIsPartial(result.payload.diagnostics) });
     } catch (error) {
       setStatistics({ kind: "error", message: errorMessage(error) });
     }
@@ -456,16 +457,18 @@ async function readTraceEvents(
   orderBy: "ts_ns ASC" | "ts_ns DESC" = "ts_ns ASC",
   timeRange?: TraceTimeRange,
   scope: TraceSearchScope = "context",
-): Promise<{ events: TraceEvent[]; durationMs?: number; limitReached: boolean }> {
-  const pageSize = 500; const events: TraceEvent[] = []; let durationMs = 0; let offset = 0;
+): Promise<{ events: TraceEvent[]; durationMs?: number; limitReached: boolean; partial: boolean }> {
+  const pageSize = 500; const events: TraceEvent[] = []; let durationMs = 0; let offset = 0; let partial = false;
   while (offset < maximum) {
     const limit = Math.min(pageSize, maximum - offset);
     const result = await readTracePage(client, context, filters, includePayloads, offset, limit, orderBy, timeRange, scope);
     const page = result.events; events.push(...page); durationMs += result.durationMs ?? 0;
+    // A read that stopped on its budget is not continued: the next page would stop at the same place.
+    if (result.partial) { partial = true; break; }
     if (page.length < limit) break;
     offset += page.length;
   }
-  return { events: deduplicateTraceEvents(events), durationMs, limitReached: events.length >= maximum };
+  return { events: deduplicateTraceEvents(events), durationMs, limitReached: events.length >= maximum, partial };
 }
 
 const TRACE_PAGE_SIZE = 500;
@@ -480,10 +483,10 @@ async function readTracePage(
   orderBy: "ts_ns ASC" | "ts_ns DESC",
   timeRange?: TraceTimeRange,
   scope: TraceSearchScope = "context",
-): Promise<{ events: TraceEvent[]; durationMs?: number }> {
+): Promise<{ events: TraceEvent[]; durationMs?: number; partial: boolean }> {
   const result = await client.trace.inspect(context, { mode: "events", limit, offset, order_by: orderBy, include_payloads: includePayloads, filters, time_range: timeRange, scope });
   if (!result.ok) throw new Error(result.error?.message ?? `Unable to inspect trace in ${context}`);
-  return { events: result.payload?.events ?? [], durationMs: result.payload?.duration_ms };
+  return { events: result.payload?.events ?? [], durationMs: result.payload?.duration_ms, partial: traceReadIsPartial(result.payload?.diagnostics) };
 }
 
 async function mapWithConcurrency<T, R>(values: T[], concurrency: number, task: (value: T) => Promise<R>): Promise<R[]> {
@@ -519,11 +522,6 @@ function formatDuration(value: number | undefined): string {
 function formatOutcomeRates(value: TraceCapacityStatistics): string {
   if (value.completed <= 0) return "—";
   return `${Math.round((value.successes / value.completed) * 100)}% / ${Math.round((value.errors / value.completed) * 100)}%`;
-}
-function statisticsArePartial(diagnostics: unknown): boolean {
-  if (!diagnostics || typeof diagnostics !== "object") return false;
-  const record = diagnostics as Record<string, unknown>;
-  return record.resource_truncated === true || record.segments_truncated === true;
 }
 function shortId(value: string): string { return value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value; }
 function prettyPayload(value: string): string { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } }

@@ -1,10 +1,10 @@
 {
   "brique": {
     "cap_name": "continuity.stranded",
-    "kind": "interpreted",
-    "wrapper": "agentic_core_python",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
     "rel_ctx": "",
-    "lang": "python"
+    "lang": "rust"
   },
   "objective": {
     "name": "continuity.stranded",
@@ -55,7 +55,6 @@
           "A continuity whose Matters cannot be read is skipped and named in skipped; it does not stop the others."
         ],
         "notes": [
-          "Executed by the agentic_core Python wrapper.",
           "Alive means alive in this process (substrate liveness): after a restart no run is alive, so every running or waiting continuity is stranded.",
           "Contract only: the grain of its resolution is left open."
         ]

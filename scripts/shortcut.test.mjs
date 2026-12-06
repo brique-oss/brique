@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
 import { readFileSync } from "node:fs";
-import { FAVICON, iconIco, iconPng, parseIconSvg, shortcutDefinition } from "./shortcut.mjs";
+import { FAVICON, appIconSvg, iconIcns, iconIco, iconPng, parseIconSvg, shortcutDefinition } from "./shortcut.mjs";
 
 const SQUARE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><title>t</title><rect x="20" y="20" width="80" height="80" rx="10" fill="#2f5bd8"/></svg>';
 
@@ -52,6 +52,23 @@ test("the ico wraps the png", () => {
   assert.equal(ico.length, 22 + png.length);
 });
 
+test("the icns stores Brique's PNG and a high-resolution representation", () => {
+  const png = iconPng();
+  const icns = iconIcns(png);
+  assert.equal(icns.toString("ascii", 0, 4), "icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const representations = new Map();
+  for (let offset = 8; offset < icns.length;) {
+    const type = icns.toString("ascii", offset, offset + 4);
+    const length = icns.readUInt32BE(offset + 4);
+    assert.ok(length > 8 && offset + length <= icns.length);
+    representations.set(type, icns.subarray(offset + 8, offset + length));
+    offset += length;
+  }
+  assert.deepEqual(representations.get("ic08"), png);
+  assert.equal(decode(representations.get("ic10")).size, 1024);
+});
+
 test("macOS gets an app bundle that runs `ui` without a terminal", () => {
   const definition = shortcutDefinition({ platform: "darwin", binary: "/r/bin/brique-launcher", home: "/Users/a" });
   assert.equal(definition.path, "/Users/a/Applications/Brique Launcher.app");
@@ -71,4 +88,22 @@ test("Windows gets a shortcut on the desktop", () => {
   const definition = shortcutDefinition({ platform: "win32", binary: "C:\\r\\bin\\brique-launcher.exe", home: "C:\\Users\\a", desktop: "C:\\Users\\a\\Desktop" });
   assert.equal(definition.kind, "windows-shortcut");
   assert.equal(definition.arguments, "ui");
+});
+
+test("the desktop shortcut preserves paths with spaces", () => {
+  const mac = shortcutDefinition({ platform: "darwin", binary: "/repo with spaces/Electron", args: ["/repo with spaces/launcher/desktop"], home: "/Users/a" });
+  assert.match(mac.files["Contents/MacOS/brique-launcher-app"], /exec "\/repo with spaces\/Electron" "\/repo with spaces\/launcher\/desktop"/);
+  const windows = shortcutDefinition({ platform: "win32", binary: "C:\\Brique work\\electron.exe", args: ["C:\\Brique work\\launcher\\desktop"], home: "C:\\Users\\a" });
+  assert.equal(windows.arguments, '"C:\\Brique work\\launcher\\desktop"');
+  const linux = shortcutDefinition({ platform: "linux", binary: "/brique work/electron", args: ["/brique work/launcher/desktop"], home: "/home/a" });
+  assert.match(linux.files[""], /Exec="\/brique work\/electron" "\/brique work\/launcher\/desktop"/);
+});
+
+test("the application icon is the favicon on an opaque tile of the macOS icon grid", () => {
+  const { pixel } = decode(iconPng(1024));
+  assert.equal(pixel(20, 20)[3], 0, "outside the tile stays transparent");
+  assert.equal(pixel(512, 30)[3], 0, "the 100 px margin of the grid stays transparent");
+  assert.deepEqual(pixel(140, 512), [0x1d, 0x27, 0x30, 255], "the tile fills the grid shape");
+  const favicon = parseIconSvg(readFileSync(FAVICON, "utf8"));
+  assert.equal(parseIconSvg(appIconSvg()).shapes.length, favicon.shapes.length + 1, "every brick of the favicon is drawn on the tile");
 });

@@ -44,14 +44,18 @@ type WebUIOptions struct {
 	Store                   Store
 	DataDirectory           string
 	ControlRuntimeDirectory string
+	RuntimeDirectory        string
 	// Address is the loopback address to listen on; "127.0.0.1:0" when empty.
 	Address string
 	// Creation says whether instances can be created from the page (zero value: not available).
 	Creation CreationDefaults
 	// Publish says whether instances can publish their web UIs from this launcher.
 	Publish PublishTools
+	Editor  EditorTools
 	// OpenBrowser opens an address in a browser; tests replace it, nil means the real one.
 	OpenBrowser func(browser, url string) error
+	// OpenWorkspace replaces the VS Code launcher in tests.
+	OpenWorkspace func(context.Context, string) error
 	// DiagnosisTLS replaces the system trust of the diagnosis; tests only.
 	DiagnosisTLS *tls.Config
 	// Token is the durable access token; a fresh random one is used when empty.
@@ -68,8 +72,18 @@ type WebUI struct {
 	listener net.Listener
 	server   *http.Server
 	hosts    map[string]bool
-	// engineMu serialises the calls to an engine: its launcher route holds one connection and a second one would cut the first.
-	engineMu sync.Mutex
+	// Each engine launcher route holds a single connection.
+	engineLocks      sync.Map
+	modelCatalogLock sync.Mutex
+	deploymentMu     sync.Mutex
+	deployments      map[string]deployJob
+	creationMu       sync.Mutex
+	creationJob      createInstanceJob
+	creationDone     chan struct{}
+	workspaceMu      sync.Mutex
+	workspaces       map[string]workspaceStatus
+	workspaceContext context.Context
+	cancelWorkspaces context.CancelFunc
 	// diagnosing allows one connection diagnosis at a time.
 	diagnosing sync.Mutex
 	publisher  *publisher
@@ -123,7 +137,7 @@ func StartWebUI(options WebUIOptions) (*WebUI, error) {
 	if err != nil {
 		return nil, err
 	}
-	ui := &WebUI{options: options, token: token, listener: listener, publisher: newPublisher()}
+	ui := &WebUI{options: options, token: token, listener: listener, publisher: newPublisher(), workspaces: make(map[string]workspaceStatus)}
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	ui.hosts = map[string]bool{net.JoinHostPort(host, port): true}
 	if host == "127.0.0.1" {
@@ -145,6 +159,9 @@ func StartWebUI(options WebUIOptions) (*WebUI, error) {
 		_, _ = w.Write(page)
 	})
 	mux.Handle("GET /", http.FileServerFS(static))
+	mux.HandleFunc("GET /api/ready", ui.api(func(_ *http.Request) (any, int, error) {
+		return map[string]bool{"ready": true}, 0, nil
+	}))
 	mux.HandleFunc("GET /api/instances", ui.api(ui.listInstances))
 	mux.HandleFunc("POST /api/instances", ui.api(ui.addInstance))
 	mux.HandleFunc("GET /api/browser", ui.api(ui.browserSection))
@@ -152,17 +169,43 @@ func StartWebUI(options WebUIOptions) (*WebUI, error) {
 	mux.HandleFunc("POST /api/browser/dissociate", ui.api(ui.dissociate))
 	mux.HandleFunc("POST /api/browser/open", ui.api(ui.openBrowser))
 	mux.HandleFunc("POST /api/create-instance", ui.api(ui.createInstance))
+	mux.HandleFunc("GET /api/create-instance/{alias}", ui.api(ui.createInstanceStatus))
 	mux.HandleFunc("POST /api/instances/{alias}/{action}", ui.api(ui.control))
+	mux.HandleFunc("POST /api/instances/{alias}/rename", ui.api(ui.changeAlias))
+	mux.HandleFunc("DELETE /api/instances/{alias}", ui.api(ui.changeAlias))
 	mux.HandleFunc("POST /api/instances/{alias}/use-runtime", ui.api(ui.useRuntimeHandler))
 	mux.HandleFunc("POST /api/instances/{alias}/publish", ui.api(ui.publish))
 	mux.HandleFunc("POST /api/instances/{alias}/autostart", ui.api(ui.setAutostart))
 	mux.HandleFunc("GET /api/instances/{alias}/logs", ui.api(ui.logs))
 	mux.HandleFunc("GET /api/instances/{alias}/mcp", ui.api(ui.mcpStates))
 	mux.HandleFunc("POST /api/instances/{alias}/mcp", ui.api(ui.mcpSet))
+	mux.HandleFunc("POST /api/instances/{alias}/open-workspace", ui.api(ui.openWorkspace))
+	mux.HandleFunc("POST /api/instances/{alias}/security/{action}", ui.api(ui.securityAction))
+	mux.HandleFunc("GET /api/instances/{alias}/models", ui.api(ui.models))
+	mux.HandleFunc("PUT /api/instances/{alias}/models", ui.api(ui.models))
+	mux.HandleFunc("POST /api/instances/{alias}/models/restart", ui.api(ui.restartModelWrapper))
+	mux.HandleFunc("POST /api/instances/{alias}/models/probe", ui.api(ui.probeModelConnection))
+	mux.HandleFunc("GET /api/models/catalog", ui.api(ui.modelCatalog))
+	mux.HandleFunc("POST /api/models/catalog", ui.api(ui.modelCatalog))
+	mux.HandleFunc("POST /api/instances/{alias}/deploy-target", ui.api(ui.reviewDeploymentTarget))
+	mux.HandleFunc("GET /api/instances/{alias}/deployment", ui.api(ui.deploymentJob))
+	mux.HandleFunc("POST /api/instances/{alias}/deployment", ui.api(ui.deploymentJob))
+	mux.HandleFunc("POST /api/remotes", ui.api(ui.registerRemote))
+	mux.HandleFunc("GET /api/remotes/{remote}/{action}", ui.api(ui.remoteAction))
+	mux.HandleFunc("POST /api/remotes/{remote}/{action}", ui.api(ui.remoteAction))
+	mux.HandleFunc("POST /api/remotes/{remote}/security/{action}", ui.api(ui.securityAction))
+	mux.HandleFunc("GET /api/remotes/{remote}/git", ui.api(ui.remoteGit))
+	mux.HandleFunc("GET /api/remotes/{remote}/git/{operation}", ui.api(ui.remoteGit))
+	mux.HandleFunc("POST /api/remotes/{remote}/git/{operation}", ui.api(ui.remoteGit))
+	mux.HandleFunc("GET /api/remotes/{remote}/models", ui.api(ui.remoteModels))
+	mux.HandleFunc("PUT /api/remotes/{remote}/models", ui.api(ui.remoteModels))
+	mux.HandleFunc("POST /api/remotes/{remote}/models/{operation}", ui.api(ui.remoteModels))
+	ui.deployments = make(map[string]deployJob)
 	mux.HandleFunc("POST /api/diagnose", ui.api(ui.diagnose))
 	mux.HandleFunc("POST /api/shutdown", ui.api(ui.shutdown))
 	ui.server = &http.Server{Handler: ui.guard(mux), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	ui.workspaceContext, ui.cancelWorkspaces = context.WithCancel(context.Background())
 	go func() { _ = ui.server.Serve(listener) }()
 	return ui, nil
 }
@@ -246,9 +289,24 @@ func (ui *WebUI) URL() string {
 }
 
 func (ui *WebUI) Close() error {
+	ui.cancelWorkspaces()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return ui.server.Shutdown(ctx)
+	if err := ui.server.Shutdown(ctx); err != nil {
+		return err
+	}
+	ui.creationMu.Lock()
+	done := ui.creationDone
+	ui.creationMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // guard refuses a request whose Host is not the bound loopback authority (DNS rebinding)
@@ -281,7 +339,7 @@ func (ui *WebUI) api(handler webUIHandler) http.HandlerFunc {
 			writeWebUIJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			if mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); strings.TrimSpace(mediaType) != "application/json" {
 				writeWebUIJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "application/json required"})
 				return
@@ -319,25 +377,33 @@ func decodeWebUIBody(r *http.Request, target any) error {
 type WebUIInstance struct {
 	Alias       string `json:"alias"`
 	RootPath    string `json:"root_path"`
+	RuntimePath string `json:"runtime_path,omitempty"`
+	EnginePath  string `json:"engine_path"`
 	Supervision string `json:"supervision"`
 	Autostart   bool   `json:"autostart"`
+	Prepared    bool   `json:"prepared,omitempty"`
 	State       State  `json:"state"`
 	// Owned is false for an engine that was already running: the launcher shows it but does not stop it.
 	Owned  bool   `json:"owned"`
 	WebURL string `json:"web_url,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Browser is the associated browser that can give this page its local identity.
+	Browser string `json:"browser,omitempty"`
+	Error   string `json:"error,omitempty"`
 	// Publication is none, current, obsolete (the interfaces changed since) or unknown.
 	Publication string        `json:"publication"`
 	Publishing  PublishStatus `json:"publishing"`
 	// ChangedInterfaces names the interfaces edited, added or removed since the publication.
-	ChangedInterfaces []string `json:"changed_interfaces,omitempty"`
+	ChangedInterfaces []string        `json:"changed_interfaces,omitempty"`
+	Workspace         workspaceStatus `json:"workspace"`
 }
 
 type webUIInstances struct {
-	Create       CreationDefaults `json:"create"`
-	Publish      PublishTools     `json:"publish_tools"`
-	SupervisorUp bool             `json:"supervisor_up"`
-	Instances    []WebUIInstance  `json:"instances"`
+	Create       CreationDefaults   `json:"create"`
+	Publish      PublishTools       `json:"publish_tools"`
+	Editor       EditorTools        `json:"electron_editor"`
+	SupervisorUp bool               `json:"supervisor_up"`
+	Instances    []WebUIInstance    `json:"instances"`
+	Remotes      []remoteDeployment `json:"remotes"`
 }
 
 func (ui *WebUI) listInstances(_ *http.Request) (any, int, error) {
@@ -345,7 +411,21 @@ func (ui *WebUI) listInstances(_ *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	result := webUIInstances{Instances: []WebUIInstance{}, Create: ui.options.Creation, Publish: ui.options.Publish}
+	result := webUIInstances{Instances: []WebUIInstance{}, Create: ui.options.Creation, Publish: ui.options.Publish, Editor: ui.options.Editor}
+	result.Remotes, err = ui.options.Store.remotes(nil)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	instanceBrowsers := map[string]string{}
+	if associations, associationErr := ui.options.Store.BrowserAssociations(); associationErr == nil {
+		for _, association := range associations.Entries {
+			for _, alias := range association.Instances {
+				if instanceBrowsers[alias] == "" {
+					instanceBrowsers[alias] = association.Browser
+				}
+			}
+		}
+	}
 	statuses := map[string]Status{}
 	if response, err := ui.call(LauncherControlRequest{Operation: "list"}); err == nil {
 		result.SupervisorUp = true
@@ -354,11 +434,16 @@ func (ui *WebUI) listInstances(_ *http.Request) (any, int, error) {
 		}
 	}
 	for _, instance := range registry.Instances {
-		item := WebUIInstance{Alias: instance.Alias, RootPath: instance.RootPath, Supervision: instance.Supervision,
-			Autostart: instance.Autostart, State: StateStopped, Publishing: ui.publisher.status(instance.Alias)}
+		item := WebUIInstance{Alias: instance.Alias, RootPath: instance.RootPath, RuntimePath: instance.RuntimePath,
+			EnginePath: instance.EnginePath, Supervision: instance.Supervision,
+			Autostart: instance.Autostart, Prepared: instance.Prepared != nil, State: "unknown", Browser: instanceBrowsers[instance.Alias],
+			Publishing: ui.publisher.status(instance.Alias)}
 		item.Publication, item.ChangedInterfaces = ui.publicationState(instance)
 		if status, ok := statuses[instance.Alias]; ok {
 			item.State, item.Owned, item.WebURL, item.Error = status.State, status.Owned, status.WebURL, status.Error
+			item.Workspace = ui.workspaceStatus(instance.Alias, status)
+		} else {
+			item.Workspace = ui.workspaceStatus(instance.Alias, Status{})
 		}
 		result.Instances = append(result.Instances, item)
 	}
@@ -368,6 +453,11 @@ func (ui *WebUI) listInstances(_ *http.Request) (any, int, error) {
 
 func (ui *WebUI) call(request LauncherControlRequest) (LauncherControlResponse, error) {
 	return CallLauncherControl(ui.options.DataDirectory, ui.options.ControlRuntimeDirectory, request)
+}
+
+func (ui *WebUI) engineLock(alias string) *sync.Mutex {
+	lock, _ := ui.engineLocks.LoadOrStore(alias, &sync.Mutex{})
+	return lock.(*sync.Mutex)
 }
 
 func (ui *WebUI) control(r *http.Request) (any, int, error) {
@@ -380,11 +470,64 @@ func (ui *WebUI) control(r *http.Request) (any, int, error) {
 	default:
 		return nil, http.StatusNotFound, errors.New("unknown action")
 	}
+	lock := ui.engineLock(alias)
+	lock.Lock()
+	defer lock.Unlock()
 	response, err := ui.call(LauncherControlRequest{Operation: action, Alias: alias})
 	if err != nil {
 		return nil, 0, err
 	}
 	return response.Status, 0, nil
+}
+
+func (ui *WebUI) changeAlias(r *http.Request) (any, int, error) {
+	alias := r.PathValue("alias")
+	if !validAlias(alias) {
+		return nil, http.StatusBadRequest, errors.New("invalid alias")
+	}
+	request := LauncherControlRequest{Operation: "remove", Alias: alias}
+	if r.Method == http.MethodPost {
+		var body struct {
+			Alias string `json:"alias"`
+		}
+		if err := decodeWebUIBody(r, &body); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		if !validAlias(body.Alias) {
+			return nil, http.StatusBadRequest, errors.New("invalid new alias")
+		}
+		request.Operation, request.NewAlias = "rename", body.Alias
+	}
+	lock := ui.engineLock(alias)
+	if !lock.TryLock() {
+		return nil, http.StatusConflict, errors.New("wait for the current instance operation to finish")
+	}
+	defer lock.Unlock()
+	ui.workspaceMu.Lock()
+	defer ui.workspaceMu.Unlock()
+	ui.deploymentMu.Lock()
+	defer ui.deploymentMu.Unlock()
+	if ui.workspaces[alias].State == "running" || ui.publisher.status(alias).State == "running" || ui.deployments[alias].Running {
+		return nil, http.StatusConflict, errors.New("wait for the current instance operation to finish")
+	}
+	for _, job := range ui.deployments {
+		if job.Running && job.sourceAlias == alias {
+			return nil, http.StatusConflict, errors.New("wait for the remote publication to finish")
+		}
+	}
+	response, err := ui.call(request)
+	if err != nil {
+		return nil, http.StatusConflict, err
+	}
+	if alias != request.NewAlias {
+		delete(ui.workspaces, alias)
+		delete(ui.deployments, alias)
+		ui.publisher.clearStatus(alias)
+	}
+	if response.Instance == nil {
+		return nil, http.StatusBadGateway, errors.New("launcher did not return the instance")
+	}
+	return map[string]string{"alias": response.Instance.Alias}, 0, nil
 }
 
 type webUIAddRequest struct {
@@ -556,11 +699,33 @@ func (ui *WebUI) mcpStates(r *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusConflict, err
 	}
-	ui.engineMu.Lock()
-	defer ui.engineMu.Unlock()
+	lock := ui.engineLock(instance.Alias)
+	if !lock.TryLock() {
+		return nil, http.StatusConflict, errors.New("an MCP operation is already in progress")
+	}
+	defer lock.Unlock()
 	states, err := ReadMCPStates(r.Context(), instance, address)
 	if err != nil {
 		return nil, 0, err
+	}
+	for i := range states {
+		state := &states[i]
+		if state.Name != "architect" || state.State != "running" {
+			continue
+		}
+		state.URL = ""
+		contextDir := filepath.Join(instance.RootPath, "mcp")
+		endpoint, err := architectEndpoint(contextDir)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			err = checkArchitect(ctx, contextDir, endpoint)
+			cancel()
+		}
+		if err != nil {
+			state.Error = err.Error()
+		} else {
+			state.URL = endpoint
+		}
 	}
 	return states, 0, nil
 }
@@ -580,41 +745,22 @@ func (ui *WebUI) mcpSet(r *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusConflict, err
 	}
-	ui.engineMu.Lock()
-	defer ui.engineMu.Unlock()
+	lock := ui.engineLock(instance.Alias)
+	if !lock.TryLock() {
+		return nil, http.StatusConflict, errors.New("an MCP operation is already in progress")
+	}
+	defer lock.Unlock()
 	if err := SetMCP(r.Context(), instance, address, request.Profile, request.Action, request.Confirmed); err != nil {
 		return nil, http.StatusBadGateway, err
 	}
+	if request.Profile == "architect" && request.Action == "stop" {
+		ui.workspaceMu.Lock()
+		if ui.workspaces[instance.Alias].State == "done" {
+			delete(ui.workspaces, instance.Alias)
+		}
+		ui.workspaceMu.Unlock()
+	}
 	return map[string]bool{"ok": true}, 0, nil
-}
-
-type webUICreateRequest struct {
-	Name   string `json:"name"`
-	Parent string `json:"parent"`
-}
-
-func (ui *WebUI) createInstance(r *http.Request) (any, int, error) {
-	var request webUICreateRequest
-	if err := decodeWebUIBody(r, &request); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	creation := ui.options.Creation
-	if !creation.Available {
-		return nil, http.StatusConflict, errors.New(creation.Reason)
-	}
-	if request.Parent == "" {
-		request.Parent = creation.Parent
-	}
-	instance, err := ui.options.Store.CreateInstance(r.Context(), CreateInstanceOptions{Name: request.Name,
-		ParentDirectory: request.Parent, TemplateDirectory: creation.template, SecurityBinary: creation.security, RuntimePath: creation.runtime, EnginePath: creation.engine})
-	if err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	result := map[string]any{"alias": instance.Alias, "root": instance.RootPath}
-	if warnings := PreparePythonEnvironments(r.Context(), filepath.Dir(instance.RootPath)); len(warnings) > 0 {
-		result["warnings"] = warnings
-	}
-	return result, 0, nil
 }
 
 type webUIAutostartRequest struct {
@@ -662,6 +808,9 @@ func (ui *WebUI) publish(r *http.Request) (any, int, error) {
 	if !validAlias(alias) {
 		return nil, http.StatusBadRequest, errors.New("invalid alias")
 	}
+	lock := ui.engineLock(alias)
+	lock.Lock()
+	defer lock.Unlock()
 	instance, err := ui.options.Store.Get(alias)
 	if err != nil {
 		return nil, http.StatusBadRequest, err

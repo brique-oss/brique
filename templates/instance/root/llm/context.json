@@ -73,12 +73,7 @@
                 "enabled": false
               },
               "shell": false,
-              "secrets": [
-                { "name": "anthropic", "env": "ANTHROPIC_API_KEY", "optional": true },
-                { "name": "openai", "env": "OPENAI_API_KEY", "optional": true },
-                { "name": "mistral", "env": "MISTRAL_API_KEY", "optional": true },
-                { "name": "scaleway", "env": "SCW_SECRET_KEY", "optional": true }
-              ]
+              "secret_prefix": "llm-"
             },
             "stop_timeout_ms": 1000,
             "watch": [
@@ -92,12 +87,18 @@
             "ready_timeout_ms": 5000,
             "stop_timeout_ms": 1000,
             "build": {
-              "shell": true,
+              "shell": false,
               "timeout_ms": 600000,
-              "artifact": "llm_core_rust",
+              "artifact": "target/release/llm_core_rust",
               "artifact_kind": "file",
               "cmd": [
-                "cargo build --release --quiet --locked --target-dir \"$BRIQUE_WRAPPER_BUILD_DIR/target\" && cp \"$BRIQUE_WRAPPER_BUILD_DIR/target/release/llm_core_rust\" \"$BRIQUE_WRAPPER_BUILD_DIR/llm_core_rust\""
+                "cargo",
+                "build",
+                "--release",
+                "--quiet",
+                "--locked",
+                "--target-dir",
+                "../../build/llm_core_rust/target"
               ],
               "watch": [
                 "../../../../wrapper/rust/lib"
@@ -105,7 +106,7 @@
             },
             "run": {
               "cmd": [
-                "./llm_core_rust"
+                "./target/release/llm_core_rust"
               ],
               "shell": false,
               "env": {
@@ -115,12 +116,7 @@
               "log": {
                 "enabled": false
               },
-              "secrets": [
-                { "name": "anthropic", "env": "ANTHROPIC_API_KEY", "optional": true },
-                { "name": "openai", "env": "OPENAI_API_KEY", "optional": true },
-                { "name": "mistral", "env": "MISTRAL_API_KEY", "optional": true },
-                { "name": "scaleway", "env": "SCW_SECRET_KEY", "optional": true }
-              ]
+              "secret_prefix": "llm-"
             }
           }
         ]

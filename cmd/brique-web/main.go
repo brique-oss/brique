@@ -29,6 +29,9 @@ func main() {
 	publication := flag.String("publication", "", "immutable Spark web publication directory")
 	address := flag.String("addr", webhost.DefaultAddress, "loopback HTTP listen address")
 	publicWebBackend := flag.String("public_web_backend", "", "engine-owned loopback public WebSocket endpoint")
+	discovery := flag.String("engine_discovery_dir", "", "private discovery directory of the supervised engine")
+	root := flag.String("engine_root", "", "registered root of the supervised engine")
+	generation := flag.String("engine_generation", "", "authenticated generation of the supervised engine")
 	var allowedHosts repeatedFlag
 	var publicOrigins repeatedFlag
 	var trustedProxyAddresses repeatedFlag
@@ -41,9 +44,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "brique-web: unexpected arguments")
 		os.Exit(2)
 	}
+	probeContext, stopProbe := context.WithCancel(context.Background())
+	defer stopProbe()
+	ready, err := monitorEngineReadiness(probeContext, *discovery, *root, *generation)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "brique-web: %v\n", err)
+		os.Exit(1)
+	}
 	server, err := webhost.Start(webhost.Config{Address: *address, PublicationDirectory: *publication,
 		AllowedHosts: allowedHosts, PublicOrigins: publicOrigins, TrustedProxyAddresses: trustedProxyAddresses,
-		PublicWebBackend: *publicWebBackend})
+		PublicWebBackend: *publicWebBackend, Ready: ready})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "brique-web: %v\n", err)
 		os.Exit(1)

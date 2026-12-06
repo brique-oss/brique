@@ -272,6 +272,17 @@ func TestPrepareBrowserExtensionReplacesTheFolderAndKeepsTheIdentifier(t *testin
 	}
 	folder := extensionFolder(data, "chrome")
 	first := ExpectedChromiumExtensionID(folder)
+	before, err := os.Stat(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareBrowserExtension(data, runtimeA, "chrome"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(folder)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatal("an identical association replaced the loaded extension directory")
+	}
 	_ = os.WriteFile(filepath.Join(runtimeA, "lib", "browser-extension", "manifest.json"), []byte(`{"v":2}`), 0o644)
 	_ = os.WriteFile(filepath.Join(folder, "stale.js"), []byte("old"), 0o644)
 	if err := PrepareBrowserExtension(data, runtimeA, "chrome"); err != nil {

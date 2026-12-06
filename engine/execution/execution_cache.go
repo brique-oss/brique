@@ -115,18 +115,7 @@ func (l *ExecutionLoop) latestSourceModTime(wrapper string) (time.Time, error) {
 	latest, err := scan(sourceDir)
 	if err == nil {
 		if cfg, ok := l.getWrapperCfg(wrapper); ok {
-			watch := cfg.Watch
-			if cfg.Build != nil {
-				watch = append(append([]string(nil), watch...), cfg.Build.Watch...)
-			}
-			for _, extra := range watch {
-				extra = strings.TrimSpace(extra)
-				if extra == "" {
-					continue
-				}
-				if !filepath.IsAbs(extra) {
-					extra = filepath.Join(sourceDir, extra)
-				}
+			for _, extra := range wrapperWatchPaths(sourceDir, cfg) {
 				at, scanErr := scan(extra)
 				if scanErr != nil {
 					err = fmt.Errorf("wrapper %s: watch %s: %w", wrapper, extra, scanErr)
@@ -148,6 +137,25 @@ func (l *ExecutionLoop) latestSourceModTime(wrapper string) (time.Time, error) {
 		l.srcMu.Unlock()
 	}
 	return latest, err
+}
+
+func wrapperWatchPaths(sourceDir string, cfg WrapperRuntimeCfg) []string {
+	watch := cfg.Watch
+	if cfg.Build != nil {
+		watch = append(append([]string(nil), watch...), cfg.Build.Watch...)
+	}
+	var paths []string
+	for _, extra := range watch {
+		extra = strings.TrimSpace(extra)
+		if extra == "" {
+			continue
+		}
+		if !filepath.IsAbs(extra) {
+			extra = filepath.Join(sourceDir, extra)
+		}
+		paths = append(paths, extra)
+	}
+	return paths
 }
 
 // sourceChangedSince applies the build comparison to an already scanned tree.

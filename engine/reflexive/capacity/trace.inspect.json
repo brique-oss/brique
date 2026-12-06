@@ -86,6 +86,7 @@
         "invariants": [
           "scope=context reads only the addressed Context; scope=instance in events mode on /root reads all Context trace folders and applies one global order and offset.",
           "Projection work is bounded by file count, total scanned bytes, line count and build duration. A partial bounded result reports diagnostics.resource_truncated=true.",
+          "scope=instance shares one duration budget (3.5 s) across every Context trace folder, below the time a substrate caller waits; folders left once it is spent are not read and are counted in diagnostics.trace_folders_unscanned, with diagnostics.resource_truncated=true. A caller that knows when a flow began passes time_range so older segments are skipped.",
           "When time_range is absent, all available local trace segments are scanned.",
           "When time_range is present, both from_ts_ns and to_ts_ns are required; providing only one is invalid.",
           "Statistics mode is Context-local and requires filters.cap; it matches that Capacity exactly and may additionally distinguish filters.type.",

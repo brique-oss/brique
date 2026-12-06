@@ -18,6 +18,7 @@ const MinimumRetentionAfterExpiry = 30 * time.Second
 // runtime. It permits no deletion or journal replacement from Communication.
 type Coordinator interface {
 	Reserve(context.Context, Key, string, time.Time) (Reservation, error)
+	ReserveRefusal(context.Context, Key, string, time.Time) (Reservation, error)
 	MarkDispatched(Key, string) error
 	RecordRunning(Key, string, []byte) error
 	Complete(Key, string, []byte) error
@@ -75,10 +76,23 @@ func (service *Service) flushLoop() {
 }
 
 func (service *Service) Reserve(ctx context.Context, key Key, requestHash string, expiresAt time.Time) (Reservation, error) {
+	return service.reserve(ctx, key, requestHash, expiresAt, false)
+}
+
+// ReserveRefusal caches a network refusal for HTTP retries. Its identifier
+// does not become a permanent admission because the request cannot dispatch.
+func (service *Service) ReserveRefusal(ctx context.Context, key Key, requestHash string, expiresAt time.Time) (Reservation, error) {
+	return service.reserve(ctx, key, requestHash, expiresAt, true)
+}
+
+func (service *Service) reserve(ctx context.Context, key Key, requestHash string, expiresAt time.Time, refusalOnly bool) (Reservation, error) {
 	if service == nil || service.batcher == nil {
 		return Reservation{}, ErrUnavailable
 	}
-	return service.batcher.Reserve(ctx, key, requestHash, expiresAt, expiresAt.Add(service.retention))
+	return service.batcher.reserve(ctx, reserveRequest{
+		key: key, requestHash: requestHash, expiresAt: expiresAt, retainUntil: expiresAt.Add(service.retention),
+		refusalOnly: refusalOnly,
+	})
 }
 
 func (service *Service) MarkDispatched(key Key, hash string) error {

@@ -16,9 +16,23 @@ import (
 
 var ErrBrowserInitiatorAuthentication = errors.New("browser initiator authentication failed")
 
+// BrowserAudience resolves an authenticated browser key's audience. A key with
+// a network endpoint uses its signed audience. An incoming-only key can connect
+// under its principal name when that name is not another principal's audience.
+func (runtime *Runtime) BrowserAudience(principalID, keyID string) (string, bool) {
+	if runtime == nil || runtime.peers == nil || keyID == "" || !validIdentifier(principalID) {
+		return "", false
+	}
+	if peer, _, found := runtime.DestinationOfKey(principalID, keyID); found {
+		return peer.AudienceInstanceID, true
+	}
+	if owner := runtime.peers.byAudience[principalID]; owner != "" && owner != principalID {
+		return "", false
+	}
+	return principalID, true
+}
+
 // AuthenticateBrowserInitiator implements browserhello.InitiatorAuthenticator.
-// The public instance id comes from the peer's configured audience, never from
-// the local principal alias. The key must also belong to one configured machine.
 func (runtime *Runtime) AuthenticateBrowserInitiator(keyID, instanceID string, at time.Time) (ed25519.PublicKey, error) {
 	if runtime == nil || runtime.trust == nil || runtime.peers == nil || at.IsZero() {
 		return nil, ErrBrowserInitiatorAuthentication
@@ -31,8 +45,8 @@ func (runtime *Runtime) AuthenticateBrowserInitiator(keyID, instanceID string, a
 	if err != nil {
 		return nil, ErrBrowserInitiatorAuthentication
 	}
-	peer, _, found := runtime.DestinationOfKey(admission.PrincipalID(), keyID)
-	if !found || peer.AudienceInstanceID != instanceID {
+	audience, found := runtime.BrowserAudience(admission.PrincipalID(), keyID)
+	if !found || audience != instanceID {
 		return nil, ErrBrowserInitiatorAuthentication
 	}
 	return admission.PublicKey(), nil

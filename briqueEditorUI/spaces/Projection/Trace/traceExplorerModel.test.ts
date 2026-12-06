@@ -16,7 +16,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildTraceCausalGraph, collectContextIds, isInspectableTraceContext, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceRouteContexts, traceScrollReachedLoadBoundary, traceSearchTimeRange, traceSearchTimeRangeBetween, traceWindowRange, traceWindowRangeBetween } from "./traceExplorerModel.js";
+import type { TraceEvent } from "../../../Brique_Substrate/capability/typed.js";
+import { buildTraceCausalGraph, collectContextIds, isInspectableTraceContext, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceFlowTimeRange, traceReadIsPartial, traceRouteContexts, traceScrollReachedLoadBoundary, traceSearchTimeRange, traceSearchTimeRangeBetween, traceWindowRange, traceWindowRangeBetween } from "./traceExplorerModel.js";
 
 test("trace pagination starts only after a real scroll reaches the bottom", () => {
   assert.equal(traceScrollReachedLoadBoundary(0, 600, 500), false);
@@ -180,4 +181,15 @@ test("flow discovery follows only real Context routes", () => {
     from_context: "//root/agentic/memory",
     to_context: "/root/agentic",
   }), [{ value: "/root/agentic/memory", inspectable: true }]);
+});
+
+test("a flow read starts at its root intention when the list shows it, and earlier when it does not", () => {
+  const event = (intention_id: string, root_intention_id: string, ts_ns: number, msg_kind: string) => ({ intention_id, root_intention_id, ts_ns, msg_kind }) as TraceEvent;
+  const now = 9_000_000_000_000;
+  const events = [event("root", "root", 5_000_000_000_000, "intention"), event("child", "root", 5_100_000_000_000, "intention"), event("other", "other", 1_000, "intention")];
+  assert.deepEqual(traceFlowTimeRange(events, "root", now), { from_ts_ns: 4_999_000_000_000, to_ts_ns: now + 60_000_000_000 });
+  assert.deepEqual(traceFlowTimeRange(events.slice(1), "root", now), { from_ts_ns: 5_100_000_000_000 - 3_600_000_000_000, to_ts_ns: now + 60_000_000_000 });
+  assert.equal(traceFlowTimeRange(events, "unknown", now), undefined);
+  assert.equal(traceReadIsPartial({ resource_truncated: true }), true);
+  assert.equal(traceReadIsPartial({ events_matched: 3 }), false);
 });

@@ -17,9 +17,9 @@
 package secadmin
 
 import (
+	"brique_engine/contracts/securityadmin"
 	"crypto/ed25519"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 
@@ -28,18 +28,7 @@ import (
 	"brique_engine/platform/protectedfile"
 )
 
-// Identity is what an operator hands to a peer so that the peer can recognize this
-// instance: the PUBLIC halves of its keys. The private message key never leaves its
-// protected file.
-type Identity struct {
-	InstanceID string
-	// MessageKeyID and MessagePublicKey identify the key that signs what this instance
-	// sends; a peer registers MessagePublicKey with "principal add --key".
-	MessageKeyID, MessagePublicKey string
-	// AuthorityKeyID and AuthorityPublicKey identify the key that signs this instance's
-	// policies; the public key is what "init --strict --authority-public" expects.
-	AuthorityKeyID, AuthorityPublicKey string
-}
+type Identity = securityadmin.Identity
 
 // Identity derives the public keys of the instance from its message key file and its
 // bootstrap, without writing anything.
@@ -48,34 +37,110 @@ func (d *Dir) Identity() (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	pemBytes, err := d.readProtected(MessageKeyFile, 16<<10)
-	if err != nil {
-		return nil, fmt.Errorf("message key unavailable: %w", err)
-	}
-	defer protectedfile.ZeroBytes(pemBytes)
-	public, err := publicKeyFromPEM(pemBytes)
+	generation, err := d.ActiveGeneration()
 	if err != nil {
 		return nil, err
 	}
-	messageID, err := trust.SigningKeyID(public)
+	if generation == nil {
+		generation, err = d.messageKeyHead()
+		if err != nil {
+			return nil, err
+		}
+	}
+	name := ""
+	if generation != nil {
+		name = generation.Name
+	}
+	document, authority, err := d.loadBootstrap(d.bootstrapRel(name))
 	if err != nil {
 		return nil, err
 	}
-	identity := &Identity{InstanceID: src.InstanceID, MessageKeyID: messageID, MessagePublicKey: rawBase64.EncodeToString(public)}
+	for _, signer := range document.MessageSigners {
+		if signer.Name != document.ActiveMessageSigner {
+			continue
+		}
+		key, err := d.publicMessageKey(signer.Config.KeyFile)
+		if err != nil || key.ID != signer.ExpectedKeyID {
+			return nil, fmt.Errorf("the active message signer does not match its stored key")
+		}
+		return &Identity{InstanceID: src.InstanceID, MessageKeyID: key.ID, MessagePublicKey: key.PublicKey,
+			AuthorityKeyID: authority.KeyID, AuthorityPublicKey: rawBase64.EncodeToString(authority.PublicKey)}, nil
+	}
+	return nil, fmt.Errorf("the active message signer is missing")
+}
 
-	template, err := d.readProtected(d.bootstrapRel(""), 1<<20)
+// VerifyDeploymentKey checks that the signing key a deployment pins is the active signer of its latest installed
+// generation, the one its engine starts with, and that the stored key matches it. After a key rotation the active
+// signer is the activated key, no longer the original message key file. Before any generation, the original key
+// file is the identity.
+func (d *Dir) VerifyDeploymentKey(expected string) error {
+	head, err := d.messageKeyHead()
 	if err != nil {
-		return nil, fmt.Errorf("bootstrap template unavailable: %w", err)
+		return err
 	}
-	var document bootstrap.Document
-	if err := json.Unmarshal(template, &document); err != nil {
-		return nil, fmt.Errorf("bootstrap template is invalid: %w", err)
+	if head == nil {
+		public, err := d.messagePublicKey(true)
+		if err != nil {
+			return err
+		}
+		keyID, err := trust.SigningKeyID(public)
+		if err != nil || keyID != expected {
+			return fmt.Errorf("security signing identity differs from the deployment fingerprint")
+		}
+		return nil
 	}
-	if len(document.PolicyAuthorities) > 0 {
-		identity.AuthorityKeyID = document.PolicyAuthorities[0].KeyID
-		identity.AuthorityPublicKey = document.PolicyAuthorities[0].PublicKey
+	document, _, err := d.loadBootstrap(d.bootstrapRel(head.Name))
+	if err != nil {
+		return err
 	}
-	return identity, nil
+	for _, signer := range document.MessageSigners {
+		if signer.Name != document.ActiveMessageSigner {
+			continue
+		}
+		key, err := d.publicMessageKey(signer.Config.KeyFile)
+		if err != nil || key.ID != signer.ExpectedKeyID {
+			return fmt.Errorf("the active message signer does not match its stored key")
+		}
+		if key.ID != expected {
+			return fmt.Errorf("security signing identity differs from the deployment fingerprint")
+		}
+		return nil
+	}
+	return fmt.Errorf("the active message signer is missing")
+}
+
+// VerifyActivationIdentity validates the signer selected by a stored generation.
+func (d *Dir) VerifyActivationIdentity(generation, instanceID, expected string) error {
+	if !generationPattern.MatchString(generation) {
+		return fmt.Errorf("invalid activation generation")
+	}
+	candidate, err := bootstrap.Load(bootstrap.Options{
+		SecurityDirectory: d.Root, BootstrapFile: d.bootstrapRel(generation),
+		Generation: generation, RequireReadOnlyKeyFiles: true,
+	})
+	if err != nil {
+		return err
+	}
+	defer candidate.Close()
+	if candidate.InstanceID() != instanceID || candidate.Signers().Active().Descriptor().KeyID != expected {
+		return fmt.Errorf("active generation identity differs from the deployment")
+	}
+	return nil
+}
+
+func (d *Dir) messagePublicKey(readOnly bool) (ed25519.PublicKey, error) {
+	return d.messagePublicKeyFrom(MessageKeyFile, readOnly)
+}
+
+func (d *Dir) messagePublicKeyFrom(path string, readOnly bool) (ed25519.PublicKey, error) {
+	raw, err := protectedfile.ReadProtectedFile(d.Root, path, protectedfile.ProtectedFileOptions{
+		MaxBytes: 16 << 10, RequireOwnerReadOnly: readOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("message key unavailable or unsafe: %w", err)
+	}
+	defer protectedfile.ZeroBytes(raw)
+	return publicKeyFromPEM(raw)
 }
 
 func publicKeyFromPEM(pemBytes []byte) (ed25519.PublicKey, error) {

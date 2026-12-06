@@ -1,0 +1,291 @@
+#!/bin/sh
+set -eu
+umask 077
+
+usage() {
+    printf '%s\n' 'Usage: brique-admin start|stop|restart|status|logs [--component runtime|launcher|proxy]' \
+        '       brique-admin security [--offline] <brique-sec command> [arguments]' \
+        '       brique-admin publish <prebuilt generation>' \
+        '       brique-admin diagnose <principal> <destination>' \
+        '       brique-admin identity activate <prepared signing key id>' \
+        '       brique-admin models read|write|restart|probe   (JSON request on standard input)' \
+        '       brique-admin backup create|checkpoint' \
+        '       brique-admin backup restore <backup-directory> <source-checkpoint> --source-stopped' \
+        '       brique-admin runtime status|recover|switch <image> <deployment.json>' \
+        '       brique-admin git status|recover|publish|pull [--publication <generation>]|push <message>' >&2
+    exit 2
+}
+
+deployment_files=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$deployment_files/brique-maintenance.sh"
+. "$deployment_files/brique-git.sh"
+
+compose() {
+    if [ -n "${BRIQUE_BIND_IP:-}" ]; then
+        docker compose -f "$deployment_files/compose.yaml" -f "$deployment_files/compose.web.yaml" \
+            -f "$deployment_files/compose.tls.yaml" "$@"
+    elif [ -n "${BRIQUE_PUBLICATION_DIR:-}" ]; then
+        docker compose -f "$deployment_files/compose.yaml" -f "$deployment_files/compose.web.yaml" "$@"
+    else
+        docker compose -f "$deployment_files/compose.yaml" "$@"
+    fi
+}
+
+control() {
+    compose exec -T brique /opt/brique/runtime/bin/brique-launcher deployment container "$@"
+}
+
+check_directory() {
+    if ! resolved=$(CDPATH= cd -- "$1" && pwd -P) || [ "$resolved" != "$1" ]; then
+        printf 'Expected a canonical deployment directory: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
+check_manifest() {
+    manifest="$BRIQUE_DEPLOY_DIR/deployment.json"
+    if [ ! -f "$manifest" ] || [ -L "$manifest" ]; then
+        printf 'Expected a regular deployment manifest: %s\n' "$manifest" >&2
+        exit 1
+    fi
+}
+
+check_image_reference() {
+    case "$1" in
+        ?*@sha256:*) digest=${1##*@sha256:} ;;
+        *) digest= ;;
+    esac
+    case "$digest" in
+        *[!0-9a-f]*) digest= ;;
+    esac
+    if [ "${#digest}" -ne 64 ]; then
+        printf '%s must use a SHA-256 digest.\n' "$2" >&2
+        exit 1
+    fi
+}
+
+lifecycle() {
+    if [ "$1" = start ]; then
+        check_image_reference "${BRIQUE_IMAGE:-}" BRIQUE_IMAGE
+        check_directory "$BRIQUE_DEPLOY_DIR/instance/root"
+        check_directory "$BRIQUE_DEPLOY_DIR/machine"
+        check_directory "$BRIQUE_DEPLOY_DIR/launcher"
+        if [ -n "${BRIQUE_PUBLICATION_DIR:-}" ]; then
+            check_directory "$BRIQUE_PUBLICATION_DIR"
+        fi
+        if [ -n "${BRIQUE_BIND_IP:-}" ]; then
+            check_image_reference "${BRIQUE_PROXY_IMAGE:-}" BRIQUE_PROXY_IMAGE
+            check_directory "$BRIQUE_DEPLOY_DIR/proxy/data"
+            check_directory "$BRIQUE_DEPLOY_DIR/proxy/trust"
+        fi
+        check_manifest
+        compose up -d --no-build --pull never --no-recreate brique
+        wait_for_launcher
+    fi
+    control "$1"
+    if { [ "$1" = start ] || [ "$1" = restart ]; } && [ -n "${BRIQUE_BIND_IP:-}" ]; then
+        compose up -d --no-build --pull never --no-recreate proxy
+    fi
+}
+
+wait_for_launcher() {
+    attempts=0
+    until control status >/dev/null 2>&1; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 30 ]; then
+            control status
+            return
+        fi
+        sleep 1
+    done
+}
+
+security() {
+    offline=
+    if [ "${1:-}" = --offline ]; then
+        offline=1
+        shift
+    fi
+    [ "$#" -gt 0 ] || usage
+    check_image_reference "${BRIQUE_IMAGE:-}" BRIQUE_IMAGE
+    check_directory "$BRIQUE_DEPLOY_DIR/instance/root"
+    check_directory "$BRIQUE_DEPLOY_DIR/machine"
+    if [ "$1" = init ]; then
+        if [ -e "$BRIQUE_DEPLOY_DIR/deployment.json" ] || [ -L "$BRIQUE_DEPLOY_DIR/deployment.json" ] ||
+            [ -e "$BRIQUE_DEPLOY_DIR/launcher/registry/registry.json" ]; then
+            printf '%s\n' 'Security initialization requires an unprovisioned deployment.' >&2
+            exit 1
+        fi
+        security_role=brique-security-init
+    else
+        check_manifest
+        security_role=brique-security
+        if [ -z "$offline" ]; then
+            running=$(docker compose -f "$deployment_files/compose.yaml" ps --status running -q brique)
+            if [ -n "$running" ]; then
+                docker compose -f "$deployment_files/compose.yaml" exec -T brique \
+                    /opt/brique/runtime/bin/brique-sec deployment-admin online "$@"
+                return
+            fi
+        fi
+    fi
+    docker compose -f "$deployment_files/compose.security.yaml" run --rm --no-deps --pull never -T "$security_role" "$@"
+}
+
+# The deployment identity procedure (engine/README.md, "Rotating the signing key of a deployed instance"): the
+# instance is stopped, the prepared key activated offline, its identifier recorded as the pin of deployment.json,
+# and the instance started again if it was running.
+identity_activate() (
+    require_no_transition
+    snapshot_selection
+    cold_stop
+    status=0
+    security --offline key activate "$1" || status=$?
+    if [ "$status" -eq 0 ]; then
+        host_launcher set-fingerprint "$BRIQUE_DEPLOY_DIR/deployment.json" "$1" || status=$?
+    fi
+    if [ "$status" -ne 0 ]; then
+        printf '%s\n' 'The key was not activated, or its identifier could not be recorded in deployment.json.' >&2
+    fi
+    if [ "$was_running" = running ]; then
+        lifecycle start >&2 || status=$?
+    fi
+    return "$status"
+)
+
+load_installed_image
+case "${1:-}" in
+    start|stop|restart)
+        [ "$#" -eq 1 ] || usage
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            if [ "$1" != stop ]; then require_no_transition; fi
+            lifecycle "$1"
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    security)
+        shift
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            security "$@"
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    identity)
+        [ "$#" -eq 3 ] && [ "$2" = activate ] || usage
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            identity_activate "$3"
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    models)
+        # The Models of a deployment, run by the launcher in its container (engine/README.md).
+        [ "$#" -eq 2 ] || usage
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        control "$@"
+        ;;
+    diagnose)
+        # A signed exchange with a declared peer, from this deployment (network, TLS, identity, signature).
+        [ "$#" -eq 3 ] || usage
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        control "$@"
+        ;;
+    publish)
+        [ "$#" -eq 2 ] || usage
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            require_no_transition
+            control "$@"
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    backup)
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        if [ "${2:-}" = restore ]; then
+            [ "$#" -eq 5 ] && [ "$5" = --source-stopped ] || usage
+            backup_restore "$3" "$4" "$5"
+            exit
+        fi
+        [ "$#" -eq 2 ] || usage
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            case "$2" in
+                create) backup_create ;;
+                checkpoint) host_launcher backup checkpoint "$BRIQUE_DEPLOY_DIR" ;;
+                *) usage ;;
+            esac
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    runtime)
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            case "${2:-}" in
+                status) [ "$#" -eq 2 ] || usage; host_launcher runtime status "$BRIQUE_DEPLOY_DIR" ;;
+                recover)
+                    [ "$#" -eq 2 ] || usage
+                    if [ ! -f "$BRIQUE_DEPLOY_DIR/launcher/runtime-transition.json" ]; then
+                        printf '%s\n' 'No runtime transition to recover.' >&2
+                        exit 1
+                    fi
+                    runtime_recover
+                    ;;
+                switch) [ "$#" -eq 4 ] || usage; runtime_switch "$3" "$4" ;;
+                *) usage ;;
+            esac
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    git)
+        : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
+        check_directory "$BRIQUE_DEPLOY_DIR"
+        (
+            flock -x 9
+            load_installed_image
+            case "${2:-}" in
+                status) [ "$#" -eq 2 ] || usage; git_role status ;;
+                pull)
+                    if [ "$#" -eq 2 ]; then
+                        git_pull ""
+                    else
+                        [ "$#" -eq 4 ] && [ "$3" = --publication ] || usage
+                        git_pull "$4"
+                    fi
+                    ;;
+                push) [ "$#" -eq 3 ] || usage; git_push "$3" ;;
+                publish) [ "$#" -eq 2 ] || usage; git_preflight; git_role publish ;;
+                recover) [ "$#" -eq 2 ] || usage; git_recover ;;
+                *) usage ;;
+            esac
+        ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
+        ;;
+    status)
+        [ "$#" -eq 1 ] || usage
+        control status
+        ;;
+    logs)
+        if [ "$#" -eq 1 ]; then
+            control logs
+            exit
+        fi
+        [ "$#" -eq 3 ] && [ "$2" = --component ] || usage
+        case "$3" in
+            runtime) control logs ;;
+            launcher) compose logs --no-color brique ;;
+            proxy) compose logs --no-color proxy ;;
+            *) usage ;;
+        esac
+        ;;
+    *)
+        usage
+        ;;
+esac

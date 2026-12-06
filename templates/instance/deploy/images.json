@@ -1,0 +1,18 @@
+{
+  "format": "brique.deployment.images",
+  "version": "1",
+  "images": {
+    "base": "docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "builder": "docker.io/library/python@sha256:def32d6e9780cf554d693678b68fa7f93c44e667c053cc1332d6407cce4ea902",
+    "go": "docker.io/library/golang@sha256:2c4c60ef415fbfa5e90300722293bef36c5e63fae17570ce18f580af933dbd73",
+    "rust": "docker.io/library/rust@sha256:81a87d0b3d296888fc77f27fa8cd09a17b211a77f029254cbd6e67d148ec4539",
+    "web_proxy": "docker.io/library/caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b"
+  },
+  "sources": {
+    "base": "python:3.13-slim-trixie",
+    "builder": "python:3.13-trixie",
+    "go": "golang:1.25-trixie",
+    "rust": "rust:1-trixie",
+    "web_proxy": "caddy:2"
+  }
+}

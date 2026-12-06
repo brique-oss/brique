@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"brique_engine/engine/junction"
+	"brique_engine/engine/security/activation"
 	"brique_engine/engine/security/manager"
 	"brique_engine/engine/security/policysrc"
 )
@@ -58,10 +59,24 @@ func diffLines(t *testing.T, d *Dir) string {
 // case sameAccess used to miss.
 func TestSecretRightsGoFromTheSourceToTheEngine(t *testing.T) {
 	d := initSolo(t)
+	identity, err := d.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
 	registry := junction.NewContextCommRegistry()
-	m, err := manager.Start(manager.Options{
-		SecurityDirectory: d.Root, InitialGeneration: "g000001", RequireReadOnlyKeyFiles: true,
-	}, offlineCatalog(), registry)
+	options := manager.Options{
+		SecurityDirectory: d.Root, InitialGeneration: "g000001", RequireReadOnlyKeyFiles: true, ExpectedMessageKeyID: identity.MessageKeyID,
+	}
+	wrong := options
+	wrong.ExpectedMessageKeyID = identity.AuthorityKeyID
+	if mismatched, err := manager.Start(wrong, offlineCatalog(), registry); err == nil {
+		_ = mismatched.Close()
+		t.Fatal("manager accepted a signing fingerprint for a different key")
+	}
+	if registry.SecurityRuntime() != nil {
+		t.Fatal("mismatched identity reached the runtime registry")
+	}
+	m, err := manager.Start(options, offlineCatalog(), registry)
 	if err != nil {
 		t.Fatalf("the engine refused the generation: %v", err)
 	}
@@ -87,9 +102,19 @@ func TestSecretRightsGoFromTheSourceToTheEngine(t *testing.T) {
 	if err != nil || applied.Unchanged || applied.Generation != "g000002" {
 		t.Fatalf("a change that touches only the secrets was not installed: %+v, %v", applied, err)
 	}
-	if err := m.Reload(offlineCatalog()); err != nil {
-		t.Fatalf("the engine did not adopt the generation: %v", err)
+	if err := m.Reload(offlineCatalog()); err != nil || mayGive("anthropic", "llm_llm") {
+		t.Fatalf("unrequested generation affected access: %v", err)
 	}
+	activate := func(applied *ApplyResult) {
+		t.Helper()
+		if err := activation.WriteRequest(d.Root, activation.Request{Generation: applied.Generation, PolicyHash: applied.Hash}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Reload(offlineCatalog()); err != nil {
+			t.Fatalf("the engine did not adopt the requested generation: %v", err)
+		}
+	}
+	activate(applied)
 	for _, c := range []struct {
 		secret, wrapper string
 		want            bool
@@ -114,24 +139,22 @@ func TestSecretRightsGoFromTheSourceToTheEngine(t *testing.T) {
 	if got := diffLines(t, d); got != "+ secret anthropic: test_tools\n- secret anthropic: llm_llm" {
 		t.Fatalf("diff = %q", got)
 	}
-	if applied, err := d.Apply(ApplyOptions{}); err != nil || applied.Unchanged {
+	applied, err = d.Apply(ApplyOptions{})
+	if err != nil || applied.Unchanged {
 		t.Fatalf("apply = %+v, %v", applied, err)
 	}
-	if err := m.Reload(offlineCatalog()); err != nil {
-		t.Fatal(err)
-	}
+	activate(applied)
 	if mayGive("anthropic", "llm_llm") || !mayGive("anthropic", "test_tools") {
 		t.Fatal("the right did not move with the policy")
 	}
 
 	// 3. The section is removed: nothing is given any more.
 	setSecretRights(t, d, nil)
-	if applied, err := d.Apply(ApplyOptions{}); err != nil || applied.Unchanged {
+	applied, err = d.Apply(ApplyOptions{})
+	if err != nil || applied.Unchanged {
 		t.Fatalf("removing the last right must be installed: %+v, %v", applied, err)
 	}
-	if err := m.Reload(offlineCatalog()); err != nil {
-		t.Fatal(err)
-	}
+	activate(applied)
 	if mayGive("anthropic", "test_tools") {
 		t.Fatal("a removed right still gives the secret")
 	}

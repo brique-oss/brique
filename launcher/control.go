@@ -28,16 +28,19 @@ import (
 const (
 	LauncherControlFormat = "brique.launcher-control/1"
 	maxLauncherControl    = 64 << 10
-	launcherControlWait   = 30 * time.Second
+	launcherControlWait   = 75 * time.Second
+	launcherReadWait      = 5 * time.Second
 )
 
 type LauncherControlRequest struct {
 	Format          string      `json:"format"`
 	Operation       string      `json:"operation"`
 	Alias           string      `json:"alias,omitempty"`
+	NewAlias        string      `json:"new_alias,omitempty"`
 	EnginePath      string      `json:"engine_path,omitempty"`
 	RuntimePath     string      `json:"runtime_path,omitempty"`
 	PublicationPath string      `json:"publication_path,omitempty"`
+	PublicationID   string      `json:"publication_id,omitempty"`
 	WebProfile      *WebProfile `json:"web_profile,omitempty"`
 	// Peer and Endpoint name a declared peer (and one of its endpoints) for diagnose_connection.
 	Peer     string `json:"peer,omitempty"`
@@ -63,6 +66,8 @@ type LauncherControlServer struct {
 	shutdown     chan struct{}
 	closeOnce    sync.Once
 	shutdownOnce sync.Once
+	context      context.Context
+	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 	sem          chan struct{}
 }
@@ -93,7 +98,8 @@ func StartLauncherControl(supervisor *Supervisor, controlRuntimeDirectory string
 		_ = lock.Close()
 		return nil, err
 	}
-	server := &LauncherControlServer{supervisor: supervisor, listener: listener, cleanup: cleanup, lock: lock,
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &LauncherControlServer{supervisor: supervisor, listener: listener, cleanup: cleanup, lock: lock, context: ctx, cancel: cancel,
 		closed: make(chan struct{}), shutdown: make(chan struct{}), sem: make(chan struct{}, 8)}
 	server.wg.Add(1)
 	go server.acceptLoop()
@@ -103,15 +109,28 @@ func StartLauncherControl(supervisor *Supervisor, controlRuntimeDirectory string
 func (server *LauncherControlServer) ShutdownRequested() <-chan struct{} { return server.shutdown }
 
 func (server *LauncherControlServer) Close() error {
+	return server.close(nil)
+}
+
+// Shutdown keeps the registry lock until the managed processes are stopped.
+func (server *LauncherControlServer) Shutdown(ctx context.Context) error {
+	return server.close(func() error { return server.supervisor.Shutdown(ctx) })
+}
+
+func (server *LauncherControlServer) close(stop func() error) error {
 	var result error
 	server.closeOnce.Do(func() {
 		close(server.closed)
 		if err := server.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			result = err
 		}
+		server.cancel()
 		server.wg.Wait()
 		if err := server.cleanup(); err != nil && result == nil {
 			result = err
+		}
+		if stop != nil {
+			result = errors.Join(result, stop())
 		}
 		_ = protectedfile.UnlockFile(server.lock)
 		if err := server.lock.Close(); err != nil && result == nil {
@@ -149,7 +168,8 @@ func (server *LauncherControlServer) acceptLoop() {
 
 func (server *LauncherControlServer) handle(connection net.Conn) {
 	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(launcherControlWait))
+	_ = connection.SetReadDeadline(time.Now().Add(launcherReadWait))
+	_ = connection.SetWriteDeadline(time.Now().Add(launcherControlWait))
 	reader := bufio.NewReaderSize(connection, maxLauncherControl+1)
 	raw, err := reader.ReadSlice('\n')
 	if err != nil || len(raw) > maxLauncherControl {
@@ -161,7 +181,7 @@ func (server *LauncherControlServer) handle(connection net.Conn) {
 		return
 	}
 	response := LauncherControlResponse{Format: LauncherControlFormat}
-	ctx, cancel := context.WithTimeout(context.Background(), launcherControlWait-2*time.Second)
+	ctx, cancel := context.WithTimeout(server.context, launcherControlWait-launcherReadWait-2*time.Second)
 	defer cancel()
 	switch request.Operation {
 	case "list":
@@ -182,6 +202,12 @@ func (server *LauncherControlServer) handle(connection net.Conn) {
 		var status Status
 		status, err = server.supervisor.Restart(ctx, request.Alias)
 		response.Status = &status
+	case "rename", "remove":
+		var instance Instance
+		instance, err = server.supervisor.changeInstanceAlias(request.Alias, request.NewAlias)
+		if err == nil {
+			response.Instance = &instance
+		}
 	case "diagnose_connection":
 		var diagnosis connectiondiagnosis.Result
 		diagnosis, err = server.supervisor.DiagnoseConnection(ctx, request.Alias, request.Peer, request.Endpoint)
@@ -199,6 +225,10 @@ func (server *LauncherControlServer) handle(connection net.Conn) {
 	case "update_publication":
 		var instance Instance
 		instance, err = server.supervisor.UpdatePublication(ctx, request.Alias, request.PublicationPath)
+		response.Instance = &instance
+	case "publish_prebuilt":
+		var instance Instance
+		instance, err = server.supervisor.PublishPrepared(ctx, request.Alias, request.PublicationID)
 		response.Instance = &instance
 	case "update_web_profile":
 		var instance Instance
@@ -263,7 +293,19 @@ func decodeLauncherControlRequest(raw []byte) (LauncherControlRequest, error) {
 	if err := decoder.Decode(&request); err != nil || decoder.Decode(&struct{}{}) != io.EOF || request.Format != LauncherControlFormat {
 		return LauncherControlRequest{}, errors.New("invalid request")
 	}
+	if request.Operation != "publish_prebuilt" && request.PublicationID != "" {
+		return LauncherControlRequest{}, errors.New("publication generation is not accepted by this operation")
+	}
+	if request.Operation != "rename" && request.NewAlias != "" {
+		return LauncherControlRequest{}, errors.New("new alias is only accepted by rename")
+	}
 	switch request.Operation {
+	case "publish_prebuilt":
+		if !validAlias(request.Alias) || !publicationIDPattern.MatchString(request.PublicationID) ||
+			request.Peer != "" || request.Endpoint != "" || request.EnginePath != "" || request.RuntimePath != "" ||
+			request.PublicationPath != "" || request.WebProfile != nil {
+			return LauncherControlRequest{}, errors.New("alias and prebuilt publication generation required")
+		}
 	case "diagnose_connection":
 		if !validAlias(request.Alias) || !validDiagnosisName(request.Peer) || request.Endpoint != "" && !validDiagnosisName(request.Endpoint) ||
 			request.EnginePath != "" || request.RuntimePath != "" || request.PublicationPath != "" || request.WebProfile != nil {
@@ -273,9 +315,12 @@ func decodeLauncherControlRequest(raw []byte) (LauncherControlRequest, error) {
 		if request.Peer != "" || request.Endpoint != "" || request.Alias != "" || request.EnginePath != "" || request.RuntimePath != "" || request.PublicationPath != "" || request.WebProfile != nil {
 			return LauncherControlRequest{}, errors.New("arguments not allowed")
 		}
-	case "status", "start", "stop", "restart":
+	case "status", "start", "stop", "restart", "remove", "rename":
 		if request.Peer != "" || request.Endpoint != "" || !validAlias(request.Alias) || request.EnginePath != "" || request.RuntimePath != "" || request.PublicationPath != "" || request.WebProfile != nil {
 			return LauncherControlRequest{}, errors.New("alias required")
+		}
+		if request.Operation == "rename" && !validAlias(request.NewAlias) {
+			return LauncherControlRequest{}, errors.New("valid new alias required")
 		}
 	case "update_engine":
 		if !validAlias(request.Alias) || request.EnginePath == "" || request.RuntimePath != "" || request.PublicationPath != "" || request.WebProfile != nil {

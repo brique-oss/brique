@@ -29,7 +29,7 @@
           },
           "filters": {
             "type": "array",
-            "_comment": "Optional filter list. Each filter: { path (string — dot-separated semantic path into the element descriptor, e.g. 'functional.tags.domain'), op (string — case-insensitive, accepted values: EQ (exact text match), LIKE (SQL LIKE pattern with % wildcards), EXISTS (checks presence of the path regardless of value)), value (string or array of strings — required for EQ and LIKE, ignored for EXISTS), match (string: ANY|ALL — when value is an array: ANY=at least one matches, ALL=all must match; default ANY) }. Unknown or invalid filter entries are silently ignored. Example: [{ \"path\": \"functional.tags.domain\", \"op\": \"EQ\", \"value\": \"audio\" }, { \"path\": \"functional.tags.status\", \"op\": \"EQ\", \"value\": [\"active\", \"experimental\"], \"match\": \"ANY\" }, { \"path\": \"objective.description\", \"op\": \"LIKE\", \"value\": \"%stream%\" }, { \"path\": \"brique.author\", \"op\": \"EXISTS\" }]. All filters combine with AND."
+            "_comment": "Optional array of {path, op, value?, match?, not?}. All filters combine with AND. EQ accepts a nonblank string, a nonempty array of nonblank strings, or one JSON number. LIKE accepts the same text shapes, interpreted as SQL LIKE patterns (% and _ wildcards). EXISTS tests presence of any indexed node at the path and ignores value. LT, LTE, GT and GTE accept one JSON number. Numeric predicates address an exact scalar path and use finite binary64 values within ±(2^53−1); strings and array values do not qualify. Text and presence filters accept logical paths through arrays. op and match are case-insensitive. match=ANY (default) or ALL combines the requested text values. not=true negates the whole predicate, including ANY or ALL. A missing path satisfies a negated value predicate. Invalid filters fail the whole request with code invalid and the zero-based filter_index for invalid entries."
           },
           "limit": {
             "type": "integer",
@@ -41,7 +41,15 @@
           },
           "order_by": {
             "type": "string",
-            "_comment": "Optional ordering. Accepted values: name (ascending by element name), kind (ascending by element_kind then name). Defaults to name."
+            "_comment": "Optional. name (default), kind, or number. In local name order, ties resolve by ctx_id then element_type. In local kind order, sort by element_type, name, ctx_id. External name/kind requests retain canonical ctx_id, element_type, name order. number requires order_path and admits only supported numeric scalars, with ties in ascending ctx_id, element_type, name order."
+          },
+          "order_path": {
+            "type": "string",
+            "_comment": "Required for order_by=number and exclusive to that order. Exact scalar semantic path. Missing, null, textual, array and out-of-range values are omitted from the ordered selection."
+          },
+          "order_direction": {
+            "type": "string",
+            "_comment": "Optional for order_by=number and exclusive to that order. asc (default) or desc. Applies to the numeric value; the identity tie-breakers are ascending in both directions."
           }
         }
       },
@@ -49,7 +57,11 @@
         "payload": {
           "result": {
             "type": "array",
-            "_comment": "Matching projected elements. Each item: { element_id (string — the engine identity ctx:<ctx_id>:<element_type>:<name>), ctx_id (string — absolute context path such as /root/workspace), element_type (string — e.g. capacity, document, schema, matter, structure), name (string — element name within its context) }. The projection returns identity fields only; use read.meaning to retrieve full descriptor sections. The filter parameter element_kind selects on element_type."
+            "_comment": "Matching projected elements, or null when empty. Each item: { element_id (string — the engine identity ctx:<ctx_id>:<element_type>:<name>), ctx_id (absolute Context path), element_type (element kind), name (local element name) }. The filter parameter element_kind selects on element_type."
+          },
+          "truncated": {
+            "type": "boolean",
+            "_comment": "Present and true if the external read scan reached its examination bound before completing the page. The partial result cannot be used to certify a complete selection."
           }
         }
       },
@@ -59,28 +71,26 @@
       "transformation_contract": {
         "morphing": "A root meaning query becomes an ordered list of projected elements matching the requested filters, paging, and ordering.",
         "invariants": [
-          "meaning.query is root-only and runs against the derived projection database, never directly against descriptor files.",
-          "EXISTS selects elements by semantic path presence without requiring a value; it matches any indexed node at that path.",
-          "EQ selects elements by exact text value at the requested semantic path.",
-          "LIKE selects elements by SQL LIKE pattern (use % as wildcard) at the requested semantic path.",
-          "Array value paths are query-compatible: a filter on a container path also matches flattened values stored under that container, regardless of how many array levels the path traverses (e.g. a path through an array of objects that each hold another array) — supply the path without any array marker; the engine resolves it against every indexed array-bearing variant.",
-          "When filters[].value is an array, match=ANY selects elements matching at least one supplied value; match=ALL selects elements matching every supplied value.",
-          "Multiple filters in the list are combined with AND (all must match).",
-          "Supported order_by values are 'name' (default) and 'kind'. Default limit is 50 when absent.",
-          "ctx_mode=subtree matches ctx_id itself and any context nested under it (path prefix match); ctx_mode=strict (default) matches ctx_id exactly, with no nested contexts included."
+          "meaning.query is root-only and queries the derived projection read-only.",
+          "Text and presence filters resolve index paths through arrays. ALL does not require the values to come from the same array item.",
+          "EXISTS checks indexed presence, including null and containers.",
+          "Numeric filters and ordering apply to supported numeric scalars at exact paths. They do not coerce strings or expand arrays.",
+          "Negation inverts the entire filter. All filters combine with AND.",
+          "ctx_mode=strict matches ctx_id exactly; subtree includes that Context and its descendants.",
+          "External read rights are checked per element before counting the offset or page limit. Numeric ordering applies to the authorized page; the old external name/kind order remains canonical.",
+          "The ordering is deterministic for the same projection and access policy; different calls can see different projection versions."
         ],
         "success": [
-          "On success, meaning.query returns an ordered result array of projected elements that match the requested filters and paging window.",
-          "Empty result sets are valid successful outcomes."
+          "Returns the requested page of situated identities. An empty selection is successful."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails when the projection database is unavailable or the query parameters cannot be translated into a valid projection query."
+          "The capacity is refused outside the root Context.",
+          "Malformed filters and invalid ordering fail with code invalid. A malformed filter entry includes error.details.filter_index.",
+          "The capacity reports unavailable when reading the projection fails."
         ],
         "notes": [
-          "meaning.query is for projected discovery and selection, not for returning full descriptor sections.",
-          "meaning.query addresses the complete meaning index. Paths omitted from the filtered global vocabulary, including objective.name and locator/control metadata, remain valid query filters.",
-          "Use read.meaning on the selected elements when detailed descriptor sections are required."
+          "Use matter.read_batch for Matters in their owning Context and read.meaning for supported descriptor kinds.",
+          "Paths omitted from the global vocabulary remain searchable in the full meaning projection."
         ]
       }
     }

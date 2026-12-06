@@ -180,6 +180,24 @@ impl Runtime {
     /// the connection closes. Then: the cancel hooks run, [`Runtime::is_cancelled`] turns true, the runtime waits for the
     /// handlers still running, and the shutdown hooks run.
     pub fn run(&self, build_bindings: impl FnOnce(&Runtime) -> BindingsFragment) -> Result<(), Error> {
+        self.run_inner(build_bindings, None::<fn(&Runtime)>)
+    }
+
+    /// Runs one startup task with the wrapper's own authority after connecting and announcing readiness.
+    /// The receive loop stays available for replies to calls made by the task.
+    pub fn run_with_startup(
+        &self,
+        build_bindings: impl FnOnce(&Runtime) -> BindingsFragment,
+        startup: impl FnOnce(&Runtime) + Send,
+    ) -> Result<(), Error> {
+        self.run_inner(build_bindings, Some(startup))
+    }
+
+    fn run_inner(
+        &self,
+        build_bindings: impl FnOnce(&Runtime) -> BindingsFragment,
+        startup: Option<impl FnOnce(&Runtime) + Send>,
+    ) -> Result<(), Error> {
         self.validate()?;
         let config = &self.shared.config;
         let url = match &config.url {
@@ -215,14 +233,18 @@ impl Runtime {
         let _dump = crate::diagnostic::install(self.clone());
 
         self.shared.transport.send(&self.wrapper_ready(), "").map_err(|err| format!("wrapper_ready send: {err}"))?;
-        let received = self.shared.transport.receive_loop(|raw| crate::router::route(self, &raw));
-        self.shared.transport.close();
-
-        // stop requested -> cancel hooks and the cancelled flag -> wait for the handlers -> shutdown hooks
-        self.registry().run_cancel();
-        self.shared.cancelled.store(true, Ordering::SeqCst);
-        // No response can arrive any more: the calls still waiting for one fail now instead of at their timeout.
-        self.shared.correlator.cancel_all("wrapper stopped");
+        let received = std::thread::scope(|scope| {
+            if let Some(startup) = startup {
+                scope.spawn(move || startup(self));
+            }
+            let received = self.shared.transport.receive_loop(|raw| crate::router::route(self, &raw));
+            self.shared.transport.close();
+            self.registry().run_cancel();
+            self.shared.cancelled.store(true, Ordering::SeqCst);
+            // Cancel pending calls before joining the startup task and the handlers.
+            self.shared.correlator.cancel_all("wrapper stopped");
+            received
+        });
         scheduler.close();
         self.registry().run_shutdown();
         self.shared.correlator.cancel_all("wrapper stopped");

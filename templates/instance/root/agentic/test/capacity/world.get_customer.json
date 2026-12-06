@@ -38,7 +38,7 @@
           "The response carries the customer with name, tier, email and open_orders."
         ],
         "notes": [
-          "Executed by the test_tools Python wrapper over a fixed in-memory shop world (test infrastructure, deterministic)."
+          "Answers over a fixed in-memory shop world (test infrastructure, deterministic)."
         ],
         "failure": [
           "invalid (customer_id missing): reason missing_customer_id.",

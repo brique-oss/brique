@@ -52,8 +52,8 @@ await copyNonTs(
   "dist/spark/hosts/electron/renderer"
 );
 
-// Electron main.cjs → electron dist
-await copyIfExists("spark/hosts/electron/main.cjs", "dist/spark/hosts/electron/main.cjs");
+// Electron main, preload and privileged host services → Electron dist.
+await copyNonTs("spark/hosts/electron", "dist/spark/hosts/electron");
 
 // VSCode renderer static assets (shims + index.html) → vscode dist
 await copyNonTs(

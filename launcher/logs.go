@@ -147,14 +147,34 @@ type retainedLog struct {
 	size    int64
 }
 
-func (supervisor *Supervisor) pruneLogs(alias string, now time.Time) error {
-	directory := filepath.Join(supervisor.store.Directory, "logs", alias)
+func (s Store) LatestLog(alias string) ([]byte, error) {
+	if !validAlias(alias) {
+		return nil, errors.New("invalid instance alias")
+	}
+	directory := filepath.Join(s.Directory, "logs", alias)
+	logs, err := listLauncherLogs(directory)
+	if err != nil {
+		return nil, err
+	}
+	if len(logs) == 0 {
+		return nil, errors.New("no launch log is available")
+	}
+	relative := filepath.ToSlash(filepath.Join("logs", alias, logs[0].name))
+	content, err := protectedfile.ReadProtectedFile(s.Directory, relative,
+		protectedfile.ProtectedFileOptions{MaxBytes: launcherLogMaxBytes + 64<<10})
+	if err != nil {
+		return nil, err
+	}
+	return redactLauncherLog(content), nil
+}
+
+func listLauncherLogs(directory string) ([]retainedLog, error) {
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	logs := make([]retainedLog, 0, len(entries))
 	for _, entry := range entries {
@@ -169,6 +189,15 @@ func (supervisor *Supervisor) pruneLogs(alias string, now time.Time) error {
 		logs = append(logs, retainedLog{name: entry.Name(), created: created, size: info.Size()})
 	}
 	sort.Slice(logs, func(i, j int) bool { return logs[i].created.After(logs[j].created) })
+	return logs, nil
+}
+
+func (supervisor *Supervisor) pruneLogs(alias string, now time.Time) error {
+	directory := filepath.Join(supervisor.store.Directory, "logs", alias)
+	logs, err := listLauncherLogs(directory)
+	if err != nil {
+		return err
+	}
 	var total int64
 	for index, log := range logs {
 		expired := now.Sub(log.created) > launcherLogRetention

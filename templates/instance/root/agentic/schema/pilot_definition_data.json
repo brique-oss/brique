@@ -17,7 +17,7 @@
     },
     "_prompt_matters_note": "Optional. Absent: the legacy disposition, the pinned framework of the continuity then prompt, unchanged. Present: the explicit initial disposition, the complete one, the substances of these text Matters in this order joined by a blank line, then prompt when it is a non-empty string; the pinned framework is not given to the model. A non-empty list, each reference once; a reference that cannot be read as non-empty text is a configuration failure that stops the activity before any inference (/root/agentic/document/prompt_composition).",
     "model": [],
-    "_model_note": "Required. Model configuration or model reference used by the pilot when performing inference.",
+    "_model_note": "Optional explicit model selection in the {provider, model} or provider/model form. When absent, pilot.activate uses the instance inference defaults, initially fast.",
     "parameters": [],
     "_parameters_note": "Required or open according to the consuming LLM wrapper. Holds inference parameters associated with the selected model.",
     "default_projection": {

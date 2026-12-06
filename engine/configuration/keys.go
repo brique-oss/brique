@@ -113,6 +113,7 @@ const (
 	KeyWrpRun               = "run"
 	KeyWrpEnv               = "env"
 	KeyWrpSecrets           = "secrets"
+	KeyWrpSecretPrefix      = "secret_prefix"
 	KeyWrpSecretName        = "name"
 	KeyWrpSecretEnv         = "env"
 	KeyWrpSecretOptional    = "optional"

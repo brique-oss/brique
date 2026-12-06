@@ -8,13 +8,21 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"brique_engine/contracts/buildinfo"
+	"brique_engine/contracts/publication"
+	"brique_engine/engine/security/hostdir"
+	"brique_engine/engine/security/secadmin"
+	"brique_engine/platform/locking"
 )
 
 // creationFixture builds a small template, a fake brique-sec (a script that records its
@@ -27,10 +35,12 @@ func creationFixture(t *testing.T, secScript string) (Store, CreateInstanceOptio
 	base := t.TempDir()
 	template := filepath.Join(base, "templates", "instance")
 	for path, content := range map[string]string{
-		"root/context.json":       `{"brique":{}}`,
-		"security/access.json":    `{"instance_id":"my-brique-instance"}`,
-		"node_modules/x/index.js": "must not be copied",
-		"wrapper/go/lib/lib.go":   "package lib",
+		"root/context.json":                    `{"brique":{}}`,
+		"security/access.json":                 `{"format":"brique-access-source","version":"1","instance_id":"my-brique-instance","policy_id":"main","principals":{}}`,
+		"node_modules/x/index.js":              "must not be copied",
+		"root/code/wrapper/Cargo.toml":         "[package]",
+		"root/code/wrapper/target/release/app": "must not be copied",
+		"wrapper/go/lib/lib.go":                "package lib",
 	} {
 		full := filepath.Join(template, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -64,13 +74,15 @@ func TestCreateInstanceCopiesTheTemplateInitialisesAndRegisters(t *testing.T) {
 	if instance.Alias != "demo" || instance.Supervision != SupervisionManaged {
 		t.Fatalf("instance: %+v", instance)
 	}
-	for _, copied := range []string{"root/context.json", "security/access.json", "wrapper/go/lib/lib.go"} {
+	for _, copied := range []string{"root/context.json", "security/access.json", "root/code/wrapper/Cargo.toml", "wrapper/go/lib/lib.go"} {
 		if _, err := os.Stat(filepath.Join(target, copied)); err != nil {
 			t.Fatalf("not copied: %s", copied)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(target, "node_modules")); err == nil {
-		t.Fatal("node_modules was copied")
+	for _, excluded := range []string{"node_modules", "root/code/wrapper/target"} {
+		if _, err := os.Stat(filepath.Join(target, excluded)); !os.IsNotExist(err) {
+			t.Fatalf("generated path %s should be absent, got %v", excluded, err)
+		}
 	}
 	raw, _ := os.ReadFile(record)
 	root := filepath.Join(target, "root")
@@ -98,6 +110,24 @@ func TestCreateInstanceRemovesTheFolderWhenInitFails(t *testing.T) {
 	}
 	if registry, _ := store.List(); len(registry.Instances) != 0 {
 		t.Fatalf("registered after a failure: %+v", registry.Instances)
+	}
+}
+
+func TestCreateInstancePreservesTheTemplateOwnerGrants(t *testing.T) {
+	store, options, record := creationFixture(t, "#!/bin/sh\necho \"$@\" >> RECORD\n")
+	access := filepath.Join(options.TemplateDirectory, "security", "access.json")
+	if err := os.WriteFile(access, []byte(
+		`{"format":"brique-access-source","version":"1","instance_id":"my-brique-instance","policy_id":"main","principals":{"local.ui":{"kind":"local","grants":[{"read":["/root/**"]}]}}}`,
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(context.Background(), options); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(record)
+	root := filepath.Join(options.ParentDirectory, options.Name, "root")
+	if err != nil || strings.TrimSpace(string(calls)) != "--root "+root+" init --instance demo --solo" {
+		t.Fatalf("creation changed the seeded policy: %s (%v)", calls, err)
 	}
 }
 
@@ -136,6 +166,248 @@ func TestWebUICreateIsRefusedWhenUnavailable(t *testing.T) {
 	response, _ := webUIRequest(t, ui, "POST", "/api/create-instance", token, headers, `{"name":"demo"}`)
 	if response.StatusCode != 409 {
 		t.Fatalf("status %d", response.StatusCode)
+	}
+}
+
+func TestWebUICreatesInBackgroundAndReportsWrapperFailure(t *testing.T) {
+	store, options, _ := creationFixture(t, "#!/bin/sh\nexit 0\n")
+	root := filepath.Join(options.TemplateDirectory, "root")
+	descriptor := `{"brique":{"engine_config":{"execution":{"wrappers":[
+		{"wrapper_name":"wrapper","mode":"compiled","build":{"cmd":["sh","-c","while [ ! -f \"$BRIQUE_WRAPPER_BUILD_DIR/continue\" ]; do sleep 0.02; done; printf '#!/bin/sh\\nexit 0\\n' > \"$BRIQUE_WRAPPER_BUILD_DIR/run\"; chmod +x \"$BRIQUE_WRAPPER_BUILD_DIR/run\""],"timeout_ms":5000},"run":{"cmd":["./run"]}},
+		{"wrapper_name":"broken","mode":"compiled","build":{"cmd":["sh","-c","echo tool-unavailable >&2; exit 1"]},"run":{"cmd":["./run"]}}
+	]}}}}`
+	if err := os.WriteFile(filepath.Join(root, "context.json"), []byte(descriptor), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "code", "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ui, err := StartWebUI(WebUIOptions{Store: store, DataDirectory: store.Directory, Creation: CreationDefaults{
+		Available: true, Parent: options.ParentDirectory, template: options.TemplateDirectory, security: options.SecurityBinary, engine: options.EnginePath,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ui.Close() })
+
+	decodeJob := func(response *http.Response, raw string) createInstanceJob {
+		t.Helper()
+		var job createInstanceJob
+		if response.StatusCode != 200 || json.Unmarshal([]byte(raw), &job) != nil {
+			t.Fatalf("creation returned %d %s", response.StatusCode, raw)
+		}
+		return job
+	}
+	headers := map[string]string{"Content-Type": "application/json"}
+	job := decodeJob(webUIRequest(t, ui, "POST", "/api/create-instance", ui.token, headers, `{"name":"demo"}`))
+	if !job.Running || job.Stage != "copy" {
+		t.Fatalf("initial response: %+v", job)
+	}
+	poll := func(until func(createInstanceJob) bool) createInstanceJob {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			job := decodeJob(webUIRequest(t, ui, "GET", "/api/create-instance/demo", ui.token, nil, ""))
+			if until(job) {
+				return job
+			}
+			if !job.Running || time.Now().After(deadline) {
+				t.Fatalf("unexpected creation status: %+v", job)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	job = poll(func(job createInstanceJob) bool {
+		return job.Current == "/root/wrapper" && isDirectory(filepath.Join(options.ParentDirectory, "demo", "root", "build", "wrapper"))
+	})
+	if job.Stage != "wrappers" || job.Index != 1 || job.Total != 2 {
+		t.Fatalf("build progress: %+v", job)
+	}
+	if _, err := store.Get("demo"); err == nil {
+		t.Fatal("instance was registered before the wrapper preparation ended")
+	}
+	release := filepath.Join(options.ParentDirectory, "demo", "root", "build", "wrapper", "continue")
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	job = poll(func(job createInstanceJob) bool { return !job.Running })
+	if job.Result == nil || job.Error != "" || !job.Result.PythonReady || job.Result.WrapperReady || job.Result.Publication != "skipped" ||
+		len(job.Result.Warnings) != 1 || !strings.Contains(job.Result.Warnings[0], "tool-unavailable") {
+		t.Fatalf("creation result: %+v (%+v)", job, job.Result)
+	}
+	if _, err := store.Get("demo"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWebUICreateFirstPublication(t *testing.T) {
+	const descriptor = `{"brique":{"ui_config":{"adapter":"react","root_view":"Home"}}}`
+	publicationID := "spub1_" + strings.Repeat("a", 43)
+	for _, status := range []string{"published", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			store, options, _ := creationFixture(t, "#!/bin/sh\nexit 0\n")
+			runtimePath, inspectRuntime := testRuntimeInspection(t, buildinfoForTest(), "brt1_"+strings.Repeat("b", 43))
+			store.InspectPackage = withWebRuntimeContracts(inspectRuntime)
+			store.InspectPublication = func(directory string) (publication.Inspection, error) {
+				if _, err := os.Stat(filepath.Join(directory, "index.html")); err != nil {
+					return publication.Inspection{}, err
+				}
+				return publication.Inspection{Directory: directory, PublicationID: publicationID}, nil
+			}
+			if err := os.WriteFile(filepath.Join(options.TemplateDirectory, "root", "context.json"), []byte(descriptor), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			publisher := filepath.Join(t.TempDir(), "publisher")
+			script := "#!/bin/sh\nmkdir \"$5\" && touch \"$5/index.html\" && printf '%s\\n' '{\"publication_id\":\"" + publicationID + "\"}'\n"
+			if status == "failed" {
+				script = "#!/bin/sh\necho publisher-unavailable >&2\nexit 1\n"
+			}
+			if err := os.WriteFile(publisher, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ui, err := StartWebUI(WebUIOptions{Store: store, DataDirectory: store.Directory,
+				Creation: CreationDefaults{Available: true, Parent: options.ParentDirectory, template: options.TemplateDirectory, security: options.SecurityBinary, runtime: runtimePath},
+				Publish:  PublishTools{Available: true, repository: filepath.Dir(publisher), node: publisher},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ui.Close() })
+			response, raw := webUIRequest(t, ui, "POST", "/api/create-instance", ui.token,
+				map[string]string{"Content-Type": "application/json"}, `{"name":"demo"}`)
+			if response.StatusCode != 200 {
+				t.Fatalf("create returned %d %s", response.StatusCode, raw)
+			}
+			ui.creationMu.Lock()
+			done := ui.creationDone
+			ui.creationMu.Unlock()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("creation did not finish")
+			}
+			response, raw = webUIRequest(t, ui, "GET", "/api/create-instance/demo", ui.token, nil, "")
+			var job createInstanceJob
+			if response.StatusCode != 200 || json.Unmarshal([]byte(raw), &job) != nil ||
+				job.Error != "" || job.Running || job.Result == nil || job.Result.Publication != status {
+				t.Fatalf("creation returned %d %s", response.StatusCode, raw)
+			}
+			instance, err := store.Get("demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, _ := ui.publicationState(instance)
+			if status == "published" {
+				if instance.PublicationID != publicationID || state != "current" || len(job.Result.Warnings) != 0 {
+					t.Fatalf("publication not associated: id=%q state=%q result=%+v", instance.PublicationID, state, job.Result)
+				}
+			} else if instance.PublicationPath != "" || state != "none" || len(job.Result.Warnings) != 1 ||
+				!strings.Contains(job.Result.Warnings[0], "publisher-unavailable") {
+				t.Fatalf("publication failure not reported: path=%q state=%q result=%+v", instance.PublicationPath, state, job.Result)
+			}
+		})
+	}
+}
+
+func TestWebUIActivatesCheckoutInPlace(t *testing.T) {
+	store, options, record := creationFixture(t, "#!/bin/sh\necho \"$@\" >> RECORD\n")
+	t.Setenv(hostdir.Environment, t.TempDir())
+	checkout := t.TempDir()
+	root := filepath.Join(checkout, "root")
+	for path, content := range map[string]string{
+		"root/context.json":    `{"brique":{"ctx_type":"root"}}`,
+		".git/HEAD":            "ref: refs/heads/main\n",
+		"security/access.json": `{"format":"brique-access-source","version":"1","instance_id":"checkout-identity","policy_id":"main","principals":{"local.ui":{"kind":"local","grants":[]}}}`,
+	} {
+		full := filepath.Join(checkout, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui, err := StartWebUI(WebUIOptions{Store: store, DataDirectory: store.Directory, Creation: CreationDefaults{
+		ActivationAvailable: true, security: options.SecurityBinary, engine: options.EnginePath,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ui.Close() })
+	body, _ := json.Marshal(map[string]string{"name": "local-alias", "directory": checkout})
+	response, raw := webUIRequest(t, ui, "POST", "/api/create-instance", ui.token,
+		map[string]string{"Content-Type": "application/json"}, string(body))
+	var job createInstanceJob
+	if response.StatusCode != 200 || json.Unmarshal([]byte(raw), &job) != nil || !job.Running || job.Stage != "inspect" {
+		t.Fatalf("activation returned %d %s", response.StatusCode, raw)
+	}
+	ui.creationMu.Lock()
+	done := ui.creationDone
+	ui.creationMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("activation did not finish")
+	}
+	response, raw = webUIRequest(t, ui, "GET", "/api/create-instance/local-alias", ui.token, nil, "")
+	if response.StatusCode != 200 || json.Unmarshal([]byte(raw), &job) != nil ||
+		job.Error != "" || job.Running || job.Result == nil {
+		t.Fatalf("activation returned %d %s", response.StatusCode, raw)
+	}
+	instance, err := store.Get("local-alias")
+	canonical, _ := filepath.EvalSymlinks(root)
+	if err != nil || instance.RootPath != canonical {
+		t.Fatalf("activation registered the wrong folder: %q, %v", instance.RootPath, err)
+	}
+	args, err := os.ReadFile(record)
+	if err != nil || !strings.Contains(string(args), "init --instance checkout-identity --solo") {
+		t.Fatalf("activation did not preserve the policy identity: %q, %v", args, err)
+	}
+	if head, err := os.ReadFile(filepath.Join(checkout, ".git", "HEAD")); err != nil || string(head) != "ref: refs/heads/main\n" {
+		t.Fatalf("activation modified the Git metadata: %q, %v", head, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "code", "wrapper")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the template contents appeared in the existing checkout")
+	}
+}
+
+func TestActivateInstancePreservesCheckoutOnFailure(t *testing.T) {
+	store, options, record := creationFixture(t, "#!/bin/sh\necho invoked >> RECORD\nexit 1\n")
+	host := t.TempDir()
+	t.Setenv(hostdir.Environment, host)
+	options.ExistingDirectory = options.TemplateDirectory
+	root := filepath.Join(options.ExistingDirectory, "root")
+	contextFile := filepath.Join(root, "context.json")
+	if err := os.WriteFile(contextFile, []byte(`{"brique":{"ctx_type":"root"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := locking.AcquireDirectoryLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreateInstance(t.Context(), options)
+	_ = lock.Close()
+	if err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("activation should refuse an active root: %v", err)
+	}
+	bootstrap := filepath.Join(host, secadmin.BootstrapFile)
+	if err := os.WriteFile(bootstrap, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(t.Context(), options); err == nil || !strings.Contains(err.Error(), "local security identity") {
+		t.Fatalf("activation should refuse to overwrite a local identity: %v", err)
+	}
+	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("BriqueSec was invoked before validating the activation")
+	}
+	if err := os.Remove(bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(t.Context(), options); err == nil || !strings.Contains(err.Error(), "brique-sec init failed") {
+		t.Fatalf("expected a BriqueSec failure: %v", err)
+	}
+	if _, err := os.Stat(contextFile); err != nil {
+		t.Fatalf("activation removed the checkout: %v", err)
 	}
 }
 
@@ -326,5 +598,33 @@ func TestPreparePythonEnvironmentsTurnsAFailureIntoAWarningThatSaysWhatToDo(t *t
 	}
 	if len(PreparePythonEnvironments(context.Background(), t.TempDir())) != 0 {
 		t.Fatal("an instance without envs/ has nothing to warn about")
+	}
+}
+
+func TestPreparePythonEnvironmentsPreservesExistingVenvOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test interpreter is a POSIX script")
+	}
+	instance := t.TempDir()
+	directory := filepath.Join(instance, "envs", "env1")
+	venv := filepath.Join(directory, "venv")
+	if err := os.MkdirAll(filepath.Join(venv, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"requirements.txt": "example\n", "venv/pyvenv.cfg": "home = /usr/bin\n",
+		"venv/bin/python": "#!/bin/sh\necho dependency-failed >&2\nexit 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(directory, path), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	warnings := PreparePythonEnvironments(t.Context(), instance)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "dependency-failed") {
+		t.Fatalf("expected a pip error from the existing environment: %v", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(venv, "bin", "python")); err != nil {
+		t.Fatalf("the existing virtual environment was removed: %v", err)
 	}
 }

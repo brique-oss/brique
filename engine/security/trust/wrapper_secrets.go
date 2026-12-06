@@ -23,7 +23,11 @@ package trust
 // right to receive a secret cannot live in a loose file. It is independent of the local
 // principals: granting a secret does not make a wrapper a restricted one.
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
 const (
 	// MaxWrapperSecrets bounds the secrets a policy names.
@@ -105,4 +109,22 @@ func (runtime *Runtime) WrapperMaySeeSecret(secret, wrapper string) bool {
 		return false
 	}
 	return runtime.active.Load().WrapperMaySeeSecret(secret, wrapper)
+}
+
+// GrantedWrapperSecrets returns the names in one active snapshot for a wrapper and namespace.
+func (runtime *Runtime) GrantedWrapperSecrets(wrapper, prefix string) []string {
+	if runtime == nil {
+		return nil
+	}
+	snapshot := runtime.active.Load()
+	if snapshot == nil || snapshot.policy() == nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range snapshot.policy().WrapperSecrets {
+		if strings.HasPrefix(entry.Name, prefix) && slices.Contains(entry.Wrappers, wrapper) {
+			names = append(names, entry.Name)
+		}
+	}
+	return names
 }

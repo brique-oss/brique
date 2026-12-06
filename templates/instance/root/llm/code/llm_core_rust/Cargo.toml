@@ -16,5 +16,9 @@ path = "main.rs"
 
 [dependencies]
 brique-wrapper = { path = "../../../../wrapper/rust/lib" }
+genai = { version = "=0.7.7", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }

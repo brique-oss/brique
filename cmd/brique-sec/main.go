@@ -44,18 +44,27 @@ Usage: brique-sec [--root <instance root/ folder>] [--dir <machine directory>] <
 
   init --instance <id> [--solo | --strict --authority-public <key>]
   tls init --host <name or address>... [--addr <host:port>] [--days <n>] [--force]   (HTTPS certificate of this machine, and the outerCtx interface)
-  tls trust <certificate.pem>                                 (accept the certificate of a peer)
-  tls show                                                    (certificate of this machine, to give to peers)
-  key show                                                    (public keys of this instance, to give to peers)
+  tls inspect <certificate.pem|-> [--json]                     (show a peer certificate and its fingerprint; changes nothing)
+  tls trust <certificate.pem|-> [--fingerprint <sha256>]      (accept a peer certificate checked with tls inspect, or read PEM from stdin)
+  tls show [--json]                                           (certificate of this machine, to give to peers, and the accepted ones)
+  key show [--json]                                           (public keys of this instance, to give to peers)
+  key status
+  key prepare                                                 (prepare a replacement message key and show its public part)
+  key discard <prepared key id>
+  key activate <key id> [--reload]
+  key revoke <retained key id> [--reload]
+  key reload <installed generation>
+  overview [--json]                                           (principals, peers, rights, secrets, wrapper files and protections)
   principal add <id> --kind <instance|service|user> --key <public key>
   principal add local.<wrapper> --kind local        (restricted local component, no key)
   principal add local.ui --kind local               (restricted local browser authority, no key)
   principal add public.web --kind public            (public web visitor, no key)
   principal disable|enable|remove <id>
-  principal list
+  principal list [--json]
   grant add <principal> <read|write|create|call|define|control> <target>... [--except <target>]... [--actor <actor>]
   grant add <principal> call <target>... --as-owner local.<owner>   (the capacity runs with the rights of its owner)
-  peer add <principal> --audience <instance> --interface <adapter> --target <https url>
+  peer add <principal> --audience <instance> [--interface <adapter> --target <https url>]
+  peer update <principal> [current name] --audience <instance> [--interface <adapter> --target <https url>]
   peer remove <principal>
   peer list
   secret add <name>                                           (the value is read from standard input; replaces an existing value)
@@ -66,6 +75,7 @@ Usage: brique-sec [--root <instance root/ folder>] [--dir <machine directory>] <
   protect add <target>                                        (a caller with no admission may not run these capacities: /ctx/**, /ctx/capacity/<name>)
   protect remove <target>
   protect list
+  source path|digest
   wrapper-file install <wrapper> <name> <file>                (a JSON file the wrapper reads from its private directory)
   wrapper-file show <wrapper> <name>
   wrapper-file remove <wrapper> <name>
@@ -75,7 +85,7 @@ Usage: brique-sec [--root <instance root/ folder>] [--dir <machine directory>] <
   compile [--out <file>]
   simulate <principal> <verb> <target> [--actor <actor>]
   diff
-  apply [--reload] [--force] [--signed <file>]
+  apply [--reload] [--force] [--signed <file>] [--if-source <digest>]
   sign --key <authority key> --in <policy> --out <envelope>
   denials [--since <24h|7d|RFC 3339 date>] [--principal <id>] [--reason <code>] [--limit <n>]
   doctor [--root <instance directory>]
@@ -102,7 +112,7 @@ func (o options) one(name string) string {
 
 func (o options) has(name string) bool { _, ok := o.flags[name]; return ok }
 
-var booleanFlags = map[string]bool{"solo": true, "strict": true, "reload": true, "force": true, "help": true}
+var booleanFlags = map[string]bool{"solo": true, "strict": true, "reload": true, "force": true, "help": true, "json": true}
 
 // parse separates flags from positionals so flags may follow the arguments.
 func parse(args []string, valueFlags ...string) (options, error) {
@@ -141,11 +151,27 @@ func parse(args []string, valueFlags ...string) (options, error) {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "deployment-admin" {
+		if len(args) < 3 {
+			fmt.Fprintln(stderr, "brique-sec: deployment administration requires a mode and a command")
+			return 2
+		}
+		config, err := loadDeployedSecurity(args[1])
+		if err != nil {
+			fmt.Fprintf(stderr, "brique-sec: %v\n", err)
+			return 1
+		}
+		return runAdmin(args[2:], stdout, stderr, config)
+	}
+	return runAdmin(args, stdout, stderr, nil)
+}
+
+func runAdmin(args []string, stdout, stderr io.Writer, deployed *deployedSecurity) int {
 	fail := func(format string, values ...any) int {
 		fmt.Fprintf(stderr, "brique-sec : "+format+"\n", values...)
 		return 1
 	}
-	global, err := parse(args, "dir", "instance", "authority-public", "kind", "key", "except", "out", "in", "signed", "root", "since", "principal", "reason", "limit", "actor", "as-owner", "encryption", "depth", "name", "not-before", "audience", "interface", "target", "host", "addr", "days")
+	global, err := parse(args, "dir", "instance", "authority-public", "kind", "key", "except", "out", "in", "signed", "root", "since", "principal", "reason", "limit", "actor", "as-owner", "encryption", "depth", "name", "not-before", "audience", "interface", "target", "host", "addr", "days", "if-source", "description", "fingerprint")
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -156,10 +182,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if global.positional[0] == "sign" { // offline: needs no security directory
+	command := global.positional[0]
+	if deployed != nil {
+		if global.has("root") || global.has("dir") || command == "sign" ||
+			(deployed.mode == "provision") != (command == "init") {
+			return fail("command or path override unavailable in this deployment role")
+		}
+		global.flags["root"] = []string{deployed.root}
+		global.flags["dir"] = []string{deployed.machine}
+	}
+	if command == "sign" { // offline: needs no security directory
 		return signCommand(global, stdout, fail)
 	}
-	command := global.positional[0]
 	instanceRoot := global.one("root")
 	if instanceRoot != "" {
 		if instanceRoot, err = filepath.Abs(instanceRoot); err != nil {
@@ -199,12 +233,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dir.Carry = hostdir.CarriesGenerations(instanceRoot) || (command == "init" && global.has("strict"))
 	}
 	rest := global.positional[1:]
-	if command == "init" || command == "principal" || command == "grant" || command == "peer" || command == "secret" || command == "protect" || command == "wrapper-file" || command == "apply" || command == "tls" {
+	if command == "init" || command == "principal" || command == "grant" || command == "peer" || command == "secret" || command == "protect" || command == "wrapper-file" || command == "apply" || command == "tls" || command == "key" && len(rest) > 0 && rest[0] != "show" && rest[0] != "status" {
 		unlock, lockErr := dir.Lock()
 		if lockErr != nil {
 			return fail("administrative lock unavailable: %v", lockErr)
 		}
 		defer unlock()
+	}
+	if deployed != nil && deployed.mode != "provision" && command != "doctor" && command != "key" {
+		if err := dir.VerifyDeploymentKey(deployed.keyID); err != nil {
+			return fail("%v", err)
+		}
 	}
 
 	switch command {
@@ -231,7 +270,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	case "key":
-		return keyCommand(dir, rest, stdout, fail)
+		return keyCommand(dir, rest, global, deployed, stdout, fail)
+	case "overview":
+		return overviewCommand(dir, rest, global, stdout, fail)
 	case "tls":
 		return tlsCommand(dir, instanceRoot, rest, global, stdout, fail)
 	case "principal":
@@ -244,6 +285,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return secretCommand(dir, rest, stdout, stderr, fail)
 	case "protect":
 		return protectCommand(dir, rest, stdout, fail)
+	case "source":
+		if len(rest) != 1 {
+			return fail("usage: source path|digest")
+		}
+		switch rest[0] {
+		case "path":
+			fmt.Fprintln(stdout, dir.SourcePath())
+		case "digest":
+			digest, err := dir.SourceDigest()
+			if err != nil {
+				return fail("%v", err)
+			}
+			fmt.Fprintln(stdout, digest)
+		default:
+			return fail("usage: source path|digest")
+		}
 	case "wrapper-file":
 		return wrapperFileCommand(dir, rest, stdout, fail)
 	case "compile":
@@ -317,14 +374,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, change.String())
 		}
 	case "apply":
+		if deployed != nil && len(rest) != 0 {
+			return fail("apply does not accept positional arguments")
+		}
 		result, err := dir.Apply(secadmin.ApplyOptions{
-			Reload: global.has("reload"), Force: global.has("force"), SignedFile: global.one("signed"),
+			Reload: deployed == nil && global.has("reload"), Force: global.has("force"), SignedFile: global.one("signed"), SourceDigest: global.one("if-source"),
 		})
 		if err != nil {
 			return fail("%v", err)
 		}
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(stdout, "warning: %s\n", warning)
+		}
+		if deployed != nil {
+			if err := deployed.apply(result, stdout); err != nil {
+				return fail("%v", err)
+			}
+			return 0
 		}
 		if result.Unchanged {
 			fmt.Fprintf(stdout, "No change: generation %s is already up to date.\n", result.Generation)
@@ -354,6 +420,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if errors > 0 {
 			return 1
+		}
+	case "status":
+		if deployed == nil || len(rest) != 0 {
+			return fail("status is available through brique-admin security status")
+		}
+		if err := deployed.status(dir, stdout); err != nil {
+			return fail("%v", err)
 		}
 	default:
 		fmt.Fprint(stderr, usage)
@@ -395,16 +468,23 @@ func principalCommand(dir *secadmin.Dir, args []string, global options, stdout i
 			err = dir.PrincipalSetEncryption(rest[0], global.one("encryption"))
 		}
 	case "key":
-		if len(rest) < 2 || (rest[0] != "add" && rest[0] != "remove") {
-			return fail("usage: principal key add <id> <public key> [--not-before <RFC 3339 UTC date>]  |  principal key remove <id> <public key or identifier>")
-		}
 		if len(rest) != 3 {
-			return fail("usage: principal key %s <id> <key>", rest[0])
+			return fail("usage: principal key add|remove|revoke|describe <id> <key>")
 		}
-		if rest[0] == "add" {
+		switch rest[0] {
+		case "add":
 			err = dir.PrincipalKeyAdd(rest[1], rest[2], global.one("not-before"))
-		} else {
+		case "remove":
 			err = dir.PrincipalKeyRemove(rest[1], rest[2])
+		case "revoke":
+			err = dir.PrincipalKeyRevoke(rest[1], rest[2])
+		case "describe":
+			if !global.has("description") {
+				return fail("usage: principal key describe <id> <key> --description <text>")
+			}
+			err = dir.PrincipalKeyDescribe(rest[1], rest[2], global.one("description"))
+		default:
+			return fail("unknown principal key action: %s", rest[0])
 		}
 	case "limits":
 		if len(rest) < 2 || len(rest) > 3 {
@@ -444,6 +524,23 @@ func principalCommand(dir *secadmin.Dir, args []string, global options, stdout i
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
+		if global.has("json") {
+			type principalSummary struct {
+				ID          string `json:"id"`
+				Kind        string `json:"kind"`
+				Disabled    bool   `json:"disabled"`
+				Permissions int    `json:"permissions"`
+			}
+			principals := make([]principalSummary, 0, len(ids))
+			for _, id := range ids {
+				p := src.Principals[id]
+				principals = append(principals, principalSummary{ID: id, Kind: p.Kind, Disabled: p.Disabled, Permissions: len(p.Grants)})
+			}
+			if err := json.NewEncoder(stdout).Encode(principals); err != nil {
+				return fail("%v", err)
+			}
+			return 0
+		}
 		for _, id := range ids {
 			p := src.Principals[id]
 			state := "active"
@@ -637,13 +734,77 @@ func formatDenial(r audit.Record) string {
 // peerCommand edits the outbound peers that the next generation carries.
 // keyCommand prints the public keys of this instance: what to give to a peer so that it can
 // register this instance with "principal add --key".
-func keyCommand(dir *secadmin.Dir, args []string, stdout io.Writer, fail func(string, ...any) int) int {
+func keyCommand(dir *secadmin.Dir, args []string, global options, deployed *deployedSecurity, stdout io.Writer, fail func(string, ...any) int) int {
+	// A deployment rotates its key like any instance with a local policy authority, except that it pins the active
+	// key in deployment.json: activating a key is the deployment identity procedure, which stops the instance and
+	// runs this offline before recording the new pin (engine/README.md, "Rotating the signing key of a deployed
+	// instance").
+	managed := true
+	if deployed != nil && len(args) == 2 && args[0] == "activate" && deployed.mode != "offline" {
+		return fail("this deployment pins its message key; activate it with its deployment identity procedure: ./admin identity activate %s", args[1])
+	}
+	if len(args) == 1 && args[0] == "status" {
+		status, err := dir.MessageKeys(managed)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if err := json.NewEncoder(stdout).Encode(status); err != nil {
+			return fail("%v", err)
+		}
+		return 0
+	}
 	if len(args) != 1 || args[0] != "show" {
-		return fail("usage: key show")
+		if !managed {
+			return fail("this deployment pins its message key; use its deployment identity procedure")
+		}
+		switch {
+		case len(args) == 1 && args[0] == "prepare":
+			key, err := dir.PrepareMessageKey()
+			if err != nil {
+				return fail("%v", err)
+			}
+			fmt.Fprintf(stdout, "Replacement prepared: %s\nPublic key: %s\nRegister it on the remote instances before activating it here.\n", key.ID, key.PublicKey)
+		case len(args) == 2 && args[0] == "discard":
+			if err := dir.DiscardPreparedMessageKey(args[1]); err != nil {
+				return fail("%v", err)
+			}
+			fmt.Fprintln(stdout, "Prepared key discarded.")
+		case len(args) == 2 && (args[0] == "activate" || args[0] == "revoke"):
+			result, err := dir.ChangeMessageKey(args[1], args[0] == "revoke", global.has("reload") && deployed == nil)
+			if err != nil {
+				return fail("%v", err)
+			}
+			fmt.Fprintf(stdout, "Generation %s installed.\n", result.Generation)
+			// A deployment adopts a generation through its activation request, like apply: now when its engine runs,
+			// at its next start otherwise. Without it, a restart would keep the previous key.
+			if deployed != nil {
+				if err := deployed.apply(result, stdout); err != nil {
+					return fail("%v", err)
+				}
+				return 0
+			}
+			if global.has("reload") {
+				fmt.Fprintf(stdout, "Reload: %s\n", result.ReloadNote)
+			}
+		case len(args) == 2 && args[0] == "reload":
+			note, err := dir.ReloadMessageKeys(args[1])
+			if err != nil {
+				return fail("%v", err)
+			}
+			fmt.Fprintln(stdout, note)
+		default:
+			return fail("usage: key show|status|prepare|discard|activate|revoke|reload")
+		}
+		return 0
 	}
 	identity, err := dir.Identity()
 	if err != nil {
 		return fail("%v", err)
+	}
+	if global.has("json") {
+		encoded, _ := json.Marshal(identity)
+		fmt.Fprintln(stdout, string(encoded))
+		return 0
 	}
 	fmt.Fprintf(stdout, "Instance: %s\n\n", identity.InstanceID)
 	fmt.Fprintln(stdout, "Instance signing key (the one peers verify)")
@@ -675,14 +836,29 @@ func peerCommand(dir *secadmin.Dir, args []string, global options, stdout io.Wri
 			fmt.Fprintf(stdout, "Machine %s added to peer %s. Apply with apply.\n", global.one("name"), rest[0])
 			return 0
 		}
-		if len(rest) != 1 || global.one("audience") == "" || global.one("interface") == "" || global.one("target") == "" {
-			return fail("usage: peer add <principal> --audience <instance> --interface <adapter> --target <https url>")
+		if len(rest) != 1 || global.one("audience") == "" || (global.one("interface") == "") != (global.one("target") == "") {
+			return fail("usage: peer add <principal> --audience <instance> [--interface <adapter> --target <https url>]")
 		}
 		if err := dir.PeerAdd(securityruntime.Peer{PrincipalID: rest[0], AudienceInstanceID: global.one("audience"),
 			Interface: global.one("interface"), Target: global.one("target")}); err != nil {
 			return fail("%v", err)
 		}
 		fmt.Fprintf(stdout, "Peer %s added. Apply with apply: a new generation will carry it.\n", rest[0])
+	case "update":
+		audience, iface, target, name := global.one("audience"), global.one("interface"), global.one("target"), global.one("name")
+		keys := global.flags["key"]
+		if len(rest) < 1 || len(rest) > 2 || audience == "" || (iface == "") != (target == "") ||
+			(name != "") != (len(keys) != 0) || (name != "" && target == "") || (len(rest) == 2 && name == "") {
+			return fail("usage: peer update <principal> [current name] --audience <instance> [--interface <adapter> --target <https url> [--name <name> --key <key> ...]]")
+		}
+		currentName := ""
+		if len(rest) == 2 {
+			currentName = rest[1]
+		}
+		if err := dir.PeerUpdate(rest[0], currentName, audience, iface, name, target, keys); err != nil {
+			return fail("%v", err)
+		}
+		fmt.Fprintf(stdout, "Destination for %s updated. Apply with apply.\n", rest[0])
 	case "remove":
 		if len(rest) != 1 {
 			return fail("usage: peer remove <principal> [--name <machine>]")
@@ -704,13 +880,19 @@ func peerCommand(dir *secadmin.Dir, args []string, global options, stdout io.Wri
 			return fail("%v", err)
 		}
 		for _, peer := range peers {
+			if peer.Interface == "" {
+				fmt.Fprintf(stdout, "%s  audience=%s  file only\n", peer.PrincipalID, peer.AudienceInstanceID)
+				continue
+			}
 			if len(peer.Endpoints) == 0 {
 				fmt.Fprintf(stdout, "%s  audience=%s  interface=%s  %s\n", peer.PrincipalID, peer.AudienceInstanceID, peer.Interface, peer.Target)
 				continue
 			}
 			fmt.Fprintf(stdout, "%s  audience=%s  interface=%s\n", peer.PrincipalID, peer.AudienceInstanceID, peer.Interface)
 			for _, endpoint := range peer.Endpoints {
-				fmt.Fprintf(stdout, "  %-12s %s  keys: %s\n", endpoint.Name, endpoint.Target, strings.Join(endpoint.KeyIDs, ", "))
+				route := peer.ForEndpoint(endpoint)
+				fmt.Fprintf(stdout, "  %-12s %s  audience=%s  interface=%s  keys: %s\n", endpoint.Name, endpoint.Target,
+					route.AudienceInstanceID, route.Interface, strings.Join(endpoint.KeyIDs, ", "))
 			}
 		}
 	default:
@@ -724,7 +906,7 @@ func peerCommand(dir *secadmin.Dir, args []string, global options, stdout io.Wri
 // directory; only the certificate is given away.
 func tlsCommand(dir *secadmin.Dir, instanceRoot string, args []string, global options, stdout io.Writer, fail func(string, ...any) int) int {
 	if len(args) == 0 {
-		return fail("usage: tls init|trust|show")
+		return fail("usage: tls init|inspect|trust|show")
 	}
 	show := func(info *secadmin.TLSInfo) {
 		fmt.Fprintf(stdout, "Certificate        : %s\n", info.CertPath)
@@ -762,17 +944,64 @@ func tlsCommand(dir *secadmin.Dir, instanceRoot string, args []string, global op
 		} else {
 			fmt.Fprintln(stdout, "Add an \"outerCtx\" HTTPS interface to context.json by hand (SECURITY.md §11.3).")
 		}
-		fmt.Fprintf(stdout, "To give to your peers: %s; they accept it with: brique-sec tls trust <file>\n", info.CertPath)
+		fmt.Fprintf(stdout, "To give to your peers: %s; they check it with: brique-sec tls inspect <file>, then accept it with tls trust <file> --fingerprint <sha256>\n", info.CertPath)
+	case "inspect":
+		if len(args) != 2 {
+			return fail("usage: tls inspect <certificate.pem|-> [--json]")
+		}
+		input := stdin
+		if args[1] != "-" {
+			file, err := os.Open(args[1])
+			if err != nil {
+				return fail("cannot read the certificate file %q: %v", args[1], err)
+			}
+			defer file.Close()
+			input = file
+		}
+		certificates, err := secadmin.TLSInspect(input)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if global.has("json") {
+			encoded, _ := json.Marshal(map[string]any{"certificates": certificates})
+			fmt.Fprintln(stdout, string(encoded))
+			return 0
+		}
+		for _, certificate := range certificates {
+			fmt.Fprintf(stdout, "Subject            : %s\n", certificate.Subject)
+			fmt.Fprintf(stdout, "Names and addresses: %s\n", strings.Join(certificate.Hosts, ", "))
+			fmt.Fprintf(stdout, "Valid              : %s to %s\n", certificate.NotBefore.Format("2006-01-02"), certificate.NotAfter.Format("2006-01-02"))
+			fmt.Fprintf(stdout, "SHA-256 fingerprint: %s\n", certificate.Fingerprint)
+			if certificate.Problem != "" {
+				fmt.Fprintf(stdout, "Cannot be trusted  : %s\n", certificate.Problem)
+			}
+		}
+		fmt.Fprintln(stdout, "Compare the fingerprint with the one the peer's operator reads with tls show, then: tls trust <file> --fingerprint <sha256>")
 	case "trust":
 		if len(args) != 2 {
-			return fail("usage: tls trust <certificate.pem>")
+			return fail("usage: tls trust <certificate.pem|-> [--fingerprint <sha256>]")
 		}
-		added, err := dir.TLSTrust(args[1])
+		var added int
+		var err error
+		if args[1] == "-" {
+			added, err = dir.TLSTrustFrom(stdin, global.one("fingerprint"))
+		} else {
+			added, err = dir.TLSTrust(args[1], global.one("fingerprint"))
+		}
 		if err != nil {
 			return fail("%v", err)
 		}
 		fmt.Fprintf(stdout, "%d certificate(s) added to the accepted certificates (picked up without restart).\n", added)
 	case "show":
+		if global.has("json") {
+			status, err := dir.TLSState()
+			if err != nil {
+				return fail("%v", err)
+			}
+			encoded, _ := json.Marshal(status)
+			fmt.Fprintln(stdout, string(encoded))
+			return 0
+		}
 		info, err := dir.TLSShow()
 		if err != nil {
 			return fail("%v", err)
@@ -780,7 +1009,7 @@ func tlsCommand(dir *secadmin.Dir, instanceRoot string, args []string, global op
 		show(info)
 		fmt.Fprintf(stdout, "Accepted peer certificates: %d\n", info.Trusted)
 	default:
-		return fail("usage: tls init|trust|show")
+		return fail("usage: tls init|inspect|trust|show")
 	}
 	return 0
 }
