@@ -217,7 +217,7 @@ func (l *ReflexiveLoop) finalizeExternalResponse(msg *circulation.Message) {
 		}
 		item := items[nextItem]
 		nextItem++
-		if m, isMap := item.(map[string]any); isMap && refusal.CanonicalizeItem(m) {
+		if m, isMap := item.(map[string]any); isMap && (refusal.CanonicalizeItem(m) || refusal.ScrubItem(m)) {
 			changed = true
 		}
 		merged = append(merged, item)

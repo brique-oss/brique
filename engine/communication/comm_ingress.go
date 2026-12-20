@@ -116,7 +116,7 @@ func (l *CommLoop) routeIngress(msg circulation.Message, endpoint string, ifacen
 	}
 	if wrapperName, delegated := delivery.ExternalWrapperDispatch(); delegated {
 		l.sendToTrace(msg, circulation.ValueTraceCommIngress, "", "")
-		l.routeExternalWrapperDispatch(delivery, wrapperName)
+		l.routeExternalWrapperDispatch(delivery, wrapperName, true)
 		return
 	}
 	if hasExternalAuthority(delivery) && l.isScatteredIntention(&msg) {
@@ -231,407 +231,402 @@ func (l *CommLoop) routeIngressLocal(msg circulation.Message, endpoint string, i
 			"unprotected external ingress is disabled outside the root security membrane")
 		return
 	}
-	// Stamp the UI origin before validating the message family so a malformed
-	// awaited request can still receive its correlated error on the interface
-	// that submitted it.
-	if endpoint == EndpointUI && !hasExternalAuthority(source...) {
-		stampFromUIContext(&msg, ifacename)
-	}
-
-	t := msgType(&msg)
-	if t == "" {
-		l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidMsgType, "missing message type")
-		l.sendInvalidMessageTypeAck(&msg)
+	in := &localIngress{l: l, msg: msg, endpoint: endpoint, ifacename: ifacename, source: source}
+	if !in.normalize() {
 		return
 	}
-
-	toCtx := string(msgToContext(&msg))
-
-	// UI defaulting: if UI does not provide an explicit destination,
-	// treat it as targeting the owning context.
-	if endpoint == EndpointUI && strings.TrimSpace(toCtx) == "" {
-		switch msg.Kind {
-		case circulation.ValueKindIntention:
-			msg.Intention.To.Context = circulation.ContextID(l.frame.CtxId)
-		case circulation.ValueKindResponse:
-			msg.Response.To.Context = circulation.ContextID(l.frame.CtxId)
+	switch endpoint {
+	case EndpointInnerCtx:
+		if in.fromInnerContext() {
+			return
 		}
-		toCtx = string(msgToContext(&msg))
-	}
-
-	// Canonicalize internal absolute ids to always start with '/'.
-	// (Do not touch @... addresses.)
-	if strings.TrimSpace(toCtx) != "" && toCtx[0] != '@' {
-		canon := canonicalInternalCtxID(toCtx)
-		if canon != toCtx {
-			switch msg.Kind {
-			case circulation.ValueKindIntention:
-				msg.Intention.To.Context = circulation.ContextID(canon)
-			case circulation.ValueKindResponse:
-				msg.Response.To.Context = circulation.ContextID(canon)
-			}
-			toCtx = canon
+	case EndpointUI:
+		if in.fromUI() {
+			return
+		}
+	case EndpointWrapper:
+		if in.fromWrapper() {
+			return
 		}
 	}
-	originProjected := false
-	if strings.HasPrefix(toCtx, "@") && hasExternalAuthority(source...) {
-		released, sent := l.releaseGrantedEgress(msg, toCtx, source[0])
-		if !sent {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto,
-				"externally authorized delivery cannot cross a physical interface without a dedicated adapter")
-			l.refuseExternalEgress(msg, source[0])
-			return
-		}
-		source = []junction.Delivery{released} // it leaves as an egress of the instance (SECURITY.md §3.11)
-		originProjected = true                 // the restricted admission already placed its origin in instance space
-	}
-
-	// -------- helpers (factorized) --------
-
-	resolveUIOwner := func(uiName string) (shared.ContextAddr, bool) {
-		if uiName == "" || l.frame.CtxCommReg == nil {
-			return "", false
-		}
-		scope := shared.ContextAddr(msgFromContext(&msg))
-		if scope != "" {
-			ownerID, ok := l.frame.CtxCommReg.ResolveUIInScope(uiName, scope)
-			if ok && ownerID != "" {
-				return ownerID, true
-			}
-		}
-		ownerID, ok := l.frame.CtxCommReg.ResolveUI(uiName)
-		return ownerID, ok && ownerID != ""
-	}
-
-	// Helper: handle any @... destination (interface address).
-	// - only @ui_<name> and @ext_<pubkey> are valid ingress interface targets here.
-	// - @wrapper_* is PRIVILEGED and handled above (boundary-only, innerCtx-only).
-	handleAtAddress := func(fromEndpoint string) {
-		tag, _, ok := parseAtAddress(toCtx)
-		if !ok {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, "invalid @ address")
-			return
-		}
-
-		// wrapper transport is privileged; do not accept here.
-		if strings.HasPrefix(tag, "wrapper_") {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName,
-				fmt.Sprintf("wrapper transport forbidden at ingress local: %s", toCtx))
-			return
-		}
-
-		// external destination -> root boundary
-		if strings.HasPrefix(tag, "ext_") {
-			if fromEndpoint == EndpointInnerCtx {
-				l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid ext_ ingress on local context: %s", toCtx))
-				return
-			}
-			l.forwardToRoot(msg, source...)
-			return
-		}
-
-		// internal UI destination -> enforce ownership
-		if strings.HasPrefix(tag, "ui_") {
-			uiName := strings.TrimPrefix(tag, "ui_")
-			if uiName == "" {
-				l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, "ui name empty")
-				return
-			}
-			ownerID, ok := resolveUIOwner(uiName)
-			if !ok {
-				if fromEndpoint == EndpointWrapper && !shared.IsRootContext(l.frame.CtxId) {
-					l.forwardToRoot(msg, source...)
-					return
-				}
-				// no registry info => drop (do not assume ownership)
-				l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, fmt.Sprintf("unknown ui name: %s", uiName))
-				return
-			}
-			if shared.ContextAddr(l.frame.CtxId) != ownerID {
-				if fromEndpoint == EndpointInnerCtx {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid ui ingress: expected owner %s, got %s (to=%s)",
-						ownerID, shared.ContextAddr(l.frame.CtxId), toCtx))
-					return
-				}
-				if fromEndpoint == EndpointWrapper && !shared.IsRootContext(l.frame.CtxId) {
-					l.forwardToRoot(msg, source...)
-					return
-				}
-				l.forwardToContext(ownerID, msg, source...)
-				return
-			}
-			// we own it: relay directly to iface (no stamping)
-			l.sendToIface(uiName, msg)
-			return
-		}
-
-		// any other @tag is invalid at ingress local
-		l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid @ destination in ingress local: %s", toCtx))
-	}
-
-	// --------------------------------------
-	// 2) Messages coming from another context (EndpointInnerCtx)
-	// --------------------------------------
-	if endpoint == EndpointInnerCtx {
-		// Only families may EMIT "@wrapper_*" on egress. Therefore:
-		// - UI / outerCtx MUST NOT inject "@wrapper_*" at ingress.
-		// - InnerCtx may carry "@wrapper_*" ONLY as a boundary forwarding step,
-		//   and ONLY the correct boundary context may deliver it to the wrapper iface.
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			tag, _, ok := parseAtAddress(toCtx)
-			if ok && strings.HasPrefix(tag, "wrapper_") {
-				// Only accept delivery to wrapper iface when message arrived from innerCtx,
-				// and ONLY if this context is the registered boundary for that wrapper.
-				if endpoint != EndpointInnerCtx {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidEndPoint,
-						fmt.Sprintf("wrapper transport forbidden from endpoint=%s (to=%s)", endpoint, toCtx))
-					return
-				}
-				wrapperName := strings.TrimPrefix(tag, "wrapper_")
-				if wrapperName == "" || l.frame.CtxCommReg == nil {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName,
-						fmt.Sprintf("invalid wrapper transport destination: %s", toCtx))
-					return
-				}
-				boundaryID, ok := l.frame.CtxCommReg.ResolveWrapperBoundary(wrapperName)
-				if !ok || boundaryID == "" {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName,
-						fmt.Sprintf("wrapper boundary not found: %s", wrapperName))
-					return
-				}
-				if shared.ContextAddr(l.frame.CtxId) != boundaryID {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName,
-						fmt.Sprintf("invalid wrapper transport ingress: expected boundary %s, got %s (wrapper=%s, to=%s)",
-							boundaryID, shared.ContextAddr(l.frame.CtxId), wrapperName, toCtx))
-					return
-				}
-				// Only a `user`-type intention (a capacity call whose owning
-				// capacity may live in a different context than this wrapper's
-				// owner) can need readiness enforcement here. Responses, and
-				// intentions of any other family type (matter, etc., which
-				// never go through Execution's capacity registry), are
-				// delivered straight to the iface as before: the destination
-				// wrapper is either already alive (a response always targets
-				// the wrapper that emitted the original call) or readiness is
-				// not this ingress path's concern for that family.
-				if msg.Kind != circulation.ValueKindIntention || msg.Intention.To.Type != circulation.ValueTypeUser {
-					_ = l.sendToIface(wrapperName, msg)
-					return
-				}
-
-				// This context is the wrapper's owning boundary. Whether the
-				// wrapper process is already running (readiness enforced on a
-				// prior local call) or not (first call comes from a remote
-				// context whose own resolveIn skips local readiness for a
-				// wrapper it does not own) cannot be assumed here. The
-				// to.context is left untouched (still "@wrapper_<name>:/<rel>"):
-				// Execution's runUserJob recognizes this wrapper-transport form
-				// on a `user` intention and treats it purely as a
-				// readiness-then-relay case — it does NOT attempt to resolve a
-				// local capacity for it, since the capacity backing this call
-				// may be declared in a different context than the one owning
-				// this wrapper (that resolution already happened, correctly,
-				// in the caller's own Execution loop).
-				execCh, ok := l.frame.LookupFamily(shared.FamilyExecution)
-				if !ok || execCh == nil {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName,
-						fmt.Sprintf("execution family unavailable for wrapper delivery: %s", wrapperName))
-					return
-				}
-				delivery, err := l.deliveryForMessage(msg, source...)
-				if err != nil {
-					l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto, err.Error())
-					return
-				}
-				select {
-				case execCh <- delivery:
-				case <-l.done:
-				}
-				return
-			}
-		}
-		// InnerCtx may carry @ui_<name> ONLY if it is already routed to the owning context.
-
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			handleAtAddress(endpoint)
-			return
-		}
-
-		// Otherwise: message is for this context -> continue below (control/user/family).
-	}
-
-	// --------------------------------------
-	// 3) Messages coming from a UI interface (EndpointUI)
-	// --------------------------------------
-	if endpoint == EndpointUI {
-		// UI may target @ui_<name> or @ext_<pubkey>
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			handleAtAddress(endpoint)
-			return
-		}
-
-		// UI may target another internal context: forward.
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			// continue; it will go to exec/family below
-		} else if toCtx != "" && shared.ContextAddr(toCtx) != shared.ContextAddr(l.frame.CtxId) {
-			l.forwardToContext(shared.ContextAddr(toCtx), msg, source...)
-			return
-		}
-
-		// Otherwise: for this context -> continue below.
-	}
-
-	// --------------------------------------
-	// 4) Messages coming from a wrapper interface (EndpointWrapper)
-	// --------------------------------------
-	if endpoint == EndpointWrapper {
-		// Project wrapper-local origin into instance space by prepending boundary ctx_id to from.context.
-		if !hasExternalAuthority(source...) && !originProjected {
-			switch msg.Kind {
-			case circulation.ValueKindIntention:
-				// Wrapper Ready Message
-				if msg.Intention.To.Type == circulation.ValueTypeExecution && string(msg.Intention.To.Context) == l.frame.CtxId {
-					msg.Intention.From.Context = circulation.ContextID("@wrapper_" + ifacename)
-				} else {
-					if msg.Intention.From.Context == "" {
-						msg.Intention.From.Context = circulation.ContextID(l.frame.CtxId)
-					} else {
-						msg.Intention.From.Context = circulation.ContextID(l.frame.CtxId + "/" + string(msg.Intention.From.Context))
-					}
-				}
-			case circulation.ValueKindResponse:
-				if msg.Response.From.Context == "" {
-					msg.Response.From.Context = circulation.ContextID(l.frame.CtxId)
-				} else {
-					msg.Response.From.Context = circulation.ContextID(l.frame.CtxId + "/" + string(msg.Response.From.Context))
-				}
-			}
-		}
-
-		// Wrapper may target @ui_<name> or @ext_<pubkey>
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			tag, _, ok := parseAtAddress(toCtx)
-			if ok && strings.HasPrefix(tag, "ui_") && !shared.IsRootContext(l.frame.CtxId) {
-				uiName := strings.TrimPrefix(tag, "ui_")
-				if ownerID, ok := resolveUIOwner(uiName); ok && shared.ContextAddr(l.frame.CtxId) != ownerID {
-					l.forwardToContext(ownerID, msg, source...)
-					return
-				} else if !ok {
-					l.forwardToRoot(msg, source...)
-					return
-				}
-			}
-			l.routeEgressLocal(msg, source...)
-			return
-		}
-
-		// Wrapper may target an internal context: forward.
-		// If we are now targeting an interface address (@...), do NOT forward as ctx_id.
-		if len(toCtx) > 0 && toCtx[0] == '@' {
-			// continue; it will go to exec/family below
-		} else if toCtx != "" && shared.ContextAddr(toCtx) != shared.ContextAddr(l.frame.CtxId) {
-			l.forwardToContext(shared.ContextAddr(toCtx), msg, source...)
-			return
-		}
-
-		// Otherwise: for this boundary context -> continue below.
-	}
-
 	// Interface-addressed messages must not fall through to user execution.
 	// Some transports can enter with a non-specialized endpoint string while
 	// still carrying a valid @ui_ or @ext_ destination.
-	if len(toCtx) > 0 && toCtx[0] == '@' {
-		if msg.Kind == circulation.ValueKindResponse && msg.Response.Identity.Kind == "wrapper" && msg.Response.From.Context == "" {
-			msg.Response.From.Context = circulation.ContextID(l.frame.CtxId)
+	if in.atAddress() {
+		if in.msg.Kind == circulation.ValueKindResponse && in.msg.Response.Identity.Kind == "wrapper" && in.msg.Response.From.Context == "" {
+			in.msg.Response.From.Context = circulation.ContextID(l.frame.CtxId)
 		}
-		handleAtAddress(endpoint)
+		in.handleAtAddress()
 		return
 	}
+	switch in.t {
+	case circulation.ValueTypeControl:
+		in.dispatchControl()
+	case circulation.ValueTypeUser:
+		in.dispatchUser()
+	default:
+		in.dispatchFamily()
+	}
+}
 
-	// --------------------------------------
-	// Control messages
-	// --------------------------------------
-	if t == circulation.ValueTypeControl {
-		// Accept control from UI or wrapper endpoints directly, or from inner-context
-		// forwarding when the original source is a UI (from.context starts with "@ui_")
-		// or a wrapper (identity.kind == "wrapper", e.g. a wrapper boundary context
-		// forwarding a control intention on behalf of its own wrapper to a different
-		// target context, as MCP does for context.start/context.restart).
-		// outerCtx (cross-instance) remains refused: another Brique instance must not
-		// be able to start/restart/stop contexts on this one.
-		fromCtx := ""
-		fromWrapper := false
-		if msg.Kind == circulation.ValueKindIntention {
-			fromCtx = string(msg.Intention.From.Context)
-			fromWrapper = msg.Intention.Identity.Kind == "wrapper"
-		}
-		fromUI := strings.HasPrefix(fromCtx, "@ui_")
-		allowedDirect := endpoint == EndpointUI || endpoint == EndpointWrapper
-		if !allowedDirect && !(endpoint == EndpointInnerCtx && (fromUI || fromWrapper)) {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidEndPoint, fmt.Sprintf("invalid endpoint for control message: %s", endpoint))
-			return
-		}
-		if l.frame.CtrlIn == nil {
-			return
-		}
-		delivery, err := l.deliveryForMessage(msg, source...)
-		if err != nil {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto, err.Error())
-			return
-		}
-		select {
-		case l.frame.CtrlIn <- delivery:
-			return
-		case <-l.done:
-			return
+// localIngress is one message entering a context through routeIngressLocal: the
+// message as it is normalized, where it came from, its type and destination.
+type localIngress struct {
+	l               *CommLoop
+	msg             circulation.Message
+	endpoint        string
+	ifacename       string
+	source          []junction.Delivery
+	t               string
+	toCtx           string
+	originProjected bool
+}
+
+func (in *localIngress) reject(reason, text string) {
+	in.l.sendToTrace(in.msg, circulation.ValueTraceCommReject, reason, text)
+}
+
+func (in *localIngress) atAddress() bool { return len(in.toCtx) > 0 && in.toCtx[0] == '@' }
+
+func (in *localIngress) setToContext(ctx string) {
+	switch in.msg.Kind {
+	case circulation.ValueKindIntention:
+		in.msg.Intention.To.Context = circulation.ContextID(ctx)
+	case circulation.ValueKindResponse:
+		in.msg.Response.To.Context = circulation.ContextID(ctx)
+	}
+	in.toCtx = string(msgToContext(&in.msg))
+}
+
+// normalize stamps the UI origin, checks the type, gives a UI message without
+// destination its owning context, canonicalizes an internal destination, and
+// releases a granted external egress. It reports false when the message stops.
+func (in *localIngress) normalize() bool {
+	l := in.l
+	// Stamp the UI origin before validating the message family so a malformed
+	// awaited request can still receive its correlated error on the interface
+	// that submitted it.
+	if in.endpoint == EndpointUI && !hasExternalAuthority(in.source...) {
+		stampFromUIContext(&in.msg, in.ifacename)
+	}
+	in.t = msgType(&in.msg)
+	if in.t == "" {
+		in.reject(circulation.ValueReasonInvalidMsgType, "missing message type")
+		l.sendInvalidMessageTypeAck(&in.msg)
+		return false
+	}
+	in.toCtx = string(msgToContext(&in.msg))
+	// UI defaulting: if UI does not provide an explicit destination,
+	// treat it as targeting the owning context.
+	if in.endpoint == EndpointUI && strings.TrimSpace(in.toCtx) == "" {
+		in.setToContext(l.frame.CtxId)
+	}
+	// Canonicalize internal absolute ids to always start with '/'.
+	// (Do not touch @... addresses.)
+	if strings.TrimSpace(in.toCtx) != "" && in.toCtx[0] != '@' {
+		if canon := canonicalInternalCtxID(in.toCtx); canon != in.toCtx {
+			in.setToContext(canon)
 		}
 	}
+	if in.atAddress() && hasExternalAuthority(in.source...) {
+		released, sent := l.releaseGrantedEgress(in.msg, in.toCtx, in.source[0])
+		if !sent {
+			in.reject(circulation.ValueReasonInvalidCrypto,
+				"externally authorized delivery cannot cross a physical interface without a dedicated adapter")
+			l.refuseExternalEgress(in.msg, in.source[0])
+			return false
+		}
+		in.source = []junction.Delivery{released} // it leaves as an egress of the instance (SECURITY.md §3.11)
+		in.originProjected = true                 // the restricted admission already placed its origin in instance space
+	}
+	return true
+}
 
-	// --------------------------------------
-	// User messages -> execution family
-	// --------------------------------------
-	if t == circulation.ValueTypeUser {
-		if l.frame != nil && shared.IsRootContext(l.frame.CtxId) {
-			// The root declares no user capacity: the call is answered as one to an unknown
-			// capacity, as a child context would, so that its sender does not wait for its timeout.
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCapacityType, "no user capacity available in root")
-			l.answerIntentionError(msg, circulation.ValueCodeInvalid, circulation.ValueReasonUnknownCap, "capacity is unknown")
-			return
-		}
-		execCh, ok := l.frame.LookupFamily(shared.FamilyExecution)
-		if !ok || execCh == nil {
-			return
-		}
-		delivery, err := l.deliveryForMessage(msg, source...)
-		if err != nil {
-			l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto, err.Error())
-			return
-		}
-		select {
-		case execCh <- delivery:
-			return
-		case <-l.done:
-			return
+func (in *localIngress) resolveUIOwner(uiName string) (shared.ContextAddr, bool) {
+	l := in.l
+	if uiName == "" || l.frame.CtxCommReg == nil {
+		return "", false
+	}
+	if scope := shared.ContextAddr(msgFromContext(&in.msg)); scope != "" {
+		ownerID, ok := l.frame.CtxCommReg.ResolveUIInScope(uiName, scope)
+		if ok && ownerID != "" {
+			return ownerID, true
 		}
 	}
+	ownerID, ok := l.frame.CtxCommReg.ResolveUI(uiName)
+	return ownerID, ok && ownerID != ""
+}
 
-	// --------------------------------------
-	// Family messages
-	// --------------------------------------
-	famCh, ok := l.frame.LookupFamily(shared.FamilyName(t))
-	if !ok || famCh == nil {
+// handleAtAddress routes an @... destination (interface address): only
+// @ui_<name> and @ext_<pubkey> are valid ingress interface targets here;
+// @wrapper_* is privileged and handled by fromInnerContext (boundary only).
+func (in *localIngress) handleAtAddress() {
+	l := in.l
+	tag, _, ok := parseAtAddress(in.toCtx)
+	switch {
+	case !ok:
+		in.reject(circulation.ValueReasonInvalidToContextName, "invalid @ address")
+	case strings.HasPrefix(tag, "wrapper_"):
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("wrapper transport forbidden at ingress local: %s", in.toCtx))
+	case strings.HasPrefix(tag, "ext_"):
+		// external destination -> root boundary
+		if in.endpoint == EndpointInnerCtx {
+			in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid ext_ ingress on local context: %s", in.toCtx))
+			return
+		}
+		l.forwardToRoot(in.msg, in.source...)
+	case strings.HasPrefix(tag, "ui_"):
+		in.toUI(strings.TrimPrefix(tag, "ui_"))
+	default:
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid @ destination in ingress local: %s", in.toCtx))
+	}
+}
+
+// toUI delivers to an internal UI, enforcing its ownership.
+func (in *localIngress) toUI(uiName string) {
+	l := in.l
+	if uiName == "" {
+		in.reject(circulation.ValueReasonInvalidToContextName, "ui name empty")
 		return
 	}
-	delivery, err := l.deliveryForMessage(msg, source...)
+	fromNonRootWrapper := in.endpoint == EndpointWrapper && !shared.IsRootContext(l.frame.CtxId)
+	ownerID, ok := in.resolveUIOwner(uiName)
+	if !ok {
+		if fromNonRootWrapper {
+			l.forwardToRoot(in.msg, in.source...)
+			return
+		}
+		// no registry info => drop (do not assume ownership)
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("unknown ui name: %s", uiName))
+		return
+	}
+	if shared.ContextAddr(l.frame.CtxId) != ownerID {
+		switch {
+		case in.endpoint == EndpointInnerCtx:
+			in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid ui ingress: expected owner %s, got %s (to=%s)",
+				ownerID, shared.ContextAddr(l.frame.CtxId), in.toCtx))
+		case fromNonRootWrapper:
+			l.forwardToRoot(in.msg, in.source...)
+		default:
+			l.forwardToContext(ownerID, in.msg, in.source...)
+		}
+		return
+	}
+	// we own it: relay directly to iface (no stamping)
+	l.sendToIface(uiName, in.msg)
+}
+
+// fromInnerContext handles a message from another context. Only families may
+// emit "@wrapper_*" on egress: an inner context may carry it only as a boundary
+// forwarding step, delivered by the wrapper's boundary context. It reports true
+// when the message was handled.
+func (in *localIngress) fromInnerContext() bool {
+	if !in.atAddress() {
+		return false // for this context: control/user/family below
+	}
+	if tag, _, ok := parseAtAddress(in.toCtx); ok && strings.HasPrefix(tag, "wrapper_") {
+		in.toWrapperTransport(strings.TrimPrefix(tag, "wrapper_"))
+		return true
+	}
+	// InnerCtx may carry @ui_<name> ONLY if it is already routed to the owning context.
+	in.handleAtAddress()
+	return true
+}
+
+// toWrapperTransport delivers a message to a wrapper of which this context is
+// the boundary.
+func (in *localIngress) toWrapperTransport(wrapperName string) {
+	l := in.l
+	if wrapperName == "" || l.frame.CtxCommReg == nil {
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("invalid wrapper transport destination: %s", in.toCtx))
+		return
+	}
+	boundaryID, ok := l.frame.CtxCommReg.ResolveWrapperBoundary(wrapperName)
+	if !ok || boundaryID == "" {
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("wrapper boundary not found: %s", wrapperName))
+		return
+	}
+	if shared.ContextAddr(l.frame.CtxId) != boundaryID {
+		in.reject(circulation.ValueReasonInvalidToContextName,
+			fmt.Sprintf("invalid wrapper transport ingress: expected boundary %s, got %s (wrapper=%s, to=%s)",
+				boundaryID, shared.ContextAddr(l.frame.CtxId), wrapperName, in.toCtx))
+		return
+	}
+	// Only a `user`-type intention (a capacity call whose owning capacity may
+	// live in a different context than this wrapper's owner) can need readiness
+	// enforcement here. Responses, and intentions of any other family type
+	// (matter, etc., which never go through Execution's capacity registry), are
+	// delivered straight to the iface: the destination wrapper is either already
+	// alive (a response always targets the wrapper that emitted the original
+	// call) or readiness is not this ingress path's concern for that family.
+	if in.msg.Kind != circulation.ValueKindIntention || in.msg.Intention.To.Type != circulation.ValueTypeUser {
+		_ = l.sendToIface(wrapperName, in.msg)
+		return
+	}
+	// This context is the wrapper's owning boundary. Whether the wrapper process
+	// is already running or not (first call comes from a remote context whose own
+	// resolveIn skips local readiness for a wrapper it does not own) cannot be
+	// assumed here. The to.context is left untouched ("@wrapper_<name>:/<rel>"):
+	// Execution's runUserJobAuthorized recognizes this wrapper-transport form on a
+	// `user` intention and treats it purely as a readiness-then-relay case; it does
+	// NOT resolve a local capacity for it, since the capacity backing this call may
+	// be declared in a different context than the one owning this wrapper (that
+	// resolution already happened in the caller's own Execution loop).
+	execCh, ok := l.frame.LookupFamily(shared.FamilyExecution)
+	if !ok || execCh == nil {
+		in.reject(circulation.ValueReasonInvalidToContextName, fmt.Sprintf("execution family unavailable for wrapper delivery: %s", wrapperName))
+		return
+	}
+	in.deliver(execCh)
+}
+
+// fromUI: a UI may target @ui_<name> or @ext_<pubkey>, or another internal
+// context, to which the message is forwarded.
+func (in *localIngress) fromUI() bool {
+	if in.atAddress() {
+		in.handleAtAddress()
+		return true
+	}
+	return in.forwardElsewhere()
+}
+
+// forwardElsewhere forwards a message whose destination is another internal
+// context; it reports false when the message is for this context.
+func (in *localIngress) forwardElsewhere() bool {
+	if in.toCtx != "" && shared.ContextAddr(in.toCtx) != shared.ContextAddr(in.l.frame.CtxId) {
+		in.l.forwardToContext(shared.ContextAddr(in.toCtx), in.msg, in.source...)
+		return true
+	}
+	return false
+}
+
+// fromWrapper projects the wrapper-local origin into instance space, then
+// routes an interface address or another context.
+func (in *localIngress) fromWrapper() bool {
+	l := in.l
+	if !hasExternalAuthority(in.source...) && !in.originProjected {
+		in.projectWrapperOrigin()
+	}
+	if !in.atAddress() {
+		return in.forwardElsewhere()
+	}
+	// Wrapper may target @ui_<name> or @ext_<pubkey>.
+	tag, _, ok := parseAtAddress(in.toCtx)
+	if ok && strings.HasPrefix(tag, "ui_") && !shared.IsRootContext(l.frame.CtxId) {
+		ownerID, owned := in.resolveUIOwner(strings.TrimPrefix(tag, "ui_"))
+		if !owned {
+			l.forwardToRoot(in.msg, in.source...)
+			return true
+		}
+		if shared.ContextAddr(l.frame.CtxId) != ownerID {
+			l.forwardToContext(ownerID, in.msg, in.source...)
+			return true
+		}
+	}
+	l.routeEgressLocal(in.msg, in.source...)
+	return true
+}
+
+// projectWrapperOrigin prepends the boundary context to from.context. The
+// wrapper_ready family of signals (execution type, to this context) is stamped
+// with the wrapper transport address instead.
+func (in *localIngress) projectWrapperOrigin() {
+	ctxID := in.l.frame.CtxId
+	project := func(from circulation.ContextID) circulation.ContextID {
+		if from == "" {
+			return circulation.ContextID(ctxID)
+		}
+		return circulation.ContextID(ctxID + "/" + string(from))
+	}
+	switch in.msg.Kind {
+	case circulation.ValueKindIntention:
+		if in.msg.Intention.To.Type == circulation.ValueTypeExecution && string(in.msg.Intention.To.Context) == ctxID {
+			in.msg.Intention.From.Context = circulation.ContextID("@wrapper_" + in.ifacename)
+		} else {
+			in.msg.Intention.From.Context = project(in.msg.Intention.From.Context)
+		}
+	case circulation.ValueKindResponse:
+		in.msg.Response.From.Context = project(in.msg.Response.From.Context)
+	}
+}
+
+// deliver hands the message to a family or control channel, or gives up when
+// the loop stops.
+func (in *localIngress) deliver(ch chan<- junction.Delivery) {
+	delivery, err := in.l.deliveryForMessage(in.msg, in.source...)
 	if err != nil {
-		l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto, err.Error())
+		in.reject(circulation.ValueReasonInvalidCrypto, err.Error())
 		return
 	}
 	select {
-	case famCh <- delivery:
+	case ch <- delivery:
+	case <-in.l.done:
+	}
+}
+
+// dispatchControl accepts control from UI or wrapper endpoints directly, or
+// from inner-context forwarding when the original source is a UI (from.context
+// starts with "@ui_") or a wrapper (identity.kind == "wrapper", e.g. a wrapper
+// boundary context forwarding a control intention on behalf of its own wrapper
+// to a different target context, as MCP does for context.start/restart).
+// outerCtx (cross-instance) remains refused: another Brique instance must not be
+// able to start/restart/stop contexts on this one.
+func (in *localIngress) dispatchControl() {
+	l := in.l
+	fromCtx := ""
+	fromWrapper := false
+	if in.msg.Kind == circulation.ValueKindIntention {
+		fromCtx = string(in.msg.Intention.From.Context)
+		fromWrapper = in.msg.Intention.Identity.Kind == "wrapper"
+	}
+	fromUI := strings.HasPrefix(fromCtx, "@ui_")
+	allowedDirect := in.endpoint == EndpointUI || in.endpoint == EndpointWrapper
+	if !allowedDirect && !(in.endpoint == EndpointInnerCtx && (fromUI || fromWrapper)) {
+		in.reject(circulation.ValueReasonInvalidEndPoint, fmt.Sprintf("invalid endpoint for control message: %s", in.endpoint))
 		return
-	case <-l.done:
+	}
+	if l.frame.CtrlIn == nil {
+		l.refuseUndeliverable(in.msg, "control", "context control is not available")
 		return
+	}
+	in.deliver(l.frame.CtrlIn)
+}
+
+// dispatchUser hands a user capacity call to the execution family.
+func (in *localIngress) dispatchUser() {
+	l := in.l
+	if shared.IsRootContext(l.frame.CtxId) {
+		// The root declares no user capacity: the call is answered as one to an unknown
+		// capacity, as a child context would, so that its sender does not wait for its timeout.
+		in.reject(circulation.ValueReasonInvalidCapacityType, "no user capacity available in root")
+		l.answerIntentionError(in.msg, circulation.ValueCodeNotFound, circulation.ValueReasonUnknownCap, "capacity is unknown")
+		return
+	}
+	execCh, ok := l.frame.LookupFamily(shared.FamilyExecution)
+	if !ok || execCh == nil {
+		l.refuseUndeliverable(in.msg, string(shared.FamilyExecution), "the execution family is not running")
+		return
+	}
+	in.deliver(execCh)
+}
+
+// dispatchFamily hands a family message to the family of its type.
+func (in *localIngress) dispatchFamily() {
+	l, t := in.l, in.t
+	famCh, ok := l.frame.LookupFamily(shared.FamilyName(t))
+	if ok && famCh != nil {
+		in.deliver(famCh)
+		return
+	}
+	if knownFamily(t) {
+		l.refuseUndeliverable(in.msg, t, "the "+t+" family is not running")
+		return
+	}
+	// A type no family has: an error of the sender (review X3-06).
+	in.reject(circulation.ValueReasonInvalidMsgType, fmt.Sprintf("no family for type %q", t))
+	if in.msg.Kind == circulation.ValueKindIntention && in.msg.Intention.AwaitResponse {
+		l.answerIntentionDetails(in.msg, circulation.ValueCodeInvalid,
+			circulation.ReasonDetails(circulation.ValueReasonInvalidMsgType, circulation.ValueOutcomeNotRun), fmt.Sprintf("no family for type %q", t))
 	}
 }
 
@@ -889,7 +884,31 @@ func (l *CommLoop) routeIngressRoot(
 			return
 		}
 
-		// Inner → internal ctx : root must NOT relay
+		// Inner → internal ctx : root must NOT relay. The sender is told, instead of waiting for its timeout.
+		l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName, fmt.Sprintf("the root does not relay from an inner context to %s", toCtx))
+		if msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
+			l.answerIntentionDetails(msg, circulation.ValueCodeInvalid,
+				circulation.ReasonDetails(circulation.ValueReasonInvalidToContextName, circulation.ValueOutcomeNotRun), "the root does not relay this destination")
+		}
 		return
+	}
+}
+
+// knownFamily tells whether t is the type of a family of a context.
+func knownFamily(t string) bool {
+	switch shared.FamilyName(t) {
+	case shared.FamilyComm, shared.FamilyExecution, shared.FamilyMatter, shared.FamilyTrace, shared.FamilyReflexive:
+		return true
+	}
+	return false
+}
+
+// refuseUndeliverable answers an awaited intention whose family is absent or stopped: nothing of it ran, so it may be
+// sent again (review X3-06). Every other message is traced only.
+func (l *CommLoop) refuseUndeliverable(msg circulation.Message, family, text string) {
+	l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonContextStopped, text)
+	if msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
+		l.answerIntentionDetails(msg, circulation.ValueCodeUnavailable,
+			circulation.ReasonDetails(circulation.ValueReasonContextStopped, circulation.ValueOutcomeNotRun), text)
 	}
 }

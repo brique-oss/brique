@@ -1,26 +1,88 @@
 {
-  "brique": { "_comment": "Engine-native Matter family capacity.", "cap_name": "matter.truncate", "family": "matter", "file": "engine/matter/matter_truncate.go", "function": "capMatterTruncate" },
-  "objective": { "name": "matter.truncate", "description": "Shorten brique-managed substance to a guarded byte or line boundary." },
+  "brique": {
+    "_comment": "Engine-native Matter family capacity.",
+    "cap_name": "matter.truncate",
+    "family": "matter",
+    "file": "engine/matter/matter_truncate.go",
+    "function": "capMatterTruncate"
+  },
+  "objective": {
+    "name": "matter.truncate",
+    "description": "Shorten brique-managed substance to a guarded byte or line boundary."
+  },
   "functional": {
     "#root": {
       "role": "Atomically replace substance with a guarded prefix and advance its revision.",
-      "inputs": { "params": {
-        "matter_id": { "type": "string" },
-        "expected_revision": { "type": "integer", "_comment": "Required because truncate is destructive." },
-        "expected_byte_size": { "type": "integer", "_comment": "Required because truncate is destructive." },
-        "truncate_to": { "type": "object", "_comment": "Required: {unit:'bytes'|'lines',size:non-negative integer}. Unit defaults to bytes." }
-      } },
-      "outputs": { "payload": {
-        "ok": { "type": "boolean" }, "matter_id": { "type": "string" }, "revision": { "type": "integer" },
-        "previous_total_bytes": { "type": "integer" }, "total_bytes": { "type": "integer" },
-        "previous_total_lines": { "type": "integer", "_comment": "Lines framing only." }, "total_lines": { "type": "integer", "_comment": "Lines framing only." }
-      } },
-      "effects": { "matter_substance": "A new prefix file atomically replaces the old substance.", "notifications": "Subscribers receive matter_truncated without business bytes." },
+      "inputs": {
+        "params": {
+          "matter_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "_comment": "Required because truncate is destructive."
+          },
+          "expected_byte_size": {
+            "type": "integer",
+            "_comment": "Required because truncate is destructive."
+          },
+          "truncate_to": {
+            "type": "object",
+            "_comment": "Required: {unit:'bytes'|'lines',size:non-negative integer}. Unit defaults to bytes."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "ok": {
+            "type": "boolean"
+          },
+          "matter_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "previous_total_bytes": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "previous_total_lines": {
+            "type": "integer",
+            "_comment": "Lines framing only."
+          },
+          "total_lines": {
+            "type": "integer",
+            "_comment": "Lines framing only."
+          }
+        }
+      },
+      "effects": {
+        "matter_substance": "A new prefix file atomically replaces the old substance.",
+        "notifications": "Subscribers receive matter_truncated without business bytes."
+      },
       "transformation_contract": {
         "morphing": "A guarded current substance becomes a shorter committed prefix.",
-        "invariants": ["Both guards are mandatory.", "A line-framed byte target must be an LF boundary.", "The operation uses replacement rather than in-place truncation; revision-bound read leases opened before the commit become stale and are refused."],
-        "success": ["Revision and committed dimensions advance atomically."],
-        "failure": ["A stale guard, larger target, invalid boundary, or storage failure refuses the operation."]
+        "invariants": [
+          "Both guards are mandatory.",
+          "A line-framed byte target must be an LF boundary.",
+          "The operation uses replacement rather than in-place truncation; revision-bound read leases opened before the commit become stale and are refused."
+        ],
+        "success": [
+          "Revision and committed dimensions advance atomically."
+        ],
+        "failure": [
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code invalid, reason \"request invalid\": expected_revision or expected_byte_size is missing, truncate_to is not an object, its unit is neither bytes nor lines, a lines target addresses a substance that is not line-framed, or its size or line target is negative or beyond the current substance; reason \"payload is invalid\": the substance framing is invalid, or a byte target of a line-framed substance is not an LF boundary.",
+          "code refused, reason \"matter mode incompatible with write\": the Matter is not in brique substance mode.",
+          "code refused, reason \"matter id is unknown\": the Matter is not in the runtime catalog.",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code refused, reason byte_size_mismatch: the supplied expected byte size is not the current one; nothing is applied.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": the commit cannot be written; a failure before the recovery journal is durable leaves the Matter untouched, a later one is rolled forward at the next start.",
+          "The Matter write guards of engine/README.md (Engine capacity contract) apply: quarantine, pending recovery, disk floor and heavy-operation rate (a truncate adds no bytes and opens no lease)."
+        ]
       }
     }
   },

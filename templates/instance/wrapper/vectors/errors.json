@@ -1,5 +1,5 @@
 {
-  "description": "How the error object of an engine response (code, message, details.reason) is classified by the runtimes. The reason decides first; the code decides when the reason says nothing known. A kind is what a caller reacts to: busy (nothing was done, ask again), revision_mismatch and line_count_mismatch (read again), connection_lost (the outcome is unknown: never ask again blindly), not_found, other. outcome_unknown is true when the call may have been executed.",
+  "description": "How the error object of an engine response (code, message, details.reason) is classified by the runtimes. The reason decides first; the code decides when the reason says nothing known. A kind is what a caller reacts to: busy (nothing was done, ask again), revision_mismatch and line_count_mismatch (read again), connection_lost (the outcome is unknown: never ask again blindly), not_found, other. outcome_unknown is true when the call may have been executed: the reason connection_lost, or details.outcome \"unknown\" set by the engine (review X3-01); details.outcome \"not_run\" says nothing was done.",
   "cases": [
     {"error": {"code": "refused", "message": "m", "details": {"reason": "busy"}}, "kind": "busy", "outcome_unknown": false},
     {"error": {"code": "unavailable", "message": "m", "details": {"reason": "loop busy"}}, "kind": "busy", "outcome_unknown": false},
@@ -14,7 +14,11 @@
     {"error": {"code": "internal"}, "kind": "other", "outcome_unknown": false},
     {"error": {"details": {"reason": 12}}, "kind": "other", "outcome_unknown": false},
     {"error": null, "kind": "other", "outcome_unknown": false},
-    {"error": "text", "kind": "other", "outcome_unknown": false}
+    {"error": "text", "kind": "other", "outcome_unknown": false},
+    {"error": {"code": "unavailable", "message": "m", "details": {"reason": "delivery_outcome_unknown", "outcome": "unknown"}}, "kind": "other", "outcome_unknown": true},
+    {"error": {"code": "timeout", "message": "m", "details": {"reason": "timeout_waiting_answer", "outcome": "unknown"}}, "kind": "other", "outcome_unknown": true},
+    {"error": {"code": "unavailable", "message": "m", "details": {"reason": "busy", "outcome": "not_run"}}, "kind": "busy", "outcome_unknown": false},
+    {"error": {"code": "unavailable", "message": "m", "details": {"reason": "context_stopped", "outcome": "not_run"}}, "kind": "other", "outcome_unknown": false}
   ],
   "defaults": {"code": "internal", "message": "engine error"}
 }

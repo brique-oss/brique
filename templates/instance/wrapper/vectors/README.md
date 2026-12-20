@@ -31,7 +31,7 @@ several Matters under one name are grouped and how a list of Matter references i
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`listvec::run`; build with `-lcurl`) |
 | Rust | `rust/lib/src/tests/transit.rs` (`list_vectors_*`) |
 
-The inline limit is fixed at 64 KiB, so the cases use sizes far from the boundary. A case marked `unrepresentable_in` cannot be
+The inline limit is fixed at 64 KiB, so the cases use sizes far from the boundary; `transit_values.json` fixes the boundary itself. A case marked `unrepresentable_in` cannot be
 written in that language. A runtime that disagrees is fixed to match this file, never the other way round without a protocol
 decision.
 
@@ -98,3 +98,31 @@ from the wire (the Go runtime omits them): the comparison treats absent and empt
 | Go | `go/lib/wrapper/running_test.go` |
 | C++ | `cpp/lib/tests/runtime_test.cpp` (`run_running`) |
 | Rust | `rust/lib/src/tests/vectors.rs` (`running_response`) |
+
+# Parameter failures
+
+`failures.json` fixes how a parameter that cannot be resolved fails (`Wrapper.md` section 14, "Failures", and section 17.3): an
+`@object` never posted or of another wrapper, an `@file` that is not a transit file of the context tree (relative, not named as one,
+outside the tree, behind a symbolic link), an unknown format, a file that does not decode, and a parameter the call does not carry.
+Each failure is a typed transit error with its reason; a refused reference never deletes what it points to, neither when it is
+read nor when it is released unconsumed.
+
+| Runtime | Test |
+|---|---|
+| Python | `python/lib/tests/test_failure_vectors.py` |
+| Go | `go/lib/wrapper/failure_vectors_test.go` |
+| C++ | `cpp/lib/tests/failure_vectors_test.cpp` (its own binary, built as `runtime_test`) |
+| Rust | `rust/lib/src/tests/failures.rs` |
+
+# Single values at the inline limit
+
+`transit_values.json` fixes where the 64 KiB inline limit falls for one value (`Wrapper.md` section 17.3): a text is measured by its
+UTF-8 bytes, any other value by its compact UTF-8 JSON without ASCII or HTML escaping. The cases sit on both sides of the limit,
+with two-byte, three-byte and HTML-sensitive characters and line breaks.
+
+| Runtime | Test |
+|---|---|
+| Python | `python/lib/tests/test_transit_value_vectors.py` |
+| Go | `go/lib/wrapper/transit_value_vectors_test.go` |
+| C++ | `cpp/lib/tests/transit_values_test.cpp` (its own binary; each object also spaced out and with `\u` escapes) |
+| Rust | `rust/lib/src/tests/transit_values.rs` |

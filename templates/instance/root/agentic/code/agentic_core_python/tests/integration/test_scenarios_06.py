@@ -17,7 +17,7 @@ class S18CrashAndRecovery(Scenario):
             {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("recovered")}},
             {"when": {"continuity": cid, "stimulus": "none"},
              "then": {"output": {"wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "s_{{call}}"}]},
-                                 "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/agentic/test/test.slow",
+                                 "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow",
                                                  "parameters": {"gate": "gCrash", "value": "x"}, "await_response": True}]}}},
         ])
         await d.create(cid)
@@ -98,7 +98,7 @@ class S20Cleanup(Scenario):
         await d.cleanup("it_s20_p")
         for cid in ("it_s20_p", "it_s20_k", "it_s20_g"):
             self.assertTrue(await d.gone(cid), cid)
-        out = await d.call(AGENTIC, "continuity.delete", "user", {"continuity_id": "it_s20_p", "cascade": True})
+        out = await d.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": "it_s20_p", "cascade": True})
         self.assertFalse(out["deleted"])                                                       # idempotent, no side effect
         self.assertEqual([r for r in await d.structure_refs() if "it_s20" in r], [])
 

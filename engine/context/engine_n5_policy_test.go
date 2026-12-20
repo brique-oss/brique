@@ -91,6 +91,23 @@ func requireCapabilityDenied(t *testing.T, out circulation.Message, what string)
 	}
 }
 
+// requireUnknownOutcomeFromTheCaller checks that a call the peer did not admit is
+// answered by the calling instance alone: its outcome is unknown, and nothing in it
+// comes from the peer (the neutral 404 says neither whether the key, the principal
+// or the capacity was the problem).
+func requireUnknownOutcomeFromTheCaller(t *testing.T, out circulation.Message, ok bool, what string) {
+	t.Helper()
+	if !ok {
+		t.Fatalf("%s: the caller was left waiting instead of being told the outcome is unknown", what)
+	}
+	problem := out.Response.Error
+	if out.Response.Status != circulation.ValueStatusError || problem == nil || problem.Origin != circulation.ValueOriginCommunication ||
+		problem.Code != circulation.ValueCodeUnavailable || circulation.OutcomeOf(out.Response) != circulation.ValueOutcomeUnknown ||
+		problem.Details[circulation.KeyReason] != "delivery_outcome_unknown" {
+		t.Fatalf("%s: want the caller's own unknown-outcome answer, got %+v", what, problem)
+	}
+}
+
 func TestEngine_N5_POLICY_01_AGrantIsHonoredAndEverythingElseIsRefusedAlike(t *testing.T) {
 	h := newEngineN5HarnessWith(t, n5OnlyReadState)
 
@@ -179,11 +196,11 @@ func TestEngine_N5_POLICY_03_ADisabledPrincipalIsAnsweredNothing(t *testing.T) {
 	if err := h.kit.managerB.Reload(catalog); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	// An unauthenticated sender gets no answer at all: nothing tells it whether the key,
-	// the principal or the capacity was the problem.
-	if out, ok := h.readState(t, "policy-disabled", 2*time.Second); ok {
-		t.Fatalf("a disabled principal was answered: %#v", out)
-	}
+	// B answers an unauthenticated sender nothing but its neutral 404: the caller is told
+	// by its own instance that the outcome is unknown, and nothing tells it whether the
+	// key, the principal or the capacity was the problem.
+	out, ok := h.readState(t, "policy-disabled", 2*time.Second)
+	requireUnknownOutcomeFromTheCaller(t, out, ok, "a disabled principal")
 }
 
 func TestEngine_N5_POLICY_04_ARestartedPeerRemembersWhatItAlreadyExecuted(t *testing.T) {
@@ -195,9 +212,11 @@ func TestEngine_N5_POLICY_04_ARestartedPeerRemembersWhatItAlreadyExecuted(t *tes
 	h.restartB(t)
 
 	// The same intention identifier, freshly signed, is a conflict with what B already
-	// executed: it is not run a second time and nothing is answered.
-	if out, ok := h.readState(t, "policy-before-restart", 2*time.Second); ok {
-		t.Fatalf("a restarted peer executed an intention it had already executed: %#v", out)
+	// executed: it is not run a second time, and its authenticated caller is told why.
+	out, ok := h.readState(t, "policy-before-restart", 2*time.Second)
+	if !ok || out.Response.Status != circulation.ValueStatusError || out.Response.Error == nil ||
+		out.Response.Error.Code != circulation.ValueCodeConflict || circulation.OutcomeOf(out.Response) != circulation.ValueOutcomeNotRun {
+		t.Fatalf("a restarted peer did not answer the reused identifier as a conflict: %#v ok=%v", out.Response.Error, ok)
 	}
 	// A new intention works: the restart did not break the service.
 	if out, ok := h.readState(t, "policy-after-restart", 5*time.Second); !ok || out.Response.Status != circulation.ValueStatusOK {
@@ -303,10 +322,9 @@ func TestEngine_N5_POLICY_06_RotatingTheCallersKeyDuringACallCutsOnlyNewCalls(t 
 	case <-time.After(8 * time.Second):
 		t.Fatal("the in-flight call never answered")
 	}
-	// The old key now authenticates nobody: no answer, and nothing tells why.
-	if out, ok := h.readState(t, "policy-key-after", 2*time.Second); ok {
-		t.Fatalf("a revoked key was answered: %#v", out)
-	}
+	// The old key now authenticates nobody: B answers nothing, and nothing tells why.
+	out, ok := h.readState(t, "policy-key-after", 2*time.Second)
+	requireUnknownOutcomeFromTheCaller(t, out, ok, "a revoked key")
 }
 
 // A burst of signed calls from one principal: each call gets exactly one terminal answer,
@@ -481,9 +499,8 @@ func TestEngine_N5_POLICY_10_ANewCallerKeyIsServedOnceBothSidesRotated(t *testin
 	if err := h.kit.managerB.Reload(catalogB); err != nil {
 		t.Fatalf("reload B: %v", err)
 	}
-	if out, ok := h.readState(t, "policy-rotate-half", 2*time.Second); ok {
-		t.Fatalf("the old key was answered after only the callee rotated: %#v", out)
-	}
+	out, ok := h.readState(t, "policy-rotate-half", 2*time.Second)
+	requireUnknownOutcomeFromTheCaller(t, out, ok, "the old key after only the callee rotated")
 
 	// Step 2: A signs with the new key (its own policy is unchanged: it still trusts B's key).
 	writeN5GenerationSpec(t, n5GenerationSpec{

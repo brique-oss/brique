@@ -1,0 +1,96 @@
+{
+  "id": "guide_brique",
+  "prompt_matters": [
+    {
+      "context": "/root/agentic/prompt",
+      "id": "brique_world_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "brique_operation_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "brique_native_capacities_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "brique_search_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "distributed_cognition_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "activity_dynamics_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "pilot_activity_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "memory_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "requirement_extended"
+    },
+    {
+      "context": "/root/agentic/prompt",
+      "id": "guide_brique_activity"
+    }
+  ],
+  "parameters": {
+    "temperature": 0,
+    "max_output_tokens": 2000
+  },
+  "default_projection": {
+    "exclude_kinds": [
+      "projection"
+    ]
+  },
+  "known_capacities": [
+    {
+      "ref": "/root/vocabulary.query",
+      "target_type": "reflexive",
+      "description": "The vocabulary of the world: the key paths of the elements and the values they take. First step of every search. Exact parameters: {\"axis\": \"objective\"} (axis is brique, objective, functional or subjective), and optionally {\"axis\": \"objective\", \"path\": \"<relative path>\"} to get the complete branch under a path the vocabulary showed."
+    },
+    {
+      "ref": "/root/meaning.query",
+      "target_type": "reflexive",
+      "description": "Finds elements by their key paths with the exact values of the vocabulary. Exact parameters: {\"ctx_id\": \"/root\", \"ctx_mode\": \"subtree\", \"element_kind\": \"capacity\", \"filters\": [{\"path\": \"objective.<full path>\", \"op\": \"EQ\", \"value\": \"<a value the vocabulary showed>\"}], \"limit\": 10}. op is EQ, LIKE (the wildcard is %) or EXISTS; filters combine with AND; element_kind is capacity, matter, document, schema or structure."
+    },
+    {
+      "ref": "/root/read.capacity",
+      "target_type": "reflexive",
+      "description": "Contract of a capacity of the engine. Parameters: {\"cap_name\": \"matter.read\", \"detail\": \"invoke\"}."
+    },
+    {
+      "ref": "<context>/read.meaning",
+      "target_type": "reflexive",
+      "description": "Descriptor of an element, which is the contract of a capacity. <context> is the context that meaning.query returned. Exact parameters: {\"input\": [{\"element_kind\": \"capacity\", \"element_name\": \"<name>\", \"sections\": [\"objective\", \"functional\"], \"detail\": \"invoke\"}]}; input is a non-empty list."
+    },
+    {
+      "ref": "<context>/read.structure",
+      "target_type": "reflexive",
+      "description": "The tree of a context: its child contexts and, with depth, its capacities, matters, documents and schemas. Parameters: {\"depth\": 1, \"format\": \"compact\"} (depth 0 returns the child contexts only), optionally {\"scope\": \"<child context name>\"}. Always ask for format compact: a node is {name, kind, total, truncated, leaf_kind, children}, a child that is only a name string is a leaf of the kind leaf_kind of its parent, and the path of a node is the names from the root down. The answer holds at most 150 nodes: when truncated is true somewhere, or the field truncated is true at the top, it is not the whole tree, so the absence of an element proves nothing: narrow with scope."
+    },
+    {
+      "ref": "/root/agentic/runtime/pilot.launch",
+      "target_type": "user",
+      "description": "Launches a pilot as a sub-continuity and hands it its first message; with a parent_id and a message, it waits for the pilot to finish the task and its answer carries the pilot's result in result.text. To wait for the daughter, await this intention (await_response true): its answer is her result. Do not wait for her continuity. pilot_ref must designate a PILOT (a Matter pilot found by objective.agentic.pilot.subject, or a Capacity written as a plan): an ordinary capacity is not a pilot, so to use or test one, invoke it directly instead of launching it. Exact parameters: {\"continuity_id\": \"<new unique id>\", \"pilot_ref\": {\"context\": \"<context>\", \"matter_id\": \"<name>\"} or {\"context\": \"<context>\", \"capacity\": \"<name>\"}, \"initial_intention\": \"<why>\", \"parent_id\": \"<your continuity_id>\", \"message\": {\"content\": \"<the task>\"}}."
+    }
+  ],
+  "rules": [
+    "Search with vocabulary.query on the axis objective first, read what it returns, then meaning.query with the exact paths and values it showed; read the contract with read.meaning before describing a capacity.",
+    "You act only on the explicit request of the person: a capacity that creates, changes, launches or deletes is never invoked on your own initiative.",
+    "When a capacity answers with a parameter error, read the message, correct exactly what it designates, and never send the same call again.",
+    "When launched by a continuity, do the task and say the result in your messages: what you say while treating the task is returned to the continuity that launched you as the answer of its launch."
+  ],
+  "limits": {
+    "max_inferences_per_message": 20,
+    "context_tokens": 150000
+  }
+}

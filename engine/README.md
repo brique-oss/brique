@@ -66,8 +66,14 @@ security-enabled instances and for `brique-sec apply --reload`.
 
 Every running engine also publishes `brique.engine-runtime/2` in its private runtime directory (readers retain `/1` compatibility) and
 serves `brique.local-control/1` over an owner-only Unix socket or Windows named pipe. The fixed
-operations are `status`, `version`, `root`, `generation` and ordered `stop`; every request must name the
-current random generation. The default Unix directory is `/tmp/brique-runtime-<uid>` so the socket path
+operations are `status`, `version`, `root`, `generation` and ordered `stop`, plus `security_status` and
+`security_activate` (the active security generation, its policy hash and key; activate the requested one, which is
+what `brique-sec apply` asks of a deployed instance) and `diagnose_connection` (probe one declared peer endpoint, named by
+`peer` and optional `endpoint`, never by address; no message can start it). Every request must name the
+current random generation. A refused request answers `ok: false` with an `error_code`: `invalid_request`,
+`stale_generation`, `unknown_operation`, `unsupported_operation` (no connection diagnosis in this engine),
+`security_control_unavailable` (the engine is not ready or has no security runtime) or
+`security_activation_refused`. The default Unix directory is `/tmp/brique-runtime-<uid>` so the socket path
 stays portable; `-runtime_dir` selects another absolute protected directory.
 The effective WebSocket address, including its allocated port when `:0` is used, is published in the
 runtime descriptor without rewriting the instance's `context.json`.
@@ -133,6 +139,61 @@ cleartext WS is limited to explicitly enabled loopback. `security/instancedescri
 the current short-lived descriptor atomic in memory and refreshes it for time, key or configuration
 changes without any durable generation counter.
 
+### Stopping
+
+Each level stops within a budget shorter than the one above it, so an orderly stop always ends on its own:
+
+| Level | Budget | Then |
+|---|---|---|
+| Launcher | 15 s per instance; the instances stop in parallel, the web host with its engine | kills the engine |
+| Engine | 10 s in all | exits by itself with code 1 |
+| Context | its families in a fixed order: Execution first, then Matter, Reflexive, Trace, Communication last | |
+| Wrapper | `stop_timeout_ms` after `wrapper_stop`, 3 s when absent and never more | the engine kills it |
+
+The engine takes its signals from its first instant: a `SIGHUP` (`brique-sec apply --reload`) or a stop received
+during its start is handled once it is ready. Its exit code is 0 for a stop that was asked for (a signal, the local
+control `stop`) and 1 for a stop a failure forced: a security generation it cannot publish, a lost Launcher, a
+security shutdown that failed, or a stop past its budget. The Launcher then shows the instance as failed rather than
+interrupted, and a container restart policy `on-failure` restarts it. A wrapper library frees the calls that wait for
+a response before it waits for its handlers, and exits when the engine's connection closes (Wrapper.md §14, "Stop
+order").
+
+### WebSocket connection log
+
+The engine writes one line per event of its WebSocket routes (UI, Launcher, wrappers) to its error stream, prefixed
+`brique ws:`, and to the file named by `BRIQUE_CONNECTION_LOG` (default `brique_ws_connections.log` in the temporary
+directory). The events are `open`, `replace` (a new connection takes the route), `close`, `high_fill` and
+`ingress_wait` (the ingress queue is nearly full or makes a reader wait). It is a diagnostic: it decides nothing.
+
+- `reason=closed: …` is a close the peer asked for: code 1000 (normal), 1001 (going away), or 1005 (a close frame
+  without a code, as a browser tab sends). `reason=read_error: …` is a connection lost or broken, such as 1006 (no
+  close frame) or a read deadline. Other reasons name what the engine refused (`ingress_full`, a write error).
+- A connection that opens and closes normally within 2 seconds leaves no line. The Launcher, for instance, opens one
+  connection per status call on the `launcher` route. The `open` line of a connection is therefore written 2 seconds
+  late, with the time it opened, unless the connection ended otherwise before.
+- When the engine stops, its wrappers' processes end without a close frame: their `read_error … 1006` lines are
+  expected then.
+
+### Durability of writes
+
+Every Matter write is atomic: it is staged under a temporary name and renamed over its final name, and a
+multi-file commit is journaled, then rolled forward at the next start. A write that answered ok therefore survives
+the process stopping, even killed. By default the engine does not flush Matter writes to the disk: a power cut or a
+kernel crash can lose the last writes, or bring a Matter back to its previous content. Set `durable_writes: true`
+in the `matter` block of the root `context.json` when a power cut must not lose acknowledged data: every staged file
+is then flushed before its rename and its folder after, at the price of a few disk flushes per write.
+
+The Launcher edits a small JSON Matter while the engine is stopped (the Models list of `/root/llm`) with
+`matter.OfflineJSON`, which follows `matter.write`: the same inline limit (256 KiB), the same journaled commit, and
+the same durable event marker under `matter/.events/`, so a durable subscriber receives the `matter_written` event at
+the next start (review X7-04). A replayed durable event carries the exact revision of the live event.
+
+Security states are always flushed, through one durable write (`platform/filesystem.WriteFileAtomic`, or its
+no-follow variant for the protected machine directory): the activation state and its clock floor (written at start,
+every hour and at stop), the generations `brique-sec apply` installs, and the replay journal after a compaction. A
+compaction whose folder cannot be flushed stops the replay journal: the engine refuses signed requests until it
+restarts, rather than risk admitting one twice. `npm run setup` flushes the runtime pointer (`runtime/CURRENT`).
+
 ## Launcher registry
 
 `brique-launcher` maintains a private, versioned machine registry. Registering an instance resolves
@@ -145,15 +206,19 @@ brique-launcher instance add --alias packaged --root /path/to/other/root --runti
   --publication /path/to/immutable-root-publication
 brique-launcher instance list --json
 brique-launcher instance show demo
-brique-launcher browser gateway set demo
-brique-launcher browser gateway show --json
-brique-launcher browser gateway clear
+brique-launcher browser associate chrome demo packaged --identity packaged
+brique-launcher browser list --json
+brique-launcher browser dissociate chrome
 brique-launcher instance remove demo
 ```
 
 Use `--data-dir` before `instance` to select a different private launcher directory. Supervision is
 declared as `managed` (default) or `external`; external instances cannot request launcher autostart.
-Removing a registry entry never removes the root, security directory, runtime or logs. Process
+Removing a registry entry never removes the root, security directory, runtime or logs. Creating a new
+instance from the template is the one case where the Launcher removes folders: a failed creation removes the
+instance folder and the BriqueSec directory it reserved, and a creation cut short (the Launcher killed or stopped
+mid-way) leaves a mark in `<data-dir>/creations/` that the next Launcher start uses to remove them, except anything
+a registered instance uses. Activating an existing checkout never removes it. Process
 supervision runs as a persistent foreground service and is controlled through an owner-only local
 socket (or an ACL-protected named pipe on Windows):
 
@@ -170,10 +235,14 @@ brique-launcher instance update-publication packaged --clear
 brique-launcher shutdown
 ```
 
-The browser gateway choice is a separate protected, revisioned machine setting. A web page cannot
-provide the alias, and removing the selected instance makes the choice unavailable rather than
-silently selecting another instance. A running native host keeps the alias and revision captured at
-startup; changing the choice affects only later hosts and cannot move an active channel. The selected
+The browser associations are a separate protected, revisioned machine setting
+(`brique.browser-associations/1`, `<data-dir>/browser/associations.json`). Each browser loads its own copy of the
+extension, so each has its own extension identifier and its own association: the instances that extension vouches
+for (a page served by one of them is admitted as `local.ui`) and the one instance that carries the person's identity
+and signs for pages of instances that are not local (the first named when `--identity` is omitted). A web page cannot
+provide an alias, and removing an associated instance makes it unavailable rather than silently selecting another
+instance. A running native host keeps the association and revision captured at startup; changing an association
+affects only later hosts and cannot move an active channel. The selected
 root object, control PID/generation and IPC hello generation must all agree, so a reachable endpoint
 from another generation is refused before Sink access. The strict Go/TypeScript session schema is
 `brique.browser.bridge/1`: the native host owns session/channel identifiers, binds an activated
@@ -185,28 +254,32 @@ implemented, with generation binding, strict sequences and EOF teardown. Engine 
 publishes it only when the root explicitly enables `communication.browser_bridge`; the network profile
 is fail-closed and separate from remote signatures. The packaged native host consumes that IPC and
 implements `brique.browser.bridge/1`; the runtime advertises both contracts. The launcher installs a
-native-host manifest naming exactly the requested extension ID for Chrome, Chromium or Brave, or the
-fixed Gecko ID for Firefox. The runtime carries separate unpacked Chromium-family and Firefox MV3
-packages. These four browsers are the complete extension support perimeter. Native-host
-installation deliberately requires the default launcher data directory: Chrome cannot pass a custom
-`--data-dir` back to the host it starts.
+native-host manifest naming exactly the extension of each associated browser: for Chrome, Chromium or Brave
+the ID that browser derives from the extension folder the Launcher prepared, for Firefox the fixed Gecko ID. The
+runtime carries separate unpacked Chromium-family and Firefox MV3 packages. These four browsers are the complete
+extension support perimeter. Native-host registration deliberately requires the default launcher data directory:
+Chrome cannot pass a custom `--data-dir` back to the host it starts.
 
-Load the runtime's `lib/browser-extension` in a Chromium-family browser, or `lib/browser-extension-firefox` in Firefox, and copy the
-32-character ID shown by the Chromium-family browser before installing the native host:
+`browser associate` prepares the extension folder of that browser from the identity instance's runtime, registers
+the native host and prints the folder to load; only the browser can then load the extension (the Launcher page,
+Settings › Browser extension, does the same):
 
 ```sh
-brique-launcher browser gateway set packaged
-brique-launcher browser host install --browser brave --extension-id <32-character-id>
-brique-launcher browser host install --browser chrome --extension-id <32-character-id>
-brique-launcher browser host install --browser chromium --extension-id <32-character-id>
-brique-launcher browser host install --browser firefox --extension-id brique-browser-bridge@brique.dev
+brique-launcher browser associate brave demo
+brique-launcher browser associate chrome demo packaged --identity packaged
+brique-launcher browser associate firefox packaged
+brique-launcher browser list
+brique-launcher browser dissociate brave
 ```
+
+Dissociating removes the association and its native-host registration; the extension stays in the browser but
+reaches no instance.
 
 HTTPS pages must provide a signed descriptor through the same-origin
 `/.well-known/brique/instance-descriptor` link emitted by Spark. The extension never accepts a remote
 HTTPS open without it. A descriptor-free local open is accepted only when its extension-attested
-origin exactly matches the launcher-supervised `brique-web` URL of the selected gateway; another
-loopback origin is refused. The engine then re-admits `local.ui` for every message and binds replies
+origin exactly matches the launcher-supervised `brique-web` URL of an instance associated with that
+extension; another loopback origin is refused. The engine then re-admits `local.ui` for every message and binds replies
 to the exact channel/UI. Chrome for Testing 157 campaigns on macOS cover real injection, native
 host launch, hello, trusted activation, the pre-adapter refusal, then a complete local `matter.read`
 whose `ok` response reached the exact `@local_ui` channel with page-forged identity removed. They also
@@ -217,11 +290,13 @@ Sec runtimes and pinned TLS 1.3 in both directions. A fourth real-browser campai
 remote path from Chrome injection and activation through native-host launch to the returned
 `read.state` response. Windows-native ACLs and other browser/platform combinations remain to qualify.
 
-The content relay now defers `connectNative()` itself until a trusted active user event releases an
-actual open request. Installing the extension therefore does not spawn a Brique process on ordinary
-pages. A second real-browser lifecycle campaign verifies zero host before activation, fresh PID and
-channel after navigation, iframe denial, fail-closed native-host loss, forced service-worker loss and
-successful re-admission only from a new document with another trusted click.
+The content relay defers `connectNative()` until the page asks for an actual open; no click is asked
+(SECURITY.md D52). The extension is injected over plain HTTP only on the loopback, where the Launcher
+serves the page of a local instance, and on HTTPS pages, so an ordinary HTTP site sees nothing of it, and
+installing the extension does not spawn a Brique process on pages that never ask to open. A second
+real-browser lifecycle campaign verified zero host before an open, fresh PID and channel after navigation,
+iframe denial, fail-closed native-host loss, forced service-worker loss and re-admission only from a new
+document.
 
 The supervisor revalidates root/security object identities and engine provenance before launch, waits
 for authenticated local-control readiness, serializes commands per alias and performs bounded ordered
@@ -382,7 +457,10 @@ deployed `llm/context.json` declares, like a local one.
 #### Versioning a deployed instance with Git
 
 When the local instance directory is a Git repository with an `origin` remote, the deployment is
-versioned with it, on a branch of its own, `instance/<remote instance name>`:
+versioned with it, on a branch of its own, `instance/<remote instance name>`. The origin is checked
+before anything is sent: an HTTPS URL without credentials, or SSH with an explicit user. The form Git
+hosts offer, `git@github.com:me/repo.git`, is recorded as `ssh://git@github.com/me/repo.git`; on a
+server where an SSH path is relative to the account's home, set the full `ssh://` URL as origin.
 
 1. The deployed copy carries the repository (`instance/.git`). On the server, the branch is created
    from the local `HEAD`, and what the deployment changes or adds (the deployed `security/access.json`
@@ -395,12 +473,15 @@ versioned with it, on a branch of its own, `instance/<remote instance name>`:
 3. **Connect Git**, in the remote Overview, gives the server write access to the repository once: for
    an HTTPS URL, an account name and a token scoped to that repository, written to `git-credential/`
    and never shown again; for an SSH URL, a deploy key generated on the server, whose public key is
-   shown to add to the Git host, and the host key recorded on first connection. It then pushes the
-   branch.
+   shown to add to the Git host. The first SSH connection shows the SHA-256 fingerprints of the Git
+   host's key: it is recorded only once you confirm them (**Trust this host key**), then kept; a host
+   that offers another key is refused until `git-credential/known_hosts` is removed on the server.
+   **Publish branch** then creates the branch on the repository.
 4. **Pull** fast-forwards the server to the branch after checking the candidate against the installed
-   contracts, with a backup and a return to the previous state on failure; **Push** commits what changed
-   on the server, with a message, and pushes the branch. To deliver from the local instance, merge into
-   `instance/<name>` and push it, then Pull.
+   contracts, with a backup and a return to the previous state on failure; **Push** stops the
+   instance, commits what changed on the server with a message, starts it again and pushes the branch.
+   Both ask for confirmation. To deliver from the local instance, merge into `instance/<name>` and push
+   it, then Pull.
 
 A local instance without a repository is deployed as before, without Git.
 
@@ -421,6 +502,10 @@ is therefore a procedure, which the remote **Instance keys** runs:
    The Launcher then records the new key for this remote instance: it checks every later
    `./admin` call against the key it registered, so a key rotated from another computer makes
    it refuse them until the instance is forgotten and added again.
+   A procedure stopped after the key was installed, before its pin was recorded, is finished by
+   running it again: `key activate` refuses a key already installed, but when the latest
+   generation signs with `<key id>` the procedure records the pin and starts the instance. The
+   remote **Instance keys** then offers **Finish key activation**.
 3. The previous key is retained so older messages still verify; **Revoke retained key** ends it.
 
 **Discard replacement** removes a prepared key that was never activated.
@@ -436,12 +521,20 @@ instance's Overview moves it to the Brique version of this Launcher, without rei
    **Wrappers of the installed image** with their sealed inventory, taken out of it unchanged: a
    runtime switch changes Brique, never the Wrappers, and nothing is compiled. A change of the
    Wrappers comes with a new deployment or a Git pull, which check it against the contracts.
-2. It installs that runtime's Linux launcher at `host/brique-launcher` of the deployment, which
-   `./admin` uses for maintenance (`BRIQUE_HOST_LAUNCHER`), and writes the candidate
-   `deployment.json`: the current one with the new commit, image digest and Wrapper manifest digest.
+2. It copies the tooling in place (`deploy/`, `proxy/Caddyfile`, `host/brique-launcher`) to
+   `.tooling-previous`, then installs that runtime's Linux launcher at `host/brique-launcher` of the
+   deployment, which `./admin` uses for maintenance (`BRIQUE_HOST_LAUNCHER`), the administration
+   scripts and recipes of this version in `deploy/` and the proxy configuration, and writes the
+   candidate `deployment.json`: the current one with the new commit, image digest and Wrapper
+   manifest digest. An update is refused while a runtime transition is pending.
 3. `./admin runtime switch <image> <candidate>` checks the candidate, stops the instance, takes a
    backup, selects the new image and starts it; if the new image does not become ready, it selects
    the previous one again. Nothing else of the deployment changes: identity, policy, secrets, data.
+4. The previous tooling comes back with the previous image: `runtime recover` boots it with its own
+   recipes and proxy configuration and puts the previous maintenance launcher back once the
+   transition is finished, and the Launcher puts it all back when the update stops before a
+   transition was staged. A successful switch forgets the copy. A copy left by an update cut
+   before its switch is restored by the next update before it starts.
 
 When the Launcher's version is the one already installed, Update says so and does nothing.
 
@@ -495,7 +588,8 @@ brique-launcher deployment validate deployment.json wrappers.json --json
 the expected public signing key fingerprint, the source commit, the image SHA-256 digest (the
 local image ID of an image built on the destination, or the registry digest of an image assembled by
 hand) and the target platform. The contract accepts `linux/amd64` and `linux/arm64`. It also declares the
-instance and machine directory paths and, when used, the publication and the web profile.
+instance and machine directory paths and, when used, the publication, the web profile and the
+retention of its backups, images and publications (see "Retention on the server").
 `runtime.wrapper_manifest_digest` is the SHA-256 digest of the exact bytes of `wrappers.json`.
 The command checks this binding and the platform agreement. The current validation is
 document-only. Checking the actual image, mount objects, binary contents and instance identity
@@ -520,7 +614,7 @@ Launcher.
 | Context and Capacity definitions | `context.json` and the Context's `capacity/` directory. The instance can change contracts and DSL that use delivered bindings. A Context reload may be required to adopt a file edit. |
 | Wrapper execution inputs | `code/<wrapper>/`, shared instance `wrapper/` libraries and `venv/` or `envs/<name>/venv/`. The builder prepares their production equivalents in the image. Today the development execution loop can also compile into `build/<wrapper>/`. |
 | Business data | `matter/`, including transfer staging, the durable event store under `matter/.events/` and Continuity Matters. Documents and other mutable elements stay with the instance. |
-| Observations and derived data | Context-local `trace/` segments follow the configured retention policy. The semantic index under `projection/` and generated UI builds can be rebuilt from their sources. The web host uses a separately selected immutable publication. |
+| Observations and derived data | Context-local `trace/` segments are kept until removed: retention is off unless the Context sets `trace.max_total_bytes` (bytes, preferred) or `trace.max_segments`; see the guide (“Choose what a Trace records”) and `engine/template/context.json`. The semantic index under `projection/` and generated UI builds can be rebuilt from their sources. The web host uses a separately selected immutable publication. |
 | Machine state | The protected security directory holds identity, activation and replay state, secrets, audit and `wrappers/<name>/` private state. The Launcher registry stores the installed runtime and publication selection. |
 | Temporary execution state | Context-local `tmp/wrapper_<name>/`, local control sockets and discovery files. The deployed layout must provide the writable paths required by these components. |
 
@@ -594,7 +688,10 @@ The health check verifies authenticated engine readiness and the web health endp
 enabled. `brique-admin restart` waits for the selected runtime to start again. It uses the
 same image, mounts and identity and runs with the local Docker image cache. `brique-admin stop`
 persists the stop in `launcher/`. After a host restart or container replacement, the supervisor
-remains available for `brique-admin start` and the instance reports `stopped` until started.
+starts the instance again if it was running, and leaves a stopped one stopped until
+`brique-admin start`. An engine that exits with a failure nobody asked for (a crash, a kill) is
+started again by its supervisor after 2, 10 then 30 seconds, at most three times within ten
+minutes; after that it stays `failed`, its status says why, and `brique-admin start` starts it.
 `brique-admin logs` shows the latest combined engine and web log. Use
 `brique-admin logs --component launcher` for bootstrap and supervisor output.
 
@@ -667,12 +764,18 @@ deploy/brique-admin logs --component proxy
 The private profile binds to a LAN, VPN or loopback address. Distribute Caddy's public
 local CA certificate from `proxy/data/caddy/pki/authorities/local/root.crt` to the clients
 that should trust it. The server profile uses a public DNS name and ACME TLS-ALPN-01 on
-TCP 443. The proxy shares the service's network namespace. If replacing the Brique
-container, recreate both services together so Caddy attaches to the replacement.
+TCP 443. The proxy and the Brique service share the network namespace of a third service,
+`network`, which only holds it and publishes port 443 (it runs `sleep` from the pinned Caddy
+image). Docker can restart the Brique container on its own, after a crash of its supervisor, and
+Caddy stays attached: the Web UI comes back with it. A runtime switch or recovery to recipes from
+before this service removes it, so that their Brique service publishes port 443 again.
 [TLS Compose overlay](../deploy/compose.tls.yaml)
 
 The proxy serves the published UI, its public WebSockets and Matter bearer transfers.
-Their admission stays in the engine. Optional routes are selected independently:
+Their admission stays in the engine. While the instance is stopped, starting or restarting,
+the proxy answers 503 "Brique instance unavailable" with `Retry-After: 10` instead of a 502.
+A deployment gets this configuration when its `proxy/Caddyfile` is next written (installation,
+runtime update). Optional routes are selected independently:
 
 - `remote_mcp` opens `/mcp` to the prepared `mcp_remote` Wrapper at
   `127.0.0.1:18220`. Its bearer-token policy applies.
@@ -708,7 +811,10 @@ To restore to a fresh host, fence the source so it cannot start again with that 
 Capture the authoritative checkpoint on the stopped source after its last activity.
 Transfer the checkpoint through the same protected channel as the archive. Reconcile any
 external effects since the snapshot. On the destination, set `BRIQUE_DEPLOY_DIR` to a
-directory that does not exist and `BRIQUE_IMAGE` to the archived digest.
+directory that does not exist and `BRIQUE_IMAGE` to the archived digest. The `./admin` of a
+deployment installed by the Launcher sets the image and, when the restored directory has no
+`host/brique-launcher` yet, uses the native launcher of its own deployment
+(`BRIQUE_DEPLOY_DIR=/srv/restored ./admin backup restore …`).
 
 ```sh
 # On the fenced source
@@ -729,6 +835,41 @@ before shutdown. Each switch saves a cold backup and writes its pending selectio
 previous image using the current durable state. After an interrupted operation,
 `deploy/brique-admin runtime recover` selects the previous image. The administrative log
 is in `launcher/administration.jsonl`.
+
+#### Retention on the server
+
+After a successful backup, runtime switch or Git pull, `./admin` runs
+`brique-launcher deployment retention <deployment-directory> <backup-directory>`, which removes
+what the deployment no longer needs:
+
+- the oldest cold backups of `backups/` beyond the 5 newest (names `<UTC time>-<id>`; a backup
+  being written, `.creating-*`, and any other file are left alone);
+- the oldest tags of the `brique-local/<alias>` images of this deployment beyond 2 images. The
+  Launcher labels each image it builds with `brique.deployment=<Compose project>` (`BRIQUE_PROJECT`,
+  `<alias>-<digest of the directory>`), and retention lists only the images with that label: another
+  deployment of the same alias on the server, and an image built before the label, are never
+  removed. The active image
+  (`launcher/image-reference`, or before any switch `brique-local/<alias>@<runtime.image_digest>` of
+  `deployment.json`) and the previous one, which a completed switch records in
+  `launcher/previous-image-reference`, are always kept. When the active image is not in Docker under that
+  name (an image made by hand), no image is removed. Tags are removed without force, so Docker
+  keeps an image a container still uses;
+- the oldest publication generations of the publication store beyond the 3 newest. The generation
+  of `deployment.json` and the one the launcher registry selects are always kept. A store holding a
+  single publication at its root is left alone.
+
+Nothing is removed while `launcher/runtime-transition.json` or `launcher/git-transition.json` is
+pending: their recovery needs the backup, the image and the publication they recorded. A removal
+the system refuses is reported and does not fail the operation. The counts are set in
+`deployment.json`, each from 1 to 1000 (images from 2):
+
+```json
+"retention": { "backups": 10, "images": 3, "publications": 5 }
+```
+
+**Remove from server** in the Launcher deletes the deployment directory with its backups, unless
+you keep them: they are then moved beside it, to `<directory>-backups-<UTC time>`, and still hold
+the world, the keys and the data of the instance.
 
 ### Synchronize instance sources with Git
 
@@ -783,6 +924,76 @@ instance is restarted.
 The operator recipe includes a repeatable instance, a two-Wrapper composition, a
 native baseline, and the Linux Compose acceptance matrix. [Qualification recipe](../deploy/qualification.md)
 
+The deployment bench repeats part of it without a server: `launcher/deployment_bench_test.go`
+deploys the instance template with a Web UI and Git to a throwaway Linux server (Docker-in-Docker
+with sshd) and a throwaway Git origin, on a private Docker network, through the Launcher's web API.
+It checks the Git connection (confirmed host key, deploy key, branch publication), pull (unchanged,
+delivered, refused on a modified checkout), a push refused on a diverged branch that keeps the
+server's commit, and the retention of the Web publications. On the same deployment it then checks
+the lifecycle (engine killed, supervisor killed, SIGTERM then start, host restart with a running
+and a stopped instance, a second Compose project refused) and security (a signing key readable by
+others, a wrong key fingerprint, a policy applied online, a secret added and removed without its
+value shown). Last, a cold backup of the stopped source is restored to a new directory and started
+in its place; an altered archive, a backup older than the source checkpoint and a backup recording
+another checkpoint than its content are refused; the image's `check` refuses a changed `run.cmd`,
+a binding absent from the inventory and changed prepared files (an interpreted source, a compiled
+Wrapper). It needs Docker, Node, git, ssh and the local runtime package (`npm run setup`), and runs
+on request:
+`BRIQUE_DEPLOY_BENCH=1 go test -count=1 -timeout 60m -run '^TestDeploymentBench$' ./launcher`.
+The server's Docker data stays in the volume `brique-deploy-bench-docker`, so a later run reuses
+its images (about 3 minutes then).
+
+## Engine capacity contract
+
+The engine's own capacities are described in `engine/<family>/capacity/*.json` (communication, execution, matter,
+reflexive, trace). Each descriptor states what is specific to it in `transformation_contract`: `invariants`, `success`
+and `failure`, where a failure names its `code` and its `details.reason` with their exact values. What every engine
+capacity shares is stated once here. `engine/capacity_coverage.json` names the tests that prove each clause, and
+`TestEngineCapacityContractsAreCovered` keeps it true.
+
+**Common guarantees**
+
+* **EC-1 · One final answer.** An admitted Intention that awaits a response gets exactly one final response:
+  `status: "ok"` with its payload, or `status: "error"` with `error { origin, code, message, details }`. `origin` is
+  the answering family. A long operation may send `running` before it (`wrapper.start`, `wrapper.restart`).
+  `intention.export` and `intention.import` are the exception: they are called with `await_response: false` and
+  report through one `intention.file.result` Intention to the calling UI block.
+* **EC-2 · Closed codes.** `code` is one of `refused`, `invalid`, `not_found`, `unauthorized`, `conflict`, `timeout`,
+  `unavailable`, `internal`, `configuration`, `read_fail`. `details.reason` says what happened and is what callers
+  react to, with the code as a fallback (`templates/instance/wrapper/Wrapper.md` §14.1.2). `details.outcome` is
+  `not_run` when nothing was done and `unknown` when it cannot be known.
+* **EC-3 · Admission comes first.** Rights are decided at the door, before the family runs (`engine/SECURITY.md` §4).
+  A capacity that is not granted is answered `unauthorized` / `capability_denied`. For a caller of another instance,
+  an element it may not touch and an absent element get the same answer, `not_found` / `"not found"` (D06); the
+  precise rule goes to the denial journal, never to the response.
+* **EC-4 · A full family refuses, it does not queue.** When the job slots of the matter or reflexive family, or of
+  the execution family for user capacities, are all taken (Context resource profile), the call is answered
+  `unavailable`, reason `busy`, outcome `not_run`, nothing is done, and the trace records `FamilySaturated`. The
+  other engine capacities have their own bound: `wrapper.*` and `context.*` run apart from the job slots,
+  `trace.user` answers `busy` when its ingestion ring is full, and the file actions answer `file_action_queue_full`.
+* **EC-5 · A malformed call is refused before the capacity runs.** A missing `intention_id` is answered `invalid` /
+  `missing_intention_id`, a missing capacity name `invalid` / `missing_cap_name`, and an unknown capacity of the
+  matter, reflexive, trace or execution family `not_found` / `unknown_cap` (an unknown `context.*` control is
+  `invalid` / `unknown_cap`). The matter family also answers `invalid` / `invalid_identifier` (with `details.param`)
+  when an identifier parameter is not a single name.
+* **EC-6 · A crash is an answer.** A panic in a capacity is answered `internal` / `handler_panic`; the family and the
+  engine go on. The panic gives no guarantee beyond the capacity's own atomicity invariants.
+* **EC-7 · Every job is traced.** The trace records `FamilyEnter` and `FamilyExit` around every job of the matter
+  and reflexive families and every user job of the execution family, when the trace level admits them.
+* **EC-8 · Stopping.** An Intention that reaches a family after it began to stop is not answered: the caller sees its
+  connection end and the outcome is unknown.
+
+**Matter write guards.** Every mutating Matter capacity (`matter.create`, `write`, `append`, `truncate`, `clone`,
+`derive`, `delete`, and the commit of a lease upload) checks, before it changes anything:
+
+* **MG-1 · Quarantine.** A Matter whose transaction journal could not be recovered at start is answered
+  `unavailable` / `matter_quarantined`, for every Matter capacity, until it is repaired and its Context restarted.
+* **MG-2 · Pending recovery.** A Matter with a recovery-pending transaction is answered `internal` /
+  `recovery_pending`; a restart rolls it forward.
+* **MG-3 · Budgets.** The Matter budgets of `engine/SECURITY.md` §4 refuse with `disk_space_low` (free disk below
+  `min_free_disk_mib`, for every caller), `byte_budget_exceeded` and `rate_limited` (external callers only), all with
+  code `refused`. Opening a lease beyond the lease quota is refused with `quota_reached`.
+
 ## Security in short
 
 An instance talks to other instances over signed HTTPS only once it has been given a name and keys:
@@ -815,6 +1026,69 @@ brique-sec --root <instance>/root apply --reload                          # noth
 
 Platforms: linux, darwin and windows. The windows code is cross-compiled and vetted
 (`GOOS=windows go vet ./...`); it has not yet been run on a windows machine.
+
+## Context resources
+
+Each loaded Context keeps its own five family loops and its direct address. Contexts declared by the parent start recursively. The root owns the semantic projection and the Matter maintenance scheduler. Each Context declares its participation through `brique.projection.enable` (default `true`). A `false` excludes that Context and its entire subtree from meaning rebuilds, synchronization, targeted updates and edit-triggered indexing. The runtime lifecycle and direct descriptor reads are independent. Changing participation followed by `meaning.update {sync:true}` retracts or restores the subtree; a regular synchronization also detects the change, including in-place descriptor edits.
+
+The retained vocabulary uses the shared `vocab_nodes` tree in the projection SQLite database. `vocab_sources` assigns a numeric identifier to each contributing Context, explicit enrichment, or unattributed legacy vocabulary. `vocab_source_nodes` associates only terminal paths or values with their sources; ancestor path segments are shared. Incremental indexing commits new associations with meaning rows. Disabling a Context removes its subtree's associations and prunes only nodes that have no remaining source or descendant, preserving shared terms and explicit enrichment. Ordinary descriptor deletion retains its learned vocabulary. Explicit vocabulary removal removes the affected terms from every source. Each new database generation carries forward the retained associations, including meaning-only rebuilds. `vocabulary.json` and `vocabulary.llm.txt` are derived exports; a pending marker permits repair after interrupted export finalization. A previous `vocabulary.sources.json` is imported, checked and removed after the SQLite transaction succeeds. Older merged vocabularies without attribution are migrated using their indexed elements, with the remaining unattributable legacy terms retained. If the SQLite database itself is lost, its surviving vocabulary JSON can restore terms but cannot recover their historical Context associations.
+
+Use `edit.get_element_template` with `{"item_type":"context"}` to discover the resource profiles. Pass `resource_profile` to preview one, or set it on the Context item in `edit.create` to select it in the resulting descriptor. BriqueEditor offers the same choice at creation. The template defaults to `light`. A supplied descriptor keeps its limits unless the call explicitly selects a profile. Only the six numeric settings below are written by profile selection. Existing Contexts retain their stored settings.
+
+| Family and key | Light | Standard | Intensive |
+|---|---:|---:|---:|
+| Communication `ingress_buffer` | 16 | 256 | 4096 |
+| Communication `egress_buffer` per interface | 16 | 16 | 16 |
+| Execution `max_concurrent_jobs` | 16 | 128 | 1024 |
+| Matter `max_handlers` | 32 | 128 | 512 |
+| Reflexive `max_handlers` | 8 | 32 | 64 |
+| Reflexive `inbox_capacity` | 8 | 16 | 16 |
+
+The profiles are examples, not tiers: they fill these six settings in the Context's `context.json`, and you tune each
+number by hand afterwards for a finer configuration; that is the main mechanism, and a profile is only a starting point.
+In the template, `/root/agentic` has `max_concurrent_jobs: 128` and its responsibility subcontexts each have 16 execution jobs.
+Their Capacities can use the configured Agentic wrappers, independently of the Context that declares the Capacity. The nominal template
+selects `agentic_core_rust`; `agentic_core_python` can coexist with it. Each wrapper has its own execution slots and queue limits, and
+several Continuities can run concurrently within it. A saturated Context returns `busy`, which the wrapper libraries can retry
+(`BRIQUE_BUSY_*`). Tune the affected Context's `max_concurrent_jobs` and the selected wrapper's runtime settings for the intended load.
+The [Agentic concurrency model](../templates/instance/root/agentic/document/agentic_core_concurrency_model.md) explains run ownership,
+process-local inference windows and the conditions for additional execution identities.
+
+- The signed HTTPS interface sends through one writer per peer: each peer endpoint has its own queue of 16 signed messages and keeps their order, so a peer that does not answer delays only the messages to itself; an intention to a peer whose queue is full is refused at once with `signed_external_queue_full`, and its caller is answered `unavailable`. A response to a peer's request is not refused that way, since its caller on the peer would learn nothing and wait for the expiry of its request (5 minutes): it was never sent, so it is offered again after a pause growing from 25 ms to 1 s, for at most 30 s, then dropped and traced (`CommReject`, `signed_external_queue_full`). A send whose outcome is unknown is never repeated.
+- A routing loop waits at most one second for a place in the inbox of a Context. Past it the message is refused as `unavailable`, reason `busy`, `details.outcome: "not_run"`: the refusal is traced, and a caller that awaits an answer gets it at once. Two Contexts, or one Context calling itself in a burst, therefore cannot freeze each other. A saturated family (Matter, Reflexive, Execution, Trace) sends its `busy` answer (formerly `loop busy`) apart from its dispatch loop, which goes on reading its inbox. An intention for a family that does not exist, or for a Context whose families are gone, is answered at once (`invalid`, or `unavailable` / `context_stopped`) instead of being dropped.
+- Waits are short by default and longer only where declared (wrapper/Wrapper.md §9.1). A caller gives up after 10 s of silence: a DSL step (`default_invoke_timeout_ms`) and an outbound call of a wrapper (`BRIQUE_CALL_SILENCE_MS`). A working capacity says `running` every 3 s (`BRIQUE_HEARTBEAT_MS`), and so does the engine for a DSL capacity, for a wrapper it builds or starts before a call, and for `meaning.update` and `meaning.rebuild`. A capacity runs for at most 2 min unless its descriptor declares `brique.max_duration_s` (up to 48 h). The capacity enforces this bound itself: the wrapper library or, for DSL, the engine answers `timeout` (`max_duration_exceeded`) and drops any later result. The engine passes the declared bounds to each wrapper in `BRIQUE_CAPACITY_MAX_DURATION_MS`.
+- Communication keeps its family and inter-Context inboxes. WebSocket, unsigned HTTP ingress and browser bridges acquire the external inbox when they need it. Signed ingress uses its own authenticated path. Physical transport outcomes need queues only where their producers are present.
+- Matter and Reflexive share immutable dispatch tables and resource extractors. The recipient still runs its own handler and applies the authority carried by the Delivery.
+- The family inboxes, the inter-Context inbox, the interface ingress queue and the Trace answer queue reserve their places at startup, but a place costs 8 or 16 bytes, whatever the message weighs: they carry `junction.Delivery` values, which hold their message by pointer, or plain pointers. The per-interface egress queues (16 places by default) still hold whole messages. A larger `ingress_buffer` therefore costs little at rest (4,096 places take 32 KiB). With so small a live heap, the engine raises the Go collector target to `GOGC=400` so a burst does not trigger a collection every few hundred messages. A large live heap may then grow to five times its size between collections. Set `GOGC` or `GOMEMLIMIT` in the engine's environment to choose otherwise; an explicit `GOGC` always wins.
+- Trace recording is off in the default template. Disabled Trace still validates and answers `trace.user` with `accepted: false` for a valid request. It keeps a small Capacity inbox and lacks the recording ring, batch pool, writer and flush ticker. With recording enabled, zero or omitted tuning values select the positive defaults. Payload persistence remains a separate setting. Change the descriptor and restart the Context to apply recording settings. Stopping waits for the bounded final flush and releases the recording buffers.
+- Matter registers durable work after restoring the outbox or attempting publication of a persistent event marker. A shared five-second tick schedules at most four concurrent passes, with one active pass per MatterLoop. Outbox-only retries avoid scanning marker files. A clean pass removes an idle Loop from the registry. Recovery, authorization and durable files stay in the Context.
+
+### Measuring Contexts
+
+Build the benchmark binary once and run each population in its own process. For example, on macOS:
+
+```sh
+go test -c -o /tmp/brique-context.test ./engine/context
+GOMAXPROCS=6 BRIQUE_BENCH_CONTEXTS=1000 BRIQUE_BENCH_IDLE=12s BRIQUE_BENCH_REQUESTS=800 \
+  /usr/bin/time -l /tmp/brique-context.test -test.run '^$' -test.bench '^BenchmarkContextWorld$' \
+  -test.benchtime=1x -test.benchmem
+```
+
+`BRIQUE_BENCH_FANOUT` controls the tree shape. `BRIQUE_BENCH_SCENARIO` accepts `minimal`, `documents`, `dsl`, `interfaces`, `trace` or `matter`. The interface scenario exercises WebSocket requests and includes declared wrappers at rest. `BRIQUE_BENCH_PROFILE` loads the selected numeric limits from the same embedded template used by `edit.create`. Set `BRIQUE_BENCH_ROOT_PROJECTION=off` to isolate the Matter scheduler in a benchmark. `BRIQUE_BENCH_PROFILE_DIR` writes heap and goroutine profiles outside the measured idle interval. On Linux, use `/usr/bin/time -v` for process-level statistics. The benchmark reports live Go heap after GC separately from peak RSS, CPU used during the idle interval, physical block I/O counters, goroutines and file descriptors where available. With requests enabled, it reports throughput and p50/p95 latency for up to eight concurrent callers.
+
+The minimal-world measurements below use Apple M4, Go 1.26.10 and `GOMAXPROCS=6`. The fixture keeps root projection synchronization enabled.
+
+| Minimal Contexts | Live heap after GC | Startup | Goroutines |
+|---:|---:|---:|---:|
+| 100 | 1.6 MiB | 2.5 ms | 903 |
+| 500 | 7.8 MiB | 8.1 ms | 4,503 |
+| 1,000 | 15.6 MiB | 17.1 ms | 9,003 |
+| 5,000 | 77.8 MiB | 90 ms | 45,003 |
+| 10,000 | 155.6 MiB | 211 ms | 90,003 |
+
+About 16 KiB per Context. The 10,000-Context run peaked at 517 MiB of process RSS. In a separate 1,000-Context run with root projection suspended, the process used 1.75 ms of CPU over 12 seconds at idle. On Ubuntu ARM64, `strace -f -ttt -e trace=openat,getdents64` observed zero opens of Matter event directories during the same idle workload. `BRIQUE_BENCH_IDLE_MARKERS=1` marks the measurement interval. The benchmark runs under the same collector target as the engine.
+
+All three profiles completed 1,600 real WebSocket exchanges on a 32-Context fixture with eight clients. Live heap per Context with an interface was 52 KiB for light, 55 KiB for standard and 84 KiB for intensive. The median p95s over three runs were 285, 255 and 254 µs, at 44,000 to 48,000 exchanges per second. This workload checks transport and allocation. It leaves sustained saturation of each profile to deployment-specific qualification.
 
 ## Test
 

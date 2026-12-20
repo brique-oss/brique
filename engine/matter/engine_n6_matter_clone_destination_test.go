@@ -79,6 +79,8 @@ func TestEngine_N6_MAT_31_MatterCloneDefaultsToAddressedContext(t *testing.T) {
 //
 // An unresolvable destination_ctx_id fails the request with not_found and
 // performs no copy.
+//
+//brique:covers matter.clone | code not_found, reason destination_not_found
 func TestEngine_N6_MAT_32_MatterCloneInvalidDestinationContext(t *testing.T) {
 	h := newEngineN6MatterHarness(t)
 
@@ -157,6 +159,8 @@ func TestEngine_N6_MAT_34_StructureCloneInvalidDestinationContext(t *testing.T) 
 // matter.clone with source_matter_id == target_matter_id is allowed when
 // destination_ctx_id names a different context: the id is a distinct
 // namespace entry there.
+//
+//brique:covers matter.clone | When cloning to a different context
 func TestEngine_N6_MAT_35_MatterCloneSameIDAcrossContextsAllowed(t *testing.T) {
 	h := newEngineN6MatterHarness(t)
 

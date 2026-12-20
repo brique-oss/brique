@@ -82,9 +82,11 @@ Avant chaque exécution :
 
 ## 5. Préconditions à vérifier
 
+La simulation s'exécute dans une instance temporaire dédiée. Dans son `root/atelier/validation_agentic/context.json`, `brique.projection.enable` doit être explicitement `true`. Le template normal garde cette valeur à `false`. Le pilote de test vérifie ce prérequis puis synchronise la projection sémantique.
+
 La simulation n'est pas lancée si l'une de ces préconditions échoue :
 
-- le Context `/root/atelier/validation_agentic` démarre ;
+- le pilote de test démarre explicitement le Context `/root/atelier/validation_agentic` s’il est arrêté, puis l’arrête en fin d’expérience s’il en a pris l’initiative ;
 - le wrapper `validation_tools` est prêt ;
 - `meaning.query` retrouve au moins une Capacity et une Matter du monde atelier ;
 - `read.meaning` rend les sections fonctionnelles des Capacities ;
@@ -405,7 +407,7 @@ Le banc est représentatif si :
 | REAL-ATELIER-PRESSION | à implémenter, opt-in | tours 3 à 5 avec limite de contexte basse : compaction réelle jugée sur le résumé |
 | REAL-ATELIER-CAPACITY | à implémenter, opt-in | pilote Capacity avec un vrai modèle (variante `examiner_dossier_commandes_reel`) |
 
-Les scénarios déterministes vivent dans `agentic_core/tests/integration/test_scenarios_19.py`. Les profils réels vivent dans `agentic_core/tests/real/test_atelier_scenarios.py`.
+Le pilote de test Python se trouve dans `root/agentic/code/agentic_core_python/tests/`. Les scénarios déterministes sont dans `integration/test_scenarios_19.py` et les profils réels dans `real/test_atelier_scenarios.py`. Ils sollicitent le moteur nominal et les wrappers sélectionnés par les descripteurs des Capacities.
 
 La limite S44 reste hors de cette réalisation : elle demeure un échec attendu transversal, et non une particularité du monde Atelier.
 
@@ -428,7 +430,7 @@ Un brouillon `BR-0001` est préparé, l'usage dépasse le seuil requis, le messa
 
 ### S67 — délégation
 
-Le pilote Matter crée une continuité fille, lui transmet l'enquête logistique et attend son retour. La fille, pilotée par le même pilote, appelle `expedition.suivre` ; son historique ne pollue pas celui du parent. Attendu : un seul appel `expedition.suivre`, retour reçu comme résultat d'attente, une réponse finale du parent. La politique du parent autorise `/root/agentic/continuity.create` (la création d'une continuité est une capacité du moteur agentic, jamais un effet métier).
+Le pilote Matter crée une continuité fille, lui transmet l'enquête logistique et attend son retour. La fille, pilotée par le même pilote, appelle `expedition.suivre` ; son historique ne pollue pas celui du parent. Attendu : un seul appel `expedition.suivre`, retour reçu comme résultat d'attente, une réponse finale du parent. La politique du parent autorise `/root/agentic/continuity/continuity.create` (la création d'une continuité est une capacité du moteur agentic, jamais un effet métier).
 
 ### S68 — audit concurrent et frontière du monde
 

@@ -34,6 +34,7 @@ func creationFixture(t *testing.T, secScript string) (Store, CreateInstanceOptio
 		t.Skip("the fake brique-sec is a shell script")
 	}
 	base := t.TempDir()
+	keepGoCaches(t)
 	t.Setenv("HOME", filepath.Join(base, "home"))
 	t.Setenv(hostdir.Environment, "")
 	template := filepath.Join(base, "templates", "instance")
@@ -43,6 +44,8 @@ func creationFixture(t *testing.T, secScript string) (Store, CreateInstanceOptio
 		"node_modules/x/index.js":              "must not be copied",
 		"root/code/wrapper/Cargo.toml":         "[package]",
 		"root/code/wrapper/target/release/app": "must not be copied",
+		"root/projection/meaning.sqlite":       "must not be copied",
+		"root/projection/vocabulary.json":      "must not be copied",
 		"wrapper/go/lib/lib.go":                "package lib",
 	} {
 		full := filepath.Join(template, path)
@@ -82,7 +85,7 @@ func TestCreateInstanceCopiesTheTemplateInitialisesAndRegisters(t *testing.T) {
 			t.Fatalf("not copied: %s", copied)
 		}
 	}
-	for _, excluded := range []string{"node_modules", "root/code/wrapper/target"} {
+	for _, excluded := range []string{"node_modules", "root/code/wrapper/target", "root/projection"} {
 		if _, err := os.Stat(filepath.Join(target, excluded)); !os.IsNotExist(err) {
 			t.Fatalf("generated path %s should be absent, got %v", excluded, err)
 		}
@@ -280,7 +283,7 @@ func TestWebUICreatesInBackgroundAndReportsWrapperFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	job = poll(func(job createInstanceJob) bool { return !job.Running })
-	if job.Result == nil || job.Error != "" || !job.Result.PythonReady || job.Result.WrapperReady || job.Result.Publication != "skipped" ||
+	if job.Result == nil || job.Error != "" || !job.Result.EnvironmentsReady || job.Result.WrapperReady || job.Result.Publication != "skipped" ||
 		len(job.Result.Warnings) != 1 || !strings.Contains(job.Result.Warnings[0], "tool-unavailable") {
 		t.Fatalf("creation result: %+v (%+v)", job, job.Result)
 	}
@@ -572,31 +575,74 @@ func buildinfoForTest() buildinfo.Info {
 	return buildinfo.Info{Format: buildinfo.Format, EngineVersion: "test", GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH}
 }
 
-// The reader and the architect MCP wrappers run the same program with different settings, and the engine finds the code of a wrapper in
-// code/<wrapper name>: the template holds two folders (a link would not survive the packaging of the extension). They must stay the same.
+// The reader, the remote and the architect MCP wrappers run the same program with different settings, and the engine finds the code of a
+// wrapper in code/<wrapper name>: the template holds one folder each (a link would not survive the packaging of the extension). Their
+// sources must stay the same, except the anchor of the response capacity: each wrapper declares its own (mcp.response,
+// mcp.reader.response, mcp.remote.response) in <wrapper name>_response.go. Build outputs left in a folder are not sources and are ignored.
 func TestTemplateReaderMCPCodeIsTheArchitectCode(t *testing.T) {
-	code := filepath.Join("..", "templates", "instance", "root", "mcp", "code")
-	architect, err := os.ReadDir(filepath.Join(code, "mcp_server_go"))
-	if err != nil || len(architect) == 0 {
-		t.Fatalf("template mcp_server_go: %v", err)
+	checkMCPTemplateCopies(t, filepath.Join("..", "templates", "instance", "root", "mcp", "code"))
+}
+
+func checkMCPTemplateCopies(t *testing.T, code string) {
+	t.Helper()
+	architect := mcpTemplateSources(t, filepath.Join(code, "mcp_server_go"))
+	anchor, ok := architect["mcp_response.go"]
+	if !ok || len(architect) < 2 {
+		t.Fatalf("template mcp_server_go has no mcp_response.go or too few sources: %d", len(architect))
 	}
-	reader, err := os.ReadDir(filepath.Join(code, "mcp_reader"))
-	if err != nil || len(reader) != len(architect) {
-		t.Fatalf("template mcp_reader has %d entries, mcp_server_go %d (%v)", len(reader), len(architect), err)
-	}
-	for _, entry := range architect {
-		a, errA := os.ReadFile(filepath.Join(code, "mcp_server_go", entry.Name()))
-		r, errR := os.ReadFile(filepath.Join(code, "mcp_reader", entry.Name()))
-		if errA != nil || errR != nil || !bytes.Equal(a, r) {
-			t.Fatalf("%s differs between mcp_server_go and mcp_reader (copy the folder again)", entry.Name())
+	for _, copyName := range []string{"mcp_reader", "mcp_remote"} {
+		folder := filepath.Join(code, copyName)
+		if info, err := os.Lstat(folder); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s must be a real folder (%v)", copyName, err)
 		}
-	}
-	if info, err := os.Lstat(filepath.Join(code, "mcp_reader")); err != nil || info.Mode()&os.ModeSymlink != 0 {
-		t.Fatal("mcp_reader must be a real folder")
+		sources := mcpTemplateSources(t, folder)
+		ownAnchor := copyName + "_response.go"
+		wantAnchor := bytes.Replace(anchor, []byte(`name="mcp.response"`), []byte(`name="mcp.`+strings.TrimPrefix(copyName, "mcp_")+`.response"`), 1)
+		if bytes.Equal(wantAnchor, anchor) {
+			t.Fatal("mcp_response.go no longer declares the mcp.response capacity")
+		}
+		if !bytes.Equal(sources[ownAnchor], wantAnchor) {
+			t.Fatalf("%s/%s must be mcp_response.go with its own response capacity name", copyName, ownAnchor)
+		}
+		if len(sources) != len(architect) {
+			t.Fatalf("%s has %d sources, mcp_server_go %d (copy the folder again)", copyName, len(sources), len(architect))
+		}
+		for name, content := range architect {
+			if name == "mcp_response.go" {
+				continue
+			}
+			if got, present := sources[name]; !present || !bytes.Equal(got, content) {
+				t.Fatalf("%s differs between mcp_server_go and %s (copy the folder again)", name, copyName)
+			}
+		}
 	}
 }
 
-func TestPreparePythonEnvironmentsBuildsOneVenvForEachRequirementsFile(t *testing.T) {
+// mcpTemplateSources reads the Go sources and module files of one MCP wrapper folder.
+func mcpTemplateSources(t *testing.T, folder string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatalf("template %s: %v", folder, err)
+	}
+	sources := map[string][]byte{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !(strings.HasSuffix(name, ".go") || name == "go.mod" || name == "go.sum") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(folder, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = content
+	}
+	return sources
+}
+
+const pythonEnvironmentDescriptor = `{"prepare":{"type":"python-venv","requirements":"requirements.txt"}}`
+
+func TestPrepareEnvironmentsBuildsDeclaredPythonVenv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell scripts")
 	}
@@ -606,7 +652,13 @@ func TestPreparePythonEnvironmentsBuildsOneVenvForEachRequirementsFile(t *testin
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(instance, "envs", "env1", "requirements.txt"), []byte("websockets\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(instance, "envs", "env1", "dependencies.txt"), []byte("websockets\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instance, "envs", "env1", "environment.json"), []byte(`{"prepare":{"type":"python-venv","requirements":"dependencies.txt"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instance, "envs", "empty", "requirements.txt"), []byte("websockets\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
@@ -617,22 +669,22 @@ func TestPreparePythonEnvironmentsBuildsOneVenvForEachRequirementsFile(t *testin
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
-	if warnings := PreparePythonEnvironments(context.Background(), instance); len(warnings) != 0 {
+	if warnings := PrepareEnvironments(context.Background(), instance); len(warnings) != 0 {
 		t.Fatalf("warnings: %v", warnings)
 	}
 	if _, err := os.Stat(filepath.Join(instance, "envs", "env1", "venv", "bin", "python")); err != nil {
 		t.Fatal("the venv was not made")
 	}
 	if _, err := os.Stat(filepath.Join(instance, "envs", "empty", "venv")); err == nil {
-		t.Fatal("a folder without requirements.txt got a venv")
+		t.Fatal("a folder without environment.json got a venv")
 	}
 	raw, _ := os.ReadFile(record)
-	if !strings.Contains(string(raw), "-m pip install") || !strings.Contains(string(raw), "-r "+filepath.Join(instance, "envs", "env1", "requirements.txt")) {
+	if !strings.Contains(string(raw), "-m pip install") || !strings.Contains(string(raw), "-r "+filepath.Join(instance, "envs", "env1", "dependencies.txt")) {
 		t.Fatalf("pip was not run on the requirements:\n%s", raw)
 	}
 }
 
-func TestPreparePythonEnvironmentsTurnsAFailureIntoAWarningThatSaysWhatToDo(t *testing.T) {
+func TestPrepareEnvironmentsTurnsAFailureIntoAWarningThatSaysWhatToDo(t *testing.T) {
 	instance := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(instance, "envs", "env1"), 0o755); err != nil {
 		t.Fatal(err)
@@ -640,17 +692,20 @@ func TestPreparePythonEnvironmentsTurnsAFailureIntoAWarningThatSaysWhatToDo(t *t
 	if err := os.WriteFile(filepath.Join(instance, "envs", "env1", "requirements.txt"), []byte("websockets\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(instance, "envs", "env1", "environment.json"), []byte(pythonEnvironmentDescriptor), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", t.TempDir()) // no python
-	warnings := PreparePythonEnvironments(context.Background(), instance)
+	warnings := PrepareEnvironments(context.Background(), instance)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "python3 was not found") || !strings.Contains(warnings[0], "-m venv") {
 		t.Fatalf("warnings: %v", warnings)
 	}
-	if len(PreparePythonEnvironments(context.Background(), t.TempDir())) != 0 {
+	if len(PrepareEnvironments(context.Background(), t.TempDir())) != 0 {
 		t.Fatal("an instance without envs/ has nothing to warn about")
 	}
 }
 
-func TestPreparePythonEnvironmentsPreservesExistingVenvOnFailure(t *testing.T) {
+func TestPrepareEnvironmentsPreservesExistingVenvOnFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test interpreter is a POSIX script")
 	}
@@ -661,7 +716,7 @@ func TestPreparePythonEnvironmentsPreservesExistingVenvOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, content := range map[string]string{
-		"requirements.txt": "example\n", "venv/pyvenv.cfg": "home = /usr/bin\n",
+		"environment.json": pythonEnvironmentDescriptor, "requirements.txt": "example\n", "venv/pyvenv.cfg": "home = /usr/bin\n",
 		"venv/bin/python": "#!/bin/sh\necho dependency-failed >&2\nexit 1\n",
 	} {
 		if err := os.WriteFile(filepath.Join(directory, path), []byte(content), 0o755); err != nil {
@@ -669,11 +724,44 @@ func TestPreparePythonEnvironmentsPreservesExistingVenvOnFailure(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	warnings := PreparePythonEnvironments(t.Context(), instance)
+	warnings := PrepareEnvironments(t.Context(), instance)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "dependency-failed") {
 		t.Fatalf("expected a pip error from the existing environment: %v", warnings)
 	}
 	if _, err := os.Stat(filepath.Join(venv, "bin", "python")); err != nil {
 		t.Fatalf("the existing virtual environment was removed: %v", err)
+	}
+}
+
+func TestPrepareEnvironmentsRunsDeclaredCommandsInOrder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	instance := t.TempDir()
+	for name, descriptor := range map[string]string{
+		"custom":  `{"prepare":{"type":"commands","commands":[["sh","-c","printf first > result"],["sh","-c","printf second >> result"]]}}`,
+		"failed":  `{"prepare":{"type":"commands","commands":[["sh","-c","exit 1"],["sh","-c","touch unexpected"]]}}`,
+		"invalid": `{"prepare":{"type":"commands","commands":[["sh","-c","touch unexpected"],[]]}}`,
+	} {
+		directory := filepath.Join(instance, "envs", name)
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "environment.json"), []byte(descriptor), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings := PrepareEnvironments(t.Context(), instance)
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "failed") || !strings.Contains(warnings[1], "invalid") {
+		t.Fatalf("warnings = %v", warnings)
+	}
+	result, err := os.ReadFile(filepath.Join(instance, "envs", "custom", "result"))
+	if err != nil || string(result) != "firstsecond" {
+		t.Fatalf("commands did not run in their environment directory in order: %q, %v", result, err)
+	}
+	for _, name := range []string{"failed", "invalid"} {
+		if _, err := os.Stat(filepath.Join(instance, "envs", name, "unexpected")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected command in %s: %v", name, err)
+		}
 	}
 }

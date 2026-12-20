@@ -845,7 +845,7 @@ func (l *CommLoop) forwardToRoot(msg circulation.Message, source ...junction.Del
 //   - emits a reject trace instead of forwarding when the target context is unknown.
 //
 // State/Storage Effects:
-// - may block until the resolved context channel accepts `msg` or `l.done` is closed.
+// - may wait at most contextOfferWait for a place in the resolved context channel.
 // - may enqueue the message on an internal context comm ingress channel.
 //
 // Inputs:
@@ -859,7 +859,8 @@ func (l *CommLoop) forwardToRoot(msg circulation.Message, source ...junction.Del
 //
 //
 // Contract:
-// - A full destination queue applies blocking backpressure and never drops.
+// - A full destination queue holds the sender back for at most contextOfferWait, then the message is
+//   refused as unavailable: traced, and an awaited intention is answered with the failure.
 // - Unknown targets fail closed with a reject trace and an explicit result.
 // - Nil `frame` or registry returns `deliveryInvalid` and is reported as a delivery failure.
 // - Shutdown while waiting returns `deliveryStopped`.
@@ -884,38 +885,49 @@ func (l *CommLoop) forwardToContext(addr shared.ContextAddr, msg circulation.Mes
 		l.failDelivery(msg, result, source...)
 		return result
 	}
-	select {
-	case ch <- delivery:
+	switch outcome, waited := offer(ch, delivery, contextOfferWait, l.done); outcome {
+	case offerAccepted:
 		return newDeliveryResult(deliveryAccepted, target, nil)
-	case <-l.done:
+	case offerTimedOut:
+		result := newDeliveryResult(deliveryBusy, target, fmt.Errorf("context %s did not take a message in %s: its queue stayed full", addr, waited.Round(time.Millisecond)))
+		l.failDelivery(msg, result, source...)
+		return result
+	default:
 		result := newDeliveryResult(deliveryStopped, target, fmt.Errorf("communication stopped before delivery to %s", addr))
 		l.failDelivery(msg, result, source...)
 		return result
 	}
 }
 
+// contextOfferWait is how long a routing loop waits for a place in the queue of a context. The loops of
+// two contexts can each wait on the other (a context that calls itself in a burst fills its own queue while
+// its families answer through the same loop): an endless wait froze both. Past this wait the message is
+// refused as unavailable, traced, and an awaited intention is answered at once.
+const contextOfferWait = time.Second
+
 func (l *CommLoop) reportDeliveryFailure(msg circulation.Message, result deliveryResult) {
 	if l == nil || result.accepted() {
 		return
 	}
-	reason := circulation.ValueReasonContextUnreachable
-	if result.Status == deliveryStopped {
-		reason = circulation.ValueReasonContextStopped
-	}
+	reason := result.reason()
 	detail := fmt.Sprintf("delivery failed: target=%s status=%s", result.Target, result.Status)
 	if result.Err != nil {
 		detail = result.Err.Error()
 	}
 	l.sendToTrace(msg, circulation.ValueTraceCommReject, reason, detail)
 	if result.Status != deliveryStopped && msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
-		l.sendDeliveryFailureAck(&msg, result.Target, reason)
+		l.sendDeliveryFailureAck(&msg, result.Target, reason, circulation.ValueOutcomeNotRun)
 	}
 }
 
+// reasonDeliveryOutcomeUnknown: a send failed in a way that does not say whether it arrived (review X3-04).
+const reasonDeliveryOutcomeUnknown = "delivery_outcome_unknown"
+
 // reportInterfaceEgressOutcome handles failures discovered after the local
 // interface queue accepted a message. An explicit non-2xx peer response is a
-// definitive rejection. A network error has an unknown delivery outcome and
-// therefore cannot safely manufacture a terminal response.
+// definitive rejection: nothing ran (outcome not_run). A network error has an
+// unknown delivery outcome: an awaited intention is answered so, never as a
+// refusal, and nothing resends it.
 func (l *CommLoop) reportInterfaceEgressOutcome(msg circulation.Message, outcome InterfaceEgressOutcome) {
 	if l == nil || outcome.Err == nil {
 		return
@@ -925,7 +937,11 @@ func (l *CommLoop) reportInterfaceEgressOutcome(msg circulation.Message, outcome
 		target = "@external"
 	}
 	if !outcome.Definitive {
-		l.sendToTrace(msg, circulation.ValueTraceCommDrop, "delivery_outcome_unknown", outcome.Err.Error())
+		// The send may have arrived: an awaited intention is answered at once, its outcome unknown (review X3-04).
+		l.sendToTrace(msg, circulation.ValueTraceCommDrop, reasonDeliveryOutcomeUnknown, outcome.Err.Error())
+		if outcome.Request == nil && msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
+			l.sendDeliveryFailureAck(&msg, target, reasonDeliveryOutcomeUnknown, circulation.ValueOutcomeUnknown)
+		}
 		return
 	}
 	if outcome.Request != nil && msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
@@ -934,13 +950,13 @@ func (l *CommLoop) reportInterfaceEgressOutcome(msg circulation.Message, outcome
 			reason = circulation.ValueReasonContextUnreachable
 		}
 		l.sendToTrace(msg, circulation.ValueTraceCommReject, reason, outcome.Err.Error())
-		l.rejectAdmittedExternal(*outcome.Request, msg, externalDestinationUnavailable)
+		l.rejectAdmittedExternal(*outcome.Request, msg, externalDestinationUnavailable, circulation.ReasonDetails(reason, outcome.outcome()))
 		return
 	}
 	if outcome.Reason != "" {
 		l.sendToTrace(msg, circulation.ValueTraceCommReject, outcome.Reason, outcome.Err.Error())
 		if msg.Kind == circulation.ValueKindIntention && msg.Intention.AwaitResponse {
-			l.sendDeliveryFailureAck(&msg, target, outcome.Reason)
+			l.sendDeliveryFailureAck(&msg, target, outcome.Reason, outcome.outcome())
 		}
 		return
 	}
@@ -982,7 +998,9 @@ func (l *CommLoop) loopInterfaceEgressOutcomes() {
 // - Reuses the requester's own address as the reply's `From` context, since the failure is
 //   local to routing and does not belong to any specific resolved context.
 
-func (l *CommLoop) sendDeliveryFailureAck(req *circulation.Message, target string, reason string) {
+// sendDeliveryFailureAck answers an awaited intention that Communication could not deliver, with the reason and
+// what is known of its outcome (review X3-01).
+func (l *CommLoop) sendDeliveryFailureAck(req *circulation.Message, target string, reason, outcome string) {
 	if req == nil || req.Kind != circulation.ValueKindIntention {
 		return
 	}
@@ -1002,7 +1020,7 @@ func (l *CommLoop) sendDeliveryFailureAck(req *circulation.Message, target strin
 				Origin:  circulation.ValueOriginCommunication,
 				Code:    circulation.ValueCodeUnavailable,
 				Message: fmt.Sprintf("delivery target is unavailable: %s", target),
-				Details: map[string]any{circulation.KeyReason: reason},
+				Details: circulation.ReasonDetails(reason, outcome),
 			},
 		},
 	}
@@ -1141,7 +1159,7 @@ func (l *CommLoop) sendToIface(name string, msg circulation.Message) deliveryRes
 		return newDeliveryResult(deliveryAccepted, target, nil)
 	case offerTimedOut:
 		l.giveUpSlowInterface(name, rt, waited)
-		result := newDeliveryResult(deliveryUnavailable, target, fmt.Errorf("interface %s is too slow: no place in its queue for %s", name, waited.Round(time.Millisecond)))
+		result := newDeliveryResult(deliveryBusy, target, fmt.Errorf("interface %s is too slow: no place in its queue for %s", name, waited.Round(time.Millisecond)))
 		l.reportDeliveryFailure(msg, result)
 		return result
 	default:

@@ -18,6 +18,8 @@
 
 #include <ctime>
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -107,7 +109,8 @@ public:
         if (r == "connection_lost") return "connection_lost";
         return code_ == "not_found" ? "not_found" : "other";
     }
-    bool outcome_unknown() const { return kind() == "connection_lost"; }   // the call may have been executed
+    // the call may have been executed: the reason connection_lost, or details.outcome "unknown" set by the engine (review X3-01)
+    bool outcome_unknown() const { return kind() == "connection_lost" || json::string_field(details_, "outcome") == "unknown"; }
     bool busy() const { return kind() == "busy"; }
 private:
     std::string code_;
@@ -152,12 +155,15 @@ inline double busy_pause_ms(int attempt, double random) {
 }
 
 // TransitError is a typed parameter failure. reason is one of: not_found,
-// type_mismatch, invalid_reference.
+// type_mismatch, wrong_wrapper, unreadable, invalid_reference, unsupported (the
+// reasons of every runtime, vectors/failures.json). Its code is not_found when
+// the reason is not_found, invalid otherwise.
 class TransitError : public std::runtime_error {
 public:
     TransitError(std::string reason, const std::string& message)
         : std::runtime_error(message), reason_(std::move(reason)) {}
     const std::string& reason() const { return reason_; }
+    std::string code() const { return reason_ == "not_found" ? "not_found" : "invalid"; }
 
 private:
     std::string reason_;
@@ -261,6 +267,12 @@ public:
         const std::string raw_value = json::raw_field(raw_, key, fallback);
         const std::string value = resolver_ ? resolver_(raw_value) : raw_value;
         resolved_[key] = value; consumed_.insert(key); return value;
+    }
+
+    // value is value_raw for a parameter the call must carry: an absent one is a TransitError "not_found", as in every runtime.
+    std::string value(const std::string& key) const {
+        if (resolved_.count(key) == 0 && !has(key)) throw TransitError("not_found", "missing parameter '" + key + "'");
+        return value_raw(key);
     }
 
     std::string string_value(const std::string& key, const std::string& fallback = "") const {
@@ -395,7 +407,23 @@ struct ExecutionContext {
     std::string to_type;
     // the transit references received in the results of the calls this capacity made, released when it ends unless resolved
     std::shared_ptr<std::vector<std::string>> held_results{};
+    // set once the final answer of the capacity call has left (Wrapper.md §9.1): a "running" must not follow it
+    std::shared_ptr<std::atomic<bool>> answered{};
 };
+
+// The key of a capacity in BRIQUE_CAPACITY_MAX_DURATION_MS: its name, prefixed by its rel_ctx and a "/" when it has one.
+inline std::string capacity_duration_key(std::string relative_context, const std::string& name) {
+    while (!relative_context.empty() && relative_context.front() == '/') relative_context.erase(relative_context.begin());
+    while (!relative_context.empty() && relative_context.back() == '/') relative_context.pop_back();
+    return relative_context.empty() ? name : relative_context + "/" + name;
+}
+
+// The longest run of one capacity (Wrapper.md §9.1): the bound its descriptor declares (brique.max_duration_s), passed by the engine in
+// BRIQUE_CAPACITY_MAX_DURATION_MS (capacity key -> ms), or BRIQUE_MAX_DURATION_MS. An invalid entry is ignored, like a tolerant setting.
+inline std::chrono::milliseconds capacity_max_duration(const std::string& durations, const std::string& relative_context, const std::string& name) {
+    const long long declared = json::integer_field(durations, capacity_duration_key(relative_context, name), 0);
+    return std::chrono::milliseconds(declared > 0 ? declared : setting_value("BRIQUE_MAX_DURATION_MS"));
+}
 
 inline thread_local ExecutionContext current_execution;
 
@@ -473,6 +501,7 @@ public:
               static_cast<std::size_t>(strict_setting("BRIQUE_MAX_CONCURRENCY")),
               static_cast<std::size_t>(strict_setting("BRIQUE_QUEUE_LIMIT")))) {
         allowed_context_root_ = ctx_dir_;
+        capacity_durations_ = env_or("BRIQUE_CAPACITY_MAX_DURATION_MS");
         std::size_t components = 0; bool in_component = false;
         for (char ch : ctx_id_) { if (ch == '/') in_component = false; else if (!in_component) { ++components; in_component = true; } }
         for (std::size_t i = 1; i < components; ++i) allowed_context_root_ = allowed_context_root_.parent_path();
@@ -501,6 +530,9 @@ public:
     void register_bindings(const BindingsFragment& fragment) {
         std::filesystem::create_directories(wrapper_work_dir_);
         std::filesystem::create_directories(transit_dir_);
+        // Every runtime exchanges canonical paths: the context directory can include a system alias (/var on macOS), and a
+        // reference is refused when a symbolic link stands between the context tree and the file.
+        transit_dir_ = std::filesystem::canonical(transit_dir_);
         sweep_transit_files();
         for (const auto& binding : fragment.capacities) {
             if (binding.name.empty() || !binding.callback) {
@@ -534,6 +566,11 @@ public:
     }
 
     int run() {
+#if !defined(_WIN32)
+        // A write to a connection the engine closed must fail, not kill the process with SIGPIPE before its shutdown hooks (the Go, Rust and
+        // Python runtimes ignore SIGPIPE too).
+        std::signal(SIGPIPE, SIG_IGN);
+#endif
         for (const auto& item : settings_not_default()) std::cerr << "cpp wrapper setting not at its default: " << item.first << "=" << item.second << "\n";
         std::atomic<bool> dumper_stop{false};
         std::thread dumper;
@@ -553,6 +590,9 @@ public:
         while (!stop_requested_ && transport_.receive_text(raw)) {
             route(raw);
         }
+        // The connection is closed, by the engine or on request: no response can come any more. The calls that wait for one are freed BEFORE the
+        // work in flight is waited for, since that work is stuck on those very waits.
+        cancel_all("wrapper stopped");
         scheduler_->close();
         stop_expiry_worker();
         for (const auto& hook : shutdown_hooks_) {
@@ -576,6 +616,7 @@ public:
     // waits for it. It does nothing outside a capacity call. Use Keepalive to send it again and again.
     void notify_running() {
         if (current_execution.intention_id.empty()) return;
+        if (current_execution.answered && current_execution.answered->load()) return;   // the call is over: nothing may follow its final answer
         send_message(running_message(wrapper_name_, !current_execution.delegation.empty(), current_execution.intention_id, current_execution.from_raw,
                                      current_execution.capacity, current_execution.to_type, current_execution.to_context_raw, now_rfc3339()),
                      current_execution.delegation);
@@ -607,6 +648,7 @@ public:
         auto pending = std::make_shared<Pending>();
         {
             std::lock_guard<std::mutex> lock(pending_mu_);
+            if (!closed_.empty()) throw call_error_from(json::raw_field(cancelled_response(id, closed_), "error", "null"));
             if (pending_.count(id) != 0) throw std::runtime_error("duplicate pending intention id");
             pending_[id] = pending;
         }
@@ -616,7 +658,8 @@ public:
             std::unique_lock<std::mutex> lock(pending->mu);
             std::size_t observed_activity = pending->activity;
             while (!pending->done) {
-                const bool woke = pending->cv.wait_for(lock, std::chrono::seconds(30), [&] {
+                // the silence budget (BRIQUE_CALL_SILENCE_MS): each "running" renews it
+                const bool woke = pending->cv.wait_for(lock, std::chrono::milliseconds(setting_value("BRIQUE_CALL_SILENCE_MS")), [&] {
                     return pending->done || pending->activity != observed_activity;
                 });
                 if (!woke) throw TimeoutError(id);
@@ -671,6 +714,9 @@ public:
     // Test seams: replace the engine round trip and the HTTP data plane of the transient Matters.
     std::function<std::string(const std::string& context, const std::string& cap, const std::string& params)> matter_call_hook;
     std::function<std::string(const std::string& method, const std::string& url, const std::string& body)> http_hook;
+    // Test seams: what the wrapper sends to the engine, and a message of the engine handed to the router.
+    std::function<void(const std::string& frame)> send_hook;
+    void deliver_for_test(const std::string& raw) { route(raw); }
 
     // Call prepares every JSON parameter using the destination address.
     std::string call(const TransitTarget& target, const std::unordered_map<std::string, std::string>& params) {
@@ -856,6 +902,8 @@ private:
 
     std::string raw_ctx_dir_;
     std::filesystem::path ctx_dir_;
+    // BRIQUE_CAPACITY_MAX_DURATION_MS as the engine passed it: capacity key -> ms (Wrapper.md §9.1)
+    std::string capacity_durations_;
     std::string ctx_id_;
     std::string wrapper_name_;
     std::filesystem::path wrapper_src_dir_;
@@ -875,6 +923,7 @@ private:
     std::mutex subscriptions_mu_;
     std::unordered_map<std::string, Subscription> subscriptions_;
     std::mutex pending_mu_;
+    std::string closed_;   // the reason of cancel_all, under pending_mu_
     std::unordered_map<std::string, std::shared_ptr<Pending>> pending_;
     std::mutex transit_mu_;
     std::unordered_map<std::string, std::string> transit_objects_;
@@ -1048,6 +1097,7 @@ private:
 		const bool accepted = scheduler_->submit(work_key, [this, callback, params_raw, matters_raw, intention_id, from, to_cap, to_type, to_context, correlation_raw, delegation] {
             std::string root_id = json::string_field(correlation_raw, "root_intention_id");
             if (root_id.empty()) root_id = intention_id;
+            auto answered = std::make_shared<std::atomic<bool>>(false);
 			const ExecutionContextGuard guard(ExecutionContext{
                 intention_id,
                 root_id,
@@ -1058,7 +1108,39 @@ private:
 				to_context,
 				to_type,
 				std::make_shared<std::vector<std::string>>(),
+				answered,
 			});
+            // Past its maximum duration the caller is answered at once; the hosted code keeps its slot until it returns.
+            struct Expiry {
+                std::mutex mu;
+                std::condition_variable cv;
+                bool stop = false;
+                std::thread thread;
+                ~Expiry() {
+                    { std::lock_guard<std::mutex> lock(mu); stop = true; }
+                    cv.notify_all();
+                    if (thread.joinable()) thread.join();
+                }
+            } expiry;
+            const std::chrono::milliseconds limit = capacity_max_duration(capacity_durations_, current_execution.relative_context, to_cap);
+            const ExecutionContext watched = current_execution;
+            expiry.thread = std::thread([this, &expiry, limit, watched, intention_id, from, to_cap, to_type, to_context] {
+                std::unique_lock<std::mutex> lock(expiry.mu);
+                if (expiry.cv.wait_for(lock, limit, [&expiry] { return expiry.stop; })) return;
+                lock.unlock();
+                if (watched.answered->exchange(true)) return;
+                const ExecutionContextGuard watcher(watched);
+                send_message(error_response(intention_id, from, to_cap, to_type, to_context, "timeout",
+                                            "capacity exceeded its maximum duration", "{\"reason\":\"max_duration_exceeded\"}"));
+            });
+            // the final answer leaves once only: after the timeout answer, the result is dropped and logged
+            const auto answer = [this, &answered, &intention_id, &to_cap](const std::string& message) {
+                if (answered->exchange(true)) {
+                    std::cerr << "cpp wrapper event=late_result_dropped intention_id=" << intention_id << " cap=" << to_cap << "\n";
+                    return;
+                }
+                send_message(message);
+            };
             // the references received in the results of its calls and not resolved go when the capacity ends
             struct ReleaseHeld {
                 Runtime* runtime;
@@ -1077,18 +1159,18 @@ private:
                     [this](const std::string& value) { release_transit(value, true); },
                     matters_raw
                 ));
-				send_message(ok_response(intention_id, from, to_cap, to_type, to_context, payload));
+				answer(ok_response(intention_id, from, to_cap, to_type, to_context, payload));
             } catch (const CallError& typed) {
                 // a typed error (of a call the capacity made, or raised on purpose) travels up unchanged, as in every runtime
-				send_message(error_response(intention_id, from, to_cap, to_type, to_context, typed.code(), typed.what(),
+				answer(error_response(intention_id, from, to_cap, to_type, to_context, typed.code(), typed.what(),
                                             typed.details().empty() ? "{}" : typed.details()));
             } catch (const TransitError& transit) {
-				send_message(error_response(intention_id, from, to_cap, to_type, to_context, transit.reason() == "not_found" ? "not_found" : "invalid",
+				answer(error_response(intention_id, from, to_cap, to_type, to_context, transit.code(),
                                             transit.what(), "{\"reason\":" + json::quote(transit.reason()) + "}"));
             } catch (const std::exception& ex) {
                 const std::string error_id = new_id();
                 std::cerr << "cpp wrapper capacity error id=" << error_id << ": " << ex.what() << "\n";
-				send_message(error_response(intention_id, from, to_cap, to_type, to_context,
+				answer(error_response(intention_id, from, to_cap, to_type, to_context,
                                                     "internal", "wrapper capacity failed",
 												"{\"reason\":\"wrapper_capacity_failed\",\"error_id\":" + json::quote(error_id) + "}"));
             }
@@ -1102,6 +1184,32 @@ private:
 												"{\"reason\":\"busy\"}"));
         }
     }
+
+ public:
+    // Fails every pending wait with a "cancelled" error; a wait registered afterwards fails at once (as in the Python, Go and Rust runtimes).
+    void cancel_all(const std::string& reason) {
+        std::unordered_map<std::string, std::shared_ptr<Pending>> pending;
+        {
+            std::lock_guard<std::mutex> lock(pending_mu_);
+            if (closed_.empty()) closed_ = reason;
+            pending.swap(pending_);
+        }
+        for (auto& entry : pending) {
+            {
+                std::lock_guard<std::mutex> lock(entry.second->mu);
+                entry.second->response = cancelled_response(entry.first, reason);
+                entry.second->done = true;
+            }
+            entry.second->cv.notify_all();
+        }
+    }
+
+    static std::string cancelled_response(const std::string& id, const std::string& reason) {
+        return "{\"intention_id\":" + json::quote(id) + ",\"status\":\"error\",\"error\":{\"code\":\"cancelled\",\"message\":" +
+               json::quote("wrapper shutdown: " + reason) + "}}";
+    }
+
+ private:
 
     void resolve_response(const std::string& response) {
         const std::string id = json::string_field(response, "intention_id");
@@ -1423,10 +1531,17 @@ private:
     }
 
     // emit_value is emit; element is true for an element of a list, which is decided as a whole and never walked again.
+    // The 64 KiB inline limit is measured as in every runtime (Wrapper.md section 17.3): a text by its UTF-8 bytes, any other value
+    // by its compact UTF-8 JSON, whatever spacing or escapes the hosted code wrote.
     std::string emit_value(const std::string& value_raw, const TransitTarget& target, bool element) {
-        if (is_transit_reference(value_raw) || (is_json_scalar(value_raw) && value_raw.size() <= 64U * 1024U)) return value_raw;
+        if (is_transit_reference(value_raw)) return value_raw;
+        const std::size_t first = json::skip_ws(value_raw, 0);
+        const bool text = first < value_raw.size() && value_raw[first] == '"';
+        if (is_json_scalar(value_raw) && !text) return value_raw;
+        const std::size_t size = text ? json::text_size(value_raw) : json::encoded_size(value_raw);
+        if (text && size <= kInlineLimitBytes) return value_raw;
         if (same_wrapper(target)) return post_object(value_raw);
-        if (value_raw.size() <= 64U * 1024U) return value_raw;
+        if (size <= kInlineLimitBytes) return value_raw;
         if (!element && is_json_array(value_raw)) {
             std::string walked;
             if (emit_list(value_raw, target, walked)) return walked;
@@ -1455,7 +1570,7 @@ private:
         std::string joined = "[";
         for (std::size_t i = 0; i < emitted.size(); ++i) joined += (i == 0 ? "" : ",") + emitted[i];
         joined += "]";
-        if (joined.size() <= 64U * 1024U) { out = std::move(joined); return true; }
+        if (json::encoded_size(joined) <= kInlineLimitBytes) { out = std::move(joined); return true; }
         for (const std::string& ref : posted) release_transit(ref, false);
         return false;
     }
@@ -1463,7 +1578,19 @@ private:
     std::string write_transit_file(const std::string& data, const std::string& format) {
         const std::filesystem::path path = transit_dir_ / ("transit_" + new_id() + ".bin");
         const std::filesystem::path pending = path.string() + ".tmp";
-        { std::ofstream out(pending, std::ios::binary | std::ios::trunc); if (!out) throw std::runtime_error("cannot create transit file"); out.write(data.data(), static_cast<std::streamsize>(data.size())); if (!out) throw std::runtime_error("cannot write transit file"); }
+        {
+            // readable by its owner only from its creation (0600), as in every runtime
+            const int fd = ::open(pending.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd < 0) throw std::runtime_error("cannot create transit file");
+            std::size_t written = 0;
+            while (written < data.size()) {
+                const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) { ::close(fd); std::filesystem::remove(pending); throw std::runtime_error("cannot write transit file"); }
+                written += static_cast<std::size_t>(n);
+            }
+            if (::close(fd) != 0) { std::filesystem::remove(pending); throw std::runtime_error("cannot write transit file"); }
+        }
         std::filesystem::rename(pending, path);
         return "{\"@file\":" + json::quote(path.string()) + ",\"format\":" + json::quote(format) + "}";
     }
@@ -1483,25 +1610,83 @@ private:
 
     std::string resolve_one(const std::string& raw) {
         if (is_object_reference(raw)) {
-            if (json::string_field(raw, "wrapper") != wrapper_name_) throw std::runtime_error("transit object belongs to another wrapper");
+            const std::string owner = json::string_field(raw, "wrapper");
+            if (owner != wrapper_name_) throw TransitError("wrong_wrapper", "object reference belongs to wrapper '" + owner + "', not '" + wrapper_name_ + "'");
             const std::string id = json::string_field(raw, "@object"); std::lock_guard<std::mutex> lock(transit_mu_);
-            const auto it = transit_objects_.find(id); if (it == transit_objects_.end()) throw std::runtime_error("transit object not found");
+            const auto it = transit_objects_.find(id);
+            if (it == transit_objects_.end()) throw TransitError("not_found", "object '" + id + "' is not posted (already taken or never posted)");
             const std::string value = it->second; transit_objects_.erase(it); return value;
         }
         if (is_file_reference(raw)) {
-            const std::filesystem::path supplied = json::string_field(raw, "@file");
-            if (std::filesystem::is_symlink(std::filesystem::symlink_status(supplied))) throw std::runtime_error("symbolic transit file is forbidden");
-            const std::filesystem::path path = std::filesystem::weakly_canonical(supplied);
-            const std::filesystem::path root = std::filesystem::weakly_canonical(allowed_context_root_);
-            const std::string path_s=path.string(), root_s=root.string()+std::string(1,std::filesystem::path::preferred_separator);
-            if (path_s.rfind(root_s,0)!=0 || !std::filesystem::is_regular_file(path)) throw std::runtime_error("invalid transit file");
-            const std::string data=read_file(path.string());
-            const std::string format=json::string_field(raw,"format");
-            const std::string value = format=="json" ? data : json::quote(data);
+            const std::filesystem::path path = checked_transit_path(json::string_field(raw, "@file"));
+            const std::string data = read_transit_file(path);
+            const std::string format = json::string_field(raw, "format");
+            std::string value;
+            if (format == "json") {
+                if (!json::valid_utf8(data) || !json::valid(data)) throw TransitError("unreadable", "cannot decode transit file as json");
+                value = data;
+            } else if (format == "text") {
+                if (!json::valid_utf8(data)) throw TransitError("unreadable", "cannot decode transit file as text: not UTF-8");
+                value = json::quote(data);
+            } else if (format == "bytes") {
+                value = json::quote(data);
+            } else {
+                throw TransitError("invalid_reference", "unknown transit format '" + format + "'");
+            }
             std::filesystem::remove(path); return value;
         }
         if (is_matter_reference(raw)) return consume_transient_matter(raw);
         return raw;
+    }
+
+    // checked_transit_path accepts only a transit file: an absolute path <tree>/.../tmp/wrapper_<name>/transit/transit_<id> inside
+    // the instance context tree, with no symbolic link from the tree down to the file. The receiver deletes what it reads and
+    // what it releases, so anything else is refused, as in every runtime (vectors/failures.json).
+    std::filesystem::path checked_transit_path(const std::string& supplied) const {
+        const std::filesystem::path given(supplied);
+        if (!given.is_absolute()) throw TransitError("invalid_reference", "an @file reference must be an absolute path");
+        const std::filesystem::path clean = given.lexically_normal();
+        const std::filesystem::path dir = clean.parent_path(), work = dir.parent_path();
+        if (dir.filename() != "transit" || work.filename().string().rfind("wrapper_", 0) != 0 || work.parent_path().filename() != "tmp" ||
+            clean.filename().string().rfind("transit_", 0) != 0)
+            throw TransitError("invalid_reference", "an @file reference must point to a transit file");
+        std::error_code ec;
+        std::filesystem::path root = std::filesystem::weakly_canonical(allowed_context_root_, ec);
+        if (ec) root = allowed_context_root_;
+        const std::filesystem::path rel = clean.lexically_relative(root.lexically_normal());
+        if (rel.empty() || rel == "." || *rel.begin() == "..")
+            throw TransitError("invalid_reference", "an @file reference must stay inside the instance context tree");
+        std::filesystem::path current = root;
+        for (const auto& part : rel) {
+            current /= part;
+            std::error_code status_error;
+            const auto status = std::filesystem::symlink_status(current, status_error);
+            if (status_error || !std::filesystem::exists(status)) break;   // what does not exist cannot be a link: reading says not_found
+            if (std::filesystem::is_symlink(status)) throw TransitError("invalid_reference", "an @file reference must not contain a symbolic link");
+        }
+        return clean;
+    }
+
+    // read_transit_file reads a checked transit file within the configured file limit.
+    std::string read_transit_file(const std::filesystem::path& path) const {
+        const std::string name = path.filename().string();
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (ec) {
+            std::error_code exists_error;
+            if (!std::filesystem::exists(std::filesystem::symlink_status(path, exists_error)))
+                throw TransitError("not_found", "transit file '" + name + "' does not exist (already consumed?)");
+            throw TransitError("unreadable", "cannot read transit file '" + name + "'");
+        }
+        const auto too_large = [&](std::size_t bytes) {
+            return TransitError("unsupported", "transit file is " + std::to_string(bytes) + " bytes, limit is " +
+                                                   std::to_string(transit_max_bytes_) + "; use a Matter");
+        };
+        if (size > transit_max_bytes_) throw too_large(static_cast<std::size_t>(size));
+        std::string data;
+        try { data = read_file(path.string()); } catch (const std::exception&) { throw TransitError("unreadable", "cannot read transit file '" + name + "'"); }
+        if (data.size() > transit_max_bytes_) throw too_large(data.size());
+        return data;
     }
 
     std::string lease_url(const std::string& handle) const {
@@ -1564,7 +1749,12 @@ private:
     void release_one(const std::string& raw,bool received) {
         try {
             if(is_object_reference(raw)){std::lock_guard<std::mutex>lock(transit_mu_);transit_objects_.erase(json::string_field(raw,"@object"));return;}
-            if(is_file_reference(raw)){std::filesystem::remove(json::string_field(raw,"@file"));return;}
+            if (is_file_reference(raw)) {
+                // only a transit file is deleted: a reference that does not point to one is left alone, as when it is read
+                std::filesystem::path path;
+                try { path = checked_transit_path(json::string_field(raw, "@file")); } catch (const TransitError&) { return; }
+                std::error_code ec; std::filesystem::remove(path, ec); return;
+            }
             if(!is_matter_reference(raw))return;
             const std::string context=json::string_field(raw,received?"context":"owner"),id=json::string_field(raw,"@matter");
             const long long revision=json::integer_field(raw,"revision"),size=json::integer_field(raw,"size");
@@ -1682,6 +1872,10 @@ private:
 
 	void send_message(const std::string& message, std::string delegation = "") {
 		if (delegation.empty()) delegation = current_execution.delegation;
+		if (send_hook) {
+			send_hook(message);
+			return;
+		}
 		if (delegation.empty()) {
 			transport_.send_text(message);
 			return;

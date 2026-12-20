@@ -55,6 +55,8 @@ inline Response request(
     ::curl_easy_setopt(handle, CURLOPT_URL, url.c_str());
     ::curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method.c_str());
     ::curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 0L);
+    // A lease URL carries a one-shot token: straight to the engine, never through a proxy of the environment (vector V13).
+    ::curl_easy_setopt(handle, CURLOPT_NOPROXY, "*");
     ::curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 30L);
     ::curl_easy_setopt(handle, CURLOPT_TIMEOUT, timeout_s);
     ::curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);

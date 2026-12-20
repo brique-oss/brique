@@ -37,8 +37,7 @@ def matter_ids(continuity_id: str) -> MatterIds:
     return MatterIds(f"continuity_{cid}", f"mailbox_{cid}", f"runtime_{cid}", f"journal_{cid}")
 
 
-# The only sources of time and randomness of agentic_core, behind one replaceable object: the conformance corpus puts fixed sequences in
-# their place, so that the Python and Rust implementations can be compared call for call (root/agentic/vectors).
+# The sources of time and randomness used by agentic_core, behind one replaceable object.
 class SystemSource:
     def utc_datetime(self) -> datetime:
         return datetime.now(timezone.utc)

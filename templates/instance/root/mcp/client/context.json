@@ -6,7 +6,12 @@
     "ctx_version": "1",
     "engine_version": "0.0.1",
     "engine_config": {
+        "matter": {
+          "max_handlers": 128
+        },
       "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "driver": "ws",
@@ -25,13 +30,13 @@
       },
       "execution": {
         "default_invoke_timeout_ms": 0,
-        "max_concurrent_jobs": 0,
+        "max_concurrent_jobs": 128,
         "wrappers": [
           {
             "wrapper_name": "client_mcp_gateway",
             "mode": "compiled",
             "ready_timeout_ms": 10000,
-            "stop_timeout_ms": 45000,
+            "stop_timeout_ms": 3000,
             "build": {
               "artifact": "build/client_mcp_gateway/client_mcp_gateway",
               "artifact_kind": "file",
@@ -66,7 +71,10 @@
           }
         ]
       },
-      "reflexive": {},
+      "reflexive": {
+        "max_handlers": 32,
+        "inbox_capacity": 16
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

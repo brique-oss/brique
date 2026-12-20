@@ -92,9 +92,10 @@ impl CallError {
         }
     }
 
-    /// True when the call may have been executed: asking again blindly could do it twice.
+    /// True when the call may have been executed: asking again blindly could do it twice. The reason connection_lost says
+    /// so, and so does details.outcome "unknown" set by the engine (review X3-01).
     pub fn outcome_unknown(&self) -> bool {
-        self.kind() == ErrorKind::ConnectionLost
+        self.kind() == ErrorKind::ConnectionLost || self.details.get("outcome").and_then(Value::as_str) == Some("unknown")
     }
 
     pub fn is_busy(&self) -> bool {

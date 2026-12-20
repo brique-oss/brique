@@ -67,18 +67,23 @@
           "When cloning within the same context (no destination_ctx_id, or destination_ctx_id equal to the addressed context), source_matter_id and target_matter_id must identify distinct matters.",
           "When cloning to a different context, source_matter_id and target_matter_id may be identical, since the destination context is a distinct namespace.",
           "The source matter must already exist in the local runtime catalog before cloning begins.",
-          "Only brique-managed substance is duplicated as bytes; non-brique substance modes remain metadata-only at clone time."
-          ,"Source descriptor, committed dimensions, and substance are copied from one locked snapshot."
+          "Only brique-managed substance is duplicated as bytes; non-brique substance modes remain metadata-only at clone time.",
+          "Source descriptor, committed dimensions, and substance are copied from one locked snapshot."
         ],
         "success": [
           "On success, matter.clone returns ok=true, the source_matter_id, and the concrete target_matter_id.",
           "Successful cloning writes a new target matter descriptor, registers the target in the local catalog, and reproduces the brique-mode substance file (matter/<id>.<format>, extension data when functional.format is absent) when applicable."
         ],
         "failure": [
-          "The capacity fails when source_matter_id is missing.",
-          "The capacity fails when source_matter_id and target_matter_id are identical and the clone is within the same context.",
-          "The capacity refuses cloning when the source matter is absent or the destination matter_id already exists in the runtime catalog.",
-          "The capacity fails when the source descriptor is unreadable, invalid JSON, or when destination filesystem commits fail."
+          "code invalid, reason \"matter id is missing\": source_matter_id is missing.",
+          "code invalid, reason \"request invalid\" or \"payload is invalid\": a parameter has the wrong type or shape. source and target are identical within the same context.",
+          "code refused, reason \"matter id is unknown\": the source Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code not_found, reason destination_not_found: destination_ctx_id does not resolve to a Context.",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code refused, reason byte_size_mismatch: the supplied expected byte size is not the current one; nothing is applied.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": the commit cannot be written; a failure before the recovery journal is durable leaves the Matter untouched, a later one is rolled forward at the next start.",
+          "The Matter write guards of engine/README.md (Engine capacity contract) apply: quarantine, pending recovery, disk floor, byte budget, heavy-operation rate and lease quota."
         ],
         "notes": [
           "If target_matter_id is omitted, the engine generates a fresh local destination identifier.",

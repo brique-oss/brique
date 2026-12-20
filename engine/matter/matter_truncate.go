@@ -18,6 +18,14 @@ func (l *MatterLoop) capMatterTruncate(msg circulation.Message) {
 		return
 	}
 	in := msg.Intention
+	// A truncate stages a copy of the kept prefix before the replacement: it is a
+	// mutation like any other for the disk floor and the heavy-operation rate.
+	if l.refuseWhenDiskLow(in) {
+		return
+	}
+	if l.refuseWhenHeavyBudgetExceeded(in) {
+		return
+	}
 	matterID := strings.TrimSpace(shared.GetParamString(in.Params, circulation.KeyMatterID))
 	if matterID == "" {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid, map[string]any{circulation.KeyReason: circulation.ValueReasonMissingMatterID}, "matter_id is required"))

@@ -1,0 +1,481 @@
+{
+  "brique": {
+    "cap_name": "mailbox.route",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "mailbox",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "mailbox.route",
+    "description": "Complete routing of a durably accepted, active mailbox message using the priority reserved in the mailbox."
+  },
+  "functional": {
+    "#root": {
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "claimed_by": {
+            "type": "string"
+          },
+          "wait_group_id": {
+            "type": "string"
+          },
+          "wake": {
+            "type": "boolean"
+          },
+          "redirected_to": {
+            "_comment": "Always null here; mailbox.send handles lineage redirection.",
+            "type": "string"
+          }
+        },
+        "@matter": {
+          "modify": {
+            "mailbox": {
+              "schema": "/root/agentic/mailbox/schema/mailbox_data"
+            },
+            "runtime": {
+              "schema": "/root/agentic/runtime/schema/runtime_data"
+            },
+            "journal": {
+              "schema": "/root/agentic/continuity/schema/message"
+            }
+          }
+        }
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#resolve_message": {
+                "role": "Resolve the durable message and active mailbox entry and verify consistency of their reserved priority.",
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "priority": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A message identifier becomes a durable message and its reserved priority, or a refusal."
+                }
+              }
+            },
+            {
+              ">switch": {
+                "cases": [
+                  {
+                    "then": {
+                      "#expected": {
+                        "inputs": {
+                          "params": {
+                            "message_id": {
+                              "type": "string"
+                            },
+                            "wait_group_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "outputs": {
+                          "payload": {
+                            "satisfied": {
+                              "type": "boolean"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "resolution": {
+                          ">sequence": {
+                            "items": [
+                              {
+                                "#claim_entry": {
+                                  "inputs": {
+                                    "params": {
+                                      "continuity_id": {
+                                        "type": "string"
+                                      },
+                                      "message_id": {
+                                        "type": "string"
+                                      },
+                                      "wait_group_id": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "outputs": {
+                                    "payload": {
+                                      "claimed": {
+                                        "type": "boolean"
+                                      },
+                                      "claimed_by": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "role": "Claim the reserved entry of an expected message for the owning run, after the commit.",
+                                  "transformation_contract": {
+                                    "invariants": [
+                                      "The entry passes from pending to claimed by runtime.run_id in one mailbox write guarded by expected_revision.",
+                                      "If the wait group is no longer active or no longer matches when routing runs, the message is routed as normal instead: in the same guarded write the entry priority becomes normal and the entry stays pending."
+                                    ],
+                                    "morphing": "A reserved pending entry of a durable expected message becomes an entry claimed by the current runtime.run_id."
+                                  }
+                                }
+                              },
+                              {
+                                "#capture": {
+                                  "inputs": {
+                                    "params": {
+                                      "message_id": {
+                                        "type": "string"
+                                      },
+                                      "wait_group_id": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "outputs": {
+                                    "payload": {
+                                      "captured": {
+                                        "type": "boolean"
+                                      }
+                                    }
+                                  },
+                                  "role": "Attach the message to the matching expected item and update received.",
+                                  "transformation_contract": {
+                                    "morphing": "A correlated durable message becomes one received item of the active wait group."
+                                  }
+                                }
+                              },
+                              {
+                                "#evaluate_wait": {
+                                  "inputs": {
+                                    "params": {
+                                      "wait_group_id": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "outputs": {
+                                    "payload": {
+                                      "satisfied": {
+                                        "type": "boolean"
+                                      }
+                                    }
+                                  },
+                                  "role": "Evaluate the wait-group condition after capture.",
+                                  "transformation_contract": {
+                                    "morphing": "An updated wait group becomes waiting or satisfied according to its deterministic condition."
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "role": "Capture the incoming message into its matching active wait group and resume the existing run when the group becomes satisfied.",
+                        "transformation_contract": {
+                          "invariants": [
+                            "Expected messages bypass mailbox.read.",
+                            "received stores the durable message_id rather than duplicated content.",
+                            "The entry remains owned by the active run.",
+                            "One message satisfies at most one wait group.",
+                            "A completed wait group is never reopened.",
+                            "The reserved entry is claimed by the owning run only after the commit, at the start of expected routing.",
+                            "A message whose wait group is no longer active at routing time falls back to normal routing."
+                          ],
+                          "morphing": "An expected mailbox message becomes a received wait result and possibly a resumable existing run.",
+                          "success": [
+                            "The matching received item is recorded.",
+                            "The wait-group condition is reevaluated.",
+                            "When satisfied, wait_group.status becomes satisfied and runtime.status becomes running.",
+                            "The existing run is resumed rather than creating a new run."
+                          ]
+                        }
+                      }
+                    },
+                    "value": "expected"
+                  },
+                  {
+                    "then": {
+                      "#control": {
+                        "inputs": {
+                          "params": {
+                            "message_id": {
+                              "type": "string"
+                            },
+                            "message": {
+                              "type": "object"
+                            },
+                            "continuity_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "outputs": {
+                          "payload": {
+                            "applied": {
+                              "type": "boolean"
+                            },
+                            "wake": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "resolution": {
+                          ">sequence": {
+                            "items": [
+                              {
+                                ">switch": {
+                                  ">default": {
+                                    "#state_control": {
+                                      "inputs": {
+                                        "params": {}
+                                      },
+                                      "outputs": {
+                                        "payload": {
+                                          "applied": {
+                                            "type": "boolean"
+                                          }
+                                        }
+                                      },
+                                      "role": "Apply or defer set_intention, set_pilot, suspend, and other non-delete controls according to runtime state.",
+                                      "transformation_contract": {
+                                        "morphing": "A non-delete control becomes an immediate idle-state mutation or a pending safe-point control."
+                                      }
+                                    }
+                                  },
+                                  "cases": [
+                                    {
+                                      "then": {
+                                        "#resume": {
+                                          "inputs": {
+                                            "params": {}
+                                          },
+                                          "outputs": {
+                                            "payload": {
+                                              "wake": {
+                                                "type": "boolean"
+                                              }
+                                            }
+                                          },
+                                          "resolution": {
+                                            "#activate_if_needed": {
+                                              "inputs": {
+                                                "params": {
+                                                  "continuity_id": {
+                                                    "type": "string"
+                                                  }
+                                                }
+                                              },
+                                              "outputs": {
+                                                "payload": {
+                                                  "status": {
+                                                    "type": "string"
+                                                  }
+                                                }
+                                              },
+                                              "resolution": {
+                                                "invoke": {
+                                                  "@capacity": "/root/agentic/runtime/pilot.activate",
+                                                  "await_response": false,
+                                                  "with": {
+                                                    "continuity_id": "$input.continuity_id"
+                                                  }
+                                                }
+                                              },
+                                              "role": "Delegate renewed cognition to pilot.activate when resumable pending work exists.",
+                                              "transformation_contract": {
+                                                "morphing": "A resumed continuity with pending work becomes an activated cognitive run."
+                                              }
+                                            }
+                                          },
+                                          "role": "Resume a suspended continuity and reactivate cognition when pending work remains.",
+                                          "transformation_contract": {
+                                            "invariants": [
+                                              "resume outside suspended is a consumed no-op.",
+                                              "Successful resume clears suspension before activation."
+                                            ],
+                                            "morphing": "A suspended continuity and resume control become an idle activable continuity."
+                                          }
+                                        }
+                                      },
+                                      "value": "resume"
+                                    },
+                                    {
+                                      "then": {
+                                        "#delete": {
+                                          "inputs": {
+                                            "params": {
+                                              "cascade": {
+                                                "type": "boolean"
+                                              },
+                                              "continuity_id": {
+                                                "type": "string"
+                                              }
+                                            }
+                                          },
+                                          "outputs": {
+                                            "payload": {
+                                              "deleted": {
+                                                "type": "boolean"
+                                              }
+                                            }
+                                          },
+                                          "resolution": {
+                                            "invoke": {
+                                              "@capacity": "/root/agentic/continuity/continuity.delete",
+                                              "as": "continuity_delete",
+                                              "with": {
+                                                "cascade": "$input.cascade",
+                                                "continuity_id": "$input.continuity_id"
+                                              }
+                                            }
+                                          },
+                                          "role": "Delegate an immediately applicable delete control to continuity.delete.",
+                                          "transformation_contract": {
+                                            "morphing": "An applicable delete control becomes explicit continuity deletion."
+                                          }
+                                        }
+                                      },
+                                      "value": "delete"
+                                    }
+                                  ],
+                                  "on": "$input.message.content.action"
+                                }
+                              },
+                              {
+                                "#consume_applied_control": {
+                                  "inputs": {
+                                    "params": {
+                                      "applied": {
+                                        "type": "boolean"
+                                      },
+                                      "continuity_id": {
+                                        "type": "string"
+                                      },
+                                      "message_id": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "outputs": {
+                                    "payload": {
+                                      "consumed": {
+                                        "type": "boolean"
+                                      }
+                                    }
+                                  },
+                                  "role": "Remove the mailbox entry of a non-delete control that was applied immediately, keeping its durable message.",
+                                  "transformation_contract": {
+                                    "invariants": [
+                                      "Applies only when the control was applied immediately; a deferred control stays pending for claim, application and acknowledgement by pilot.activate.",
+                                      "A delete control is terminal: the mailbox disappears with the continuity and no entry is consumed.",
+                                      "The removal is one mailbox write guarded by expected_revision, performed by the send operation itself since no run owns the entry; mailbox.ack is not used.",
+                                      "An immediately applied control is never left pending, so it cannot be processed a second time."
+                                    ],
+                                    "morphing": "An immediately applied control entry becomes absent from mailbox.entries while its message remains in the journal."
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "role": "Apply an immediately eligible control or preserve it pending for the current run's next safe point.",
+                        "transformation_contract": {
+                          "invariants": [
+                            "Controls never interrupt an inference, capacity execution, or atomic mutation.",
+                            "running and waiting controls remain pending until a safe point unless explicitly defined otherwise.",
+                            "resume while suspended is immediately applicable.",
+                            "delete delegates actual deletion to continuity.delete.",
+                            "A control applied immediately has its mailbox entry removed by the send operation; a deferred control stays pending until claimed, applied and acknowledged by pilot.activate."
+                          ],
+                          "morphing": "A persisted control event becomes an immediate state transition or a pending safe-point control."
+                        }
+                      }
+                    },
+                    "value": "control"
+                  }
+                ],
+                "on": "$resolve_message.payload.priority",
+                ">default": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/mailbox/mailbox.wake",
+                    "with": {
+                      "continuity_id": "$input.continuity_id"
+                    },
+                    "as": "wake"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "role": "Complete routing of a durably accepted, active mailbox message using the priority reserved in the mailbox.",
+      "transformation_contract": {
+        "invariants": [
+          "Only one routing branch applies to one newly accepted message.",
+          "One incoming message can satisfy at most one active wait group.",
+          "Expected is contextual and exists only when an active wait group actually matches.",
+          "An idempotent retry does not append, enqueue or capture twice; it may repeat the idempotent pilot.activate wake request to repair a crash or an unknown wake outcome after the durable commit.",
+          "pilot.activate is invoked only after persistence is coherent.",
+          "Activation through pilot.activate is non-blocking (await_response false): mailbox.route never waits for a cognitive run.",
+          "A wake that is refused because the callee is busy is asked again, a bounded number of times; if it is still refused, the refusal is written in the journal of the continuity as a wake_refused error line, never lost in silence.",
+          "A wake transport failure is reconciled with durable state and, if work is still idle and pending, is written as a wake_failed error with outcome unknown; it is never replayed blindly.",
+          "The stored message and reserved priority are read from the continuity Matters; neither can be supplied by the caller."
+        ],
+        "morphing": "A persisted mailbox event becomes an expected-result capture, a control transition, or pending normal work.",
+        "failure": [
+          "A message without a durable journal line and an active mailbox entry is refused before any routing effect.",
+          "An invalid or inconsistent stored priority is refused."
+        ]
+      },
+      "effects": {
+        "mailbox": "Claims an expected message, changes an obsolete expected reservation to normal, or consumes an applied control or late response.",
+        "runtime": "May capture an expected event, satisfy a wait group, apply an eligible control, or wake a continuity with pending work.",
+        "journal": "Records a terminal wake refusal or a reconciled transport failure."
+      }
+    }
+  },
+  "subjective": {}
+}

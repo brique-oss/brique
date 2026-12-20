@@ -61,6 +61,9 @@ func maskID(content, id string) string { return strings.ReplaceAll(content, id, 
 // For every exposed capacity that names an element, an element that is absent,
 // an element removed by an exception, and a removed element that is absent too
 // get the same answer: the caller cannot map what exists behind its rights.
+//
+//brique:covers read.document | A caller of another instance is admitted like any external caller
+//brique:covers EC-3
 func TestRefusedAndAbsentElementsAnswerTheSameForEveryReflexiveCapacity(t *testing.T) {
 	f := newScopeFixture(t)
 	for _, c := range reflexiveRefusalCases {
@@ -142,6 +145,8 @@ func TestARefusedEditElementIsNeverTouched(t *testing.T) {
 }
 
 // A capacity that exists but is not granted and one that does not exist answer alike.
+//
+//brique:covers EC-3
 func TestUngrantedAndUnknownReflexiveCapacitiesAnswerTheSame(t *testing.T) {
 	f := newScopeFixture(t)
 	// "single" holds read on one context only: edit.* (define) is not granted to it.

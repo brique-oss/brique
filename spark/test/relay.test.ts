@@ -48,7 +48,7 @@ test("LocalWebSocketRelay does not reconnect when the route was taken by another
   await new Promise((resolve) => setTimeout(resolve, 150));
 
   assert.equal(states.filter((state) => state === "connected").length, 1);
-  assert.equal(states[states.length - 1], "disconnected");
+  assert.equal(states[states.length - 1], "replaced");
   relay.close();
   await server.close();
 });
@@ -67,7 +67,7 @@ test("LocalWebSocketRelay retry settings: an invalid value is ignored, a valid o
   await server.close();
 
   const invalid = new LocalWebSocketRelay("ws://127.0.0.1:1", { maxRetries: Number.NaN, baseRetryDelayMs: -5 });
-  assert.equal((invalid as unknown as { maxRetries: number }).maxRetries, 12);
+  assert.equal((invalid as unknown as { maxRetries: number }).maxRetries, Number.POSITIVE_INFINITY);
   assert.equal((invalid as unknown as { baseRetryDelayMs: number }).baseRetryDelayMs, 200);
   invalid.close();
 });

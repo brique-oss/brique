@@ -33,11 +33,11 @@ SERVER     <instance>/root/mcp/build/mcp_remote/mcp_server_go (built by the engi
 | Part | Context, wrapper | Listens | Holds state in |
 |---|---|---|---|
 | Outbound gateway | `/root/mcp/client`, `client_mcp_gateway` | nothing (it only calls out) | `MACHINE/wrappers/client_mcp_gateway/`: `registry.json`, `journal/attempts.jsonl`, `projections/` |
-| Local MCP server (architect) | `/root/mcp`, `mcp_server_go` | 127.0.0.1:18200 (legacy SSE), 127.0.0.1:18210 (SDK: `/sse`, `/mcp`) | nothing |
-| Local MCP server (reader) | `/root/mcp`, `mcp_reader` | 127.0.0.1:18201, 127.0.0.1:18211 | nothing |
+| Local MCP server (architect) | `/root/mcp`, `mcp_server_go` | 127.0.0.1:18200 (legacy SSE), 127.0.0.1:18210 (SDK: `/sse`, `/mcp`) | optional `MACHINE/wrappers/mcp_server_go/tokens.json` (mcp_server_security.md) |
+| Local MCP server (reader) | `/root/mcp`, `mcp_reader` | 127.0.0.1:18201, 127.0.0.1:18211 | optional `MACHINE/wrappers/mcp_reader/tokens.json` |
 | Remote MCP server | `/root/mcp`, `mcp_remote` | 127.0.0.1:18220 (`/mcp`, bearer tokens), reached through the proxy | `MACHINE/wrappers/mcp_remote/tokens.json` |
 
-Only `local.agentic_core` may call `/root/mcp/client/**` (protected capacities, `security/access.json`). Agentic signs every model-selected call with the machine secret `mcp_authority_key`; the gateway verifies it with the public key written in the registry.
+The template grants `local.agentic_core_rust` and `local.agentic_core_python` access to `/root/mcp/client/**` (protected capacities in `security/access.json`). An additional Agentic wrapper identity requires its own access policy and, if it makes signed model-selected calls, a grant of the authority secret. Agentic signs every model-selected call with the machine secret `mcp_authority_key`; the gateway verifies it with the public key written in the registry.
 
 ## 2. Registry of external servers
 
@@ -100,11 +100,12 @@ and which remain, and the instance stays usable without MCP tools. An instance w
 ```sh
 # a 32-byte Ed25519 seed in base64url into the secret, its public key into the registry
 SEC --root ROOT secret add mcp_authority_key      # value on standard input
-SEC --root ROOT secret allow mcp_authority_key agentic_core
+SEC --root ROOT secret allow mcp_authority_key agentic_core_rust
+SEC --root ROOT secret allow mcp_authority_key agentic_core_python
 SEC --root ROOT apply --reload
 ```
 
-`root/agentic/context.json` declares it for `agentic_core` (`MCP_AUTHORITY_KEY`, optional: without it no tool is offered). Rotation: make a new key, put its public key in the registry (raise `version`), replace the secret, install the registry, then restart the context `/root/agentic`. Envelopes live five minutes: a call in flight during the swap is refused with `policy_denied` and the model is told so; nothing is sent twice.
+`root/agentic/context.json` declares it for both `agentic_core_rust` and `agentic_core_python` (`MCP_AUTHORITY_KEY`, optional: without it no tool is offered). Rotation: make a new key, put its public key in the registry (raise `version`), replace the secret, install the registry, then restart the context `/root/agentic`. Envelopes live five minutes: a call in flight during the swap is refused with `policy_denied` and the model is told so; nothing is sent twice.
 
 ## 5. Tokens of the remote server
 
@@ -118,7 +119,7 @@ Only the SHA-256 of a token is stored. A revocation takes effect on the next req
 
 ## 6. Start, stop, replace the gateway
 
-The gateway holds a journal that must be closed in order. Stop sequence: no new work, then `wrapper.stop` of `client_mcp_gateway` on `/root/mcp/client`; the wrapper cancels the calls in flight first (each commits a terminal state), then waits for the handlers, then closes sessions and journal, within `stop_timeout_ms` (45 s). To deploy new gateway code: stop it, build it (`go build -o ../../build/client_mcp_gateway/client_mcp_gateway .` in `root/mcp/client/code/client_mcp_gateway`), start it. The engine builds a compiled wrapper only when its artifact is missing: a `wrapper.restart` after a source change runs the old binary. Source changes are never picked up while it runs.
+The gateway holds a journal that must be closed in order. Stop sequence: no new work, then `wrapper.stop` of `client_mcp_gateway` on `/root/mcp/client`; the wrapper cancels the calls in flight first (each commits a terminal state), then waits for the handlers, then closes sessions (at most 1 s: a server that does not answer the close is left) and journal, within `stop_timeout_ms` (3 s, the most the engine grants a wrapper before it kills it). To deploy new gateway code: stop it, build it (`go build -o ../../build/client_mcp_gateway/client_mcp_gateway .` in `root/mcp/client/code/client_mcp_gateway`), start it. The engine builds a compiled wrapper only when its artifact is missing: a `wrapper.restart` after a source change runs the old binary. Source changes are never picked up while it runs.
 
 A forced kill is safe: at its next start the gateway reconciles its journal before taking any call.
 
@@ -134,14 +135,17 @@ A forced kill is safe: at its next start the gateway reconciles its journal befo
 | `outcome_unknown` | the request may have reached the server and its answer was lost | check on the remote system whether the effect took place, before anyone repeats it |
 | `reserved`, `transmitting` | only while the gateway runs; at its next start they become `failed_before_transmission` and `outcome_unknown` | nothing |
 
-An `outcome_unknown` is never retried by Brique. The pilot is told that the outcome is unknown. The operator settles it on the remote side (read the record, look at the remote logs) and, when needed, tells the pilot through a message to its continuity. The gateway keeps terminal attempts 30 days, then drops them at its next start.
+An `outcome_unknown` is never retried by Brique. The pilot is told that the outcome is unknown. The operator settles it on the remote side (read the record, look at the remote logs) and, when needed, tells the pilot through a message to its continuity. The gateway keeps terminal attempts 30 days, and at most the latest 10 000 of them (beyond that, by a tenth, the oldest are dropped). The journal is compacted at start and again while the gateway runs, once the file has grown past twice its compacted size plus 1 MiB; an attempt still in progress is never dropped, so its `call_id` stays reserved.
 
 ## 8. Checks
 
 ```sh
 SEC --root ROOT doctor        # modes of the machine directory (wrapper stores included), protected targets without a context,
                               # wrapper stores that no context declares, drift between source and installed policy
-sh security/check_mcp_policy.sh    # who may call the gateway and what the remote profile may do (brique-sec simulate)
+SEC --root ROOT simulate local.agentic_core_rust call /root/mcp/client/capacity/call
+SEC --root ROOT simulate local.mcp_reader call /root/mcp/client/capacity/call
 ```
+
+The template policy matrix is exercised in the engine repository with `go test ./engine/security/secadmin -run TestInstanceTemplateMCPPolicy`. The commands above inspect individual decisions in an installed instance's policy source.
 
 Tests: `go test -race ./gateway/` in `root/mcp/client/code/client_mcp_gateway`; `go test -race .` and `go test -tags live .` in `root/mcp/code/mcp_server_go`; the contract and integration suites of Agentic; `BRIQUE_REAL_LLM=1 ... tests.real.test_mcp_tool_pilot` with the test MCP server running (`go run ./testserver` in the gateway module). The OAuth and secret tests need the other two test servers: `go run ./testserver -addr 127.0.0.1:18298 -oauth -token-life 40s` (server `oauthcrm`, then `login oauthcrm`) and `go run ./testserver -addr 127.0.0.1:18297 -bearer-file MACHINE/secrets/mcp_statcrm_token` (server `statcrm`, static token); `tests.real.test_mcp_secret_scan` searches every file a run wrote for these secrets.

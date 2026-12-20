@@ -56,8 +56,8 @@ def line(seq, kind, content, **extra):
 def pilot_of(provider):
     return {"prompt": "FIXTURE PILOT", "model": {"provider": provider, "model": "some-model"},
             "parameters": {"max_output_tokens": 1024, "temperature": 0}, "rules": ["be exact"],
-            "known_capacities": [{"ref": "/root/agentic/test/test.echo", "description": "echo"}],
-            "allowed_capacities": ["/root/agentic/test/*"], "forbidden_capacities": ["/root/llm/*"]}
+            "known_capacities": [{"ref": "/root/atelier/validation_agentic/scenarios/test.echo", "description": "echo"}],
+            "allowed_capacities": ["/root/atelier/validation_agentic/scenarios/*"], "forbidden_capacities": ["/root/llm/*"]}
 
 
 CONTINUITY = {"id": "c1", "initial_intention": "goal", "current_intention": "goal"}
@@ -65,8 +65,8 @@ CURRENT = line(2, "user", "hello")
 HISTORY = {"projection": {"definition": {}, "messages": [
     line(1, "framework", "FRAME TEXT"),
     CURRENT,
-    line(3, "completion", {"step": "decision", "output": {"intentions": [{"id": "i1", "target_capacity": "/root/agentic/test/test.echo"}]}}),
-    line(4, "capacity_intention", {"id": "i1", "target_capacity": "/root/agentic/test/test.echo", "parameters": {"x": 1}, "await_response": True}),
+    line(3, "completion", {"step": "decision", "output": {"intentions": [{"id": "i1", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo"}]}}),
+    line(4, "capacity_intention", {"id": "i1", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo", "parameters": {"x": 1}, "await_response": True}),
     line(5, "capacity_response", {"response": {"status": "ok", "payload": {"y": 2}}}, correlation={"intention_id": "i1"}),
     line(6, "continuity", {"note": "from another continuity"}, **{"from": "c0"}),
     line(7, "summary", "previous summary"),

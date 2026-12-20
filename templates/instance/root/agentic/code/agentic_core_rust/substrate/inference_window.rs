@@ -24,10 +24,9 @@ use std::time::{Duration, Instant};
 
 pub fn reservation_ttl_s() -> f64 {
     static TTL: OnceLock<f64> = OnceLock::new();
-    let value = *TTL.get_or_init(|| {
+    *TTL.get_or_init(|| {
         super::settings::float("RESERVATION_TTL_S", 30.0, 0.0, "how long a reservation waits for the loop before the request becomes a normal message")
-    });
-    super::settings::tuned("inference_window.RESERVATION_TTL_S", value)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,16 +136,17 @@ pub fn closed_for(cid: &str) -> bool {
     closed_in(windows(&mut lock()), cid)
 }
 
-fn wait_granted(mut guard: std::sync::MutexGuard<'static, Option<Windows>>, ticket: u64) {
-    if super::event::no_wait() {
-        // the replay runs one thing at a time: what it waits for would never come; the recorded calls say what followed
-        let state = windows(&mut guard);
-        state.granted.remove(&ticket);
-        for window in state.windows.values_mut() {
-            window.queue.retain(|w| w.ticket != ticket);
-        }
-        return;
+/// Keep an outside writer's turn until its journal commit completes. Otherwise a following
+/// holder could acquire the window before the first writer acquired the journal lock.
+pub fn write_guard(cid: &str, yielding: Option<&dyn Fn() -> Box<dyn Any>>) -> Option<Hold> {
+    if role(cid).is_some() {
+        None
+    } else {
+        Some(hold(cid, &[], yielding))
     }
+}
+
+fn wait_granted(mut guard: std::sync::MutexGuard<'static, Option<Windows>>, ticket: u64) {
     loop {
         if windows(&mut guard).granted.remove(&ticket) {
             return;
@@ -162,6 +162,7 @@ fn wait_granted(mut guard: std::sync::MutexGuard<'static, Option<Windows>>, tick
 }
 
 /// The door of the journal: returns when the current thread may write.
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub fn door(cid: &str) {
     let mut guard = lock();
     let state = windows(&mut guard);
@@ -263,11 +264,22 @@ pub fn enter_loop(cid: &str) -> LoopRole {
     LoopRole(WRITER.with(|w| w.borrow_mut().replace((cid.to_string(), Role::Loop))))
 }
 
+/// The role of the current thread, to give back with `leave_loop` after running work that forgets it (an awaited invocation run in
+/// place when the wrapper's pool has no thread to give).
+pub fn keep_role() -> LoopRole {
+    LoopRole(WRITER.with(|w| w.borrow().clone()))
+}
+
 pub fn leave_loop(previous: LoopRole) {
     WRITER.with(|w| *w.borrow_mut() = previous.0);
 }
 
-/// Work started by the loop is an outside writer: it does not take the identity of the loop.
+/// Whether the current thread is the loop of the run of this continuity.
+#[cfg_attr(not(test), allow(dead_code))] // used by unit tests
+pub fn is_loop_of(cid: &str) -> bool {
+    role(cid) == Some(Role::Loop)
+}
+
 pub fn forget_role() {
     WRITER.with(|w| *w.borrow_mut() = None);
 }
@@ -282,29 +294,11 @@ pub fn clear(cid: &str) {
     }
 }
 
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub fn reserved_ids(cid: &str) -> HashSet<String> {
     let mut guard = lock();
     let state = windows(&mut guard);
     let Some(window) = state.windows.get_mut(cid) else { return HashSet::new() };
     expire_reservation(window);
     window.reserved.as_ref().map(|(ids, _)| ids.clone()).unwrap_or_default()
-}
-
-/// Replace the reservations (the replay of the corpus starts each run with the recorded ones): cid -> message ids.
-pub fn replace_reservations(reservations: &brique_wrapper::Map<String, brique_wrapper::Value>) {
-    let mut guard = lock();
-    let state = windows(&mut guard);
-    state.windows.clear();
-    state.granted.clear();
-    for (cid, ids) in reservations {
-        let ids: HashSet<String> = ids.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
-        let mut window = new_window();
-        window.reserved = Some((ids, Instant::now() + Duration::from_secs_f64(reservation_ttl_s())));
-        state.windows.insert(cid.clone(), window);
-    }
-}
-
-pub fn reset() {
-    *lock() = None;
-    forget_role();
 }

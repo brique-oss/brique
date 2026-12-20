@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 type Router struct{ runtime *Runtime }
@@ -144,10 +145,11 @@ func incomingMatterParams(matters []map[string]any) map[string]any {
 }
 
 func (r *Router) handleIntention(msg *IntentionMsg, delegation string) {
+	var call *callState
 	// A panic of hosted code answers the caller with a bounded internal failure instead of leaving it waiting for a response that
 	// would never come; the scheduler's own recovery remains the last resort.
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if recovered := recover(); recovered != nil && (call == nil || call.claim()) {
 			r.sendFailure(msg, delegation, fmt.Errorf("handler panic: %T", recovered))
 		}
 	}()
@@ -161,7 +163,22 @@ func (r *Router) handleIntention(msg *IntentionMsg, delegation string) {
 		if len(matterParams) > 0 {
 			params["@matter"] = matterParams
 		}
-		result, err := r.runtime.executor.Execute(r.relativeContext(msg.To.Context), msg.To.Cap, params, msg, delegation)
+		rel := r.relativeContext(msg.To.Context)
+		limit := maxDuration(rel, msg.To.Cap)
+		call = newCallState(r.runtime.work, limit)
+		defer call.cancel()
+		// Past its maximum duration the caller is answered at once; the hosted code keeps its slot until it returns.
+		expiry := time.AfterFunc(limit, func() {
+			if call.claim() {
+				r.sendFailure(msg, delegation, newPublicError("timeout", "capacity exceeded its maximum duration", "max_duration_exceeded"))
+			}
+		})
+		result, err := r.runtime.executor.execute(call, rel, msg.To.Cap, params, msg, delegation)
+		expiry.Stop()
+		if !call.claim() {
+			r.runtime.log("event=late_result_dropped intention_id=%s cap=%s", msg.IntentionID, msg.To.Cap)
+			return
+		}
 		r.sendResponse(msg, delegation, result, err)
 	case TypeMatter:
 		r.handleMatter(msg, delegation)
@@ -265,11 +282,7 @@ func (r *Router) sendFailure(msg *IntentionMsg, delegation string, err error) {
 			resp.Error.Details[key] = value
 		}
 	} else if errors.As(err, &transit) {
-		code := "invalid"
-		if transit.Reason == "not_found" {
-			code = "not_found"
-		}
-		resp = r.errorResponse(msg, delegation, newPublicError(code, transit.Message, transit.Reason))
+		resp = r.errorResponse(msg, delegation, newPublicError(transit.Code(), transit.Message, transit.Reason))
 	} else {
 		errorID := newID()
 		r.runtime.log("event=work_failed error_id=%s error=%v", errorID, err)

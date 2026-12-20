@@ -61,7 +61,7 @@ func TestTraceIngest_BoundaryCapacityFollowsConfig(t *testing.T) {
 	if got := cap(l.InChan()); got != 64 {
 		t.Fatalf("cap(InChan())=%d want 64", got)
 	}
-	d := NewTraceLoop(ingestFrame(t.TempDir(), nil), nil)
+	d := NewTraceLoop(ingestFrame(t.TempDir(), nil), map[string]any{configuration.KeyTraceEnabled: true})
 	if got := cap(d.InChan()); got != 1024 {
 		t.Fatalf("default cap(InChan())=%d want 1024", got)
 	}

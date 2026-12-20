@@ -23,7 +23,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"testing"
 	"time"
 
@@ -287,18 +286,6 @@ func callN6Reflexive(t *testing.T, h *engineN6Harness, ctxID, intentionID, capNa
 	return msg.Response
 }
 
-func callN6ReflexiveFrom(t *testing.T, h *engineN6Harness, ctxID, fromCtx, intentionID, capName string, params map[string]any) circulation.Response {
-	t.Helper()
-	msg := mkEngineN6Intention(intentionID, ctxID, capName, circulation.ValueTypeReflexive, params)
-	msg.Intention.From.Context = circulation.ContextID(fromCtx)
-	sendToN6Context(t, h, ctxID, msg)
-	out := recvEngineN6Msg(t, h.sinkCh, intentionID+" response")
-	if out.Kind != circulation.ValueKindResponse {
-		t.Fatalf("%s kind=%q want response", intentionID, out.Kind)
-	}
-	return out.Response
-}
-
 func mustPayloadMap(t *testing.T, v any) map[string]any {
 	t.Helper()
 	out, ok := v.(map[string]any)
@@ -540,12 +527,6 @@ func mustReadMeaningDesc(t *testing.T, resp circulation.Response) map[string]any
 		t.Fatalf("read.meaning desc missing: %#v", item)
 	}
 	return desc
-}
-
-func sortStringsCopy(in []string) []string {
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-	return out
 }
 
 func findStructureNode(root map[string]any, kind, name string) map[string]any {

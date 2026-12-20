@@ -267,6 +267,8 @@ func TestExecutionCap_N1_WrapperControl_08_StartAlreadyReadyEmitsOK(t *testing.T
 // ensureWrapperReady's start path will fail — but exactly one response
 // (an error, from ensureWrapperReady's own failure path) must reach the
 // caller, never a spurious extra OK from the stop step racing ahead of it.
+//
+//brique:covers EC-1
 func TestExecutionCap_N1_WrapperControl_09_RestartDoesNotDoubleRespond(t *testing.T) {
 	l, commCh := newWrapperControlHarness(t, "w1")
 

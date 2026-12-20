@@ -1,0 +1,93 @@
+{
+  "brique": {
+    "children_list": [],
+    "ctx_ext_name": "",
+    "ctx_name": "scenarios",
+    "ctx_version": "1",
+    "engine_config": {
+      "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
+        "interfaces": [
+          {
+            "config": {
+              "allow_any_origin": false,
+              "egress_enabled": true,
+              "idle_timeout_ms": 0,
+              "ingress_enabled": true,
+              "path": "/wrapper/test_tools",
+              "read_limit": 0,
+              "read_timeout_ms": 0,
+              "request_timeout_ms": 0,
+              "tls_cert_file": "",
+              "tls_insecure_skip_verify": false,
+              "tls_key_file": "",
+              "tls_server_name": "",
+              "write_timeout_ms": 0
+            },
+            "driver": "ws",
+            "name": "test_tools",
+            "type": "wrapper"
+          }
+        ],
+        "wrapper_boundary": [
+          "test_tools"
+        ]
+      },
+      "execution": {
+        "max_concurrent_jobs": 128,
+        "default_invoke_timeout_ms": 0,
+        "wrappers": [
+          {
+            "mode": "interpreted",
+            "ready_timeout_ms": 5000,
+            "run": {
+              "cmd": [
+                "python3",
+                "main.py"
+              ],
+              "env": {
+                "BRIQUE_WRAPPER_NAME": "test_tools"
+              },
+              "env_name": "env1",
+              "log": {
+                "enabled": false
+              },
+              "shell": false
+            },
+            "stop_timeout_ms": 1000,
+            "watch": [
+              "../../../../../../wrapper/python/lib"
+            ],
+            "wrapper_name": "test_tools"
+          }
+        ]
+      },
+      "matter": {
+        "max_handlers": 128
+      },
+      "reflexive": {
+        "max_handlers": 32,
+        "inbox_capacity": 16
+      },
+      "trace": {
+        "enabled": false,
+        "flush_every_interval": 1000,
+        "flush_every_n": 256,
+        "level": "intentions",
+        "payloads": false,
+        "ring_capacity": 8192,
+        "segment_max_bytes": 16777216
+      }
+    },
+    "engine_version": "0.0.0"
+  },
+  "objective": {
+    "name": "scenarios",
+    "description": "Fictitious tools and fake LLM of the end-to-end integration test of the agentic context: scriptable capacities, with no business logic."
+  },
+  "functional": {
+    "role": "worker"
+  },
+  "subjective": {}
+}

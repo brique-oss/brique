@@ -47,7 +47,6 @@ const (
 	ValueFramingLines = "lines"
 
 	// param section
-	ValueBrique     = "brique"
 	ValueObjective  = "objective"
 	ValueSubjective = "subjective"
 	ValueFunctional = "functional"
@@ -93,7 +92,6 @@ const (
 	ValueCodeConflict      = "conflict"
 	ValueCodeTimeout       = "timeout"
 	ValueCodeUnavailable   = "unavailable"
-	ValueCodeCanceled      = "canceled"
 	ValueCodeInternal      = "internal"
 	ValueCodeConfiguration = "configuration"
 	ValueCodeReadFail      = "read_fail"
@@ -147,12 +145,10 @@ const (
 	ValueMessage        = "message"
 	ValueLocal          = "local"
 	ValueRef            = "ref"
-	ValueTrace          = "trace"
 	ValueMatterItem     = "matter_item"
 	ValueStructureItem  = "structure_item"
 	ValueDocumentItem   = "document_item"
 	ValueSchemaItem     = "schema_item"
-	ValueUnknown        = "unknown"
 	ValueFull           = "full"
 	ValueDetailInvoke   = "invoke"
 	ValueMeaningOnly    = "meaning-only"
@@ -169,21 +165,6 @@ const (
 	ValueModeStatistics = "statistics"
 	ValueCtxModeStrict  = "strict"
 	ValueCtxModeSubtree = "subtree"
-
-	// -----------------------------
-	// Detail level values
-	// -----------------------------
-
-	ValueDetailCommOnly = "comm-only"
-	ValueDetailFull     = "full"
-
-	// -----------------------------
-	// Follow done reasons
-	// -----------------------------
-
-	ValueDoneBudgetExhausted = "budget_exhausted"
-	ValueDoneNoMoreEdges     = "no_more_edges"
-	ValueDoneLimitsReached   = "limits_reached"
 )
 
 // Detailed reasons used in error.details[KeyReason].
@@ -198,10 +179,17 @@ const (
 	ValueReasonInvalidEndPoint      = "invalid_endpoint"
 	ValueReasonInvalidCapacityType  = "invalid_capacity_type"
 
+	// The reasons of a call refused because its wrapper is not ready (review X3-12); the intention was not sent to it
+	// (outcome not_run). ValueReasonWrapperStarting is transient (code unavailable): another call builds or starts the
+	// wrapper and did not finish within the wait; the others are failures (code refused) of the build, of the launch,
+	// of the readiness of the process, and the remembered failure of the current launch. ValueReasonWrapperStopped: a
+	// wrapper.stop (or restart) ended the start the call was waiting for (code refused).
+	ValueReasonWrapperStopped     = "wrapper_stopped"
 	ValueReasonWrapperFailedReady = "wrapper_already_failed_to_be_ready"
 	ValueReasonWrapperBuildFailed = "wrapper_failed_to_be_built"
 	ValueReasonWrapperRunFailed   = "wrapper_failed_to_be_run"
-	ValueReasonWrapperTimeout     = "wrapper_failed_to_be_run"
+	ValueReasonWrapperTimeout     = "wrapper_readiness_timeout"
+	ValueReasonWrapperStarting    = "wrapper_starting"
 	ValueReasonWrapperNotRunning  = "wrapper is not running"
 
 	ValueReasonContextStopped     = "context_stopped"
@@ -235,7 +223,6 @@ const (
 	ValueReasonMissingStructureID = "structure id is missing"
 	ValueReasonUnknownStructure   = "structure id is unknown"
 
-	ValueReasonReadFailed  = "reading element failed"
 	ValueReasonJSONInvalid = "invalid json element"
 
 	ValueReasonNoOpWrite = "no destination write defined operation canceled"
@@ -252,7 +239,21 @@ const (
 
 	ValueReasonInvalidMsgType = "invalid message type"
 
-	ValueReasonBusy = "loop busy"
+	// ValueReasonBusy: no room to take the intention, nothing of it was done; code unavailable, outcome not_run (review
+	// X3-02). Every refusal before effect for lack of room uses it: a family, a wrapper or interface queue, the rate
+	// of a principal, the public entry queue.
+	ValueReasonBusy = "busy"
+	// ValueReasonBusyLegacy is the reason the families gave before ValueReasonBusy; readers accept it for one version.
+	ValueReasonBusyLegacy = "loop busy"
+	// ValueReasonMatterQuarantined: the Matter's transaction journal could not be recovered at start (D-02).
+	ValueReasonMatterQuarantined = "matter_quarantined"
+	// ValueReasonLeaseUnbound: a lease opened for an external caller could not be bound to that caller (its
+	// channel closed meanwhile, or no trust runtime); the lease is closed and nothing was done (outcome not_run).
+	ValueReasonLeaseUnbound = "lease_unbound"
+	// ValueReasonMatterFamilyStopped: the Matter family of the context could not recover its state at start.
+	ValueReasonMatterFamilyStopped = "matter_family_stopped"
+	// ValueReasonMaxDurationExceeded: a capacity ran past its maximum duration (brique.max_duration_s) and was answered timeout.
+	ValueReasonMaxDurationExceeded = "max_duration_exceeded"
 
 	ValueReasonModeForbidsPayloadIO = "invalid matter mode no payload allowed"
 

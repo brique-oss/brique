@@ -20,7 +20,7 @@ func panicTestIntention(id, capName string) circulation.Message {
 // its text to the caller, and must leave the loop able to serve other requests.
 func TestHandlerPanicAnswersInternalError(t *testing.T) {
 	l, commCh, _ := newReflexiveSQLiteHarness(t, shared.RootContextID)
-	l.caps["test.panic"] = func(*ReflexiveLoop, circulation.Message) { panic("boom") }
+	l.testCapTable()["test.panic"] = func(*ReflexiveLoop, circulation.Message) { panic("boom") }
 
 	l.handleInboxMessage(panicTestIntention("p-1", "test.panic"))
 	resp := recvReflexiveSQLiteMsg(t, commCh, "panic answer").Response
@@ -40,7 +40,7 @@ func TestHandlerPanicAnswersInternalError(t *testing.T) {
 	// the loop still serves requests, and the handler slot was released
 	l.handleInboxMessage(panicTestIntention("p-2", "no.such.capacity"))
 	next := recvReflexiveSQLiteMsg(t, commCh, "answer after panic").Response
-	if next.IntentionID != "p-2" || next.Error == nil || next.Error.Code != circulation.ValueCodeInvalid {
+	if next.IntentionID != "p-2" || next.Error == nil || next.Error.Code != circulation.ValueCodeNotFound {
 		t.Fatalf("unexpected answer after the panic: %#v", next)
 	}
 	if got := len(l.handlerSlots); got != 0 {

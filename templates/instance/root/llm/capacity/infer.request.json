@@ -1,6 +1,7 @@
 {
   "brique": {
     "cap_name": "infer.request",
+    "max_duration_s": 600,
     "kind": "compiled",
     "lang": "rust",
     "rel_ctx": "",
@@ -35,7 +36,9 @@
           "Keep requests and responses transient."
         ],
         "failure": [
-          "A missing connection, missing key or rejected provider request produces an explicit refusal."
+          "A missing connection, missing key or rejected provider request produces an explicit refusal.",
+          "A provider refusal is code inference with details.reason (authentication_refused, model_unavailable, rate_limit, provider_refused, provider_unreachable), details.status when the provider answered (a provider that was not reached, by a refused connection, a timeout or a refused URL, is provider_unreachable without status, whatever the SDK says), and its own message in details.provider_message: at most 300 characters, the key and any key-like word masked.",
+          "Any other failure is internal / wrapper_capacity_failed with an error_id; its text is kept under the same error_id in unexpected_errors.jsonl in the working directory of the wrapper (1 MiB, one previous file kept)."
         ]
       }
     }

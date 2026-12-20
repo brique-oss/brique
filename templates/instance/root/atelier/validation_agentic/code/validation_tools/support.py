@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import asyncio
-import json
-import random
+from wrapper.calls import CapacityCallError
+from wrapper.matter_client import MatterClient
+
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -15,51 +15,16 @@ def now() -> str:
 
 class Port:
     def __init__(self, runtime, from_cap: str, from_context: str) -> None:
-        self.runtime = runtime
-        self.from_cap = from_cap
-        self.from_context = from_context
-
-    async def call(self, cap: str, params: dict[str, Any]) -> dict[str, Any]:
-        message = await self.runtime.outbound.emit_and_wait(
-            to_context=CONTEXT,
-            to_cap=cap,
-            to_type="matter",
-            from_context=self.from_context,
-            from_cap=self.from_cap,
-            params=params,
-            timeout_s=30.0,
-        )
-        response = message.get("response", {})
-        if response.get("status") == "error":
-            raise RuntimeError(str((response.get("error") or {}).get("message", "matter operation failed")))
-        return response.get("payload") or {}
+        self.matters = MatterClient(runtime, CONTEXT, from_cap=from_cap, from_context=from_context, timeout_s=30.0)
 
     async def update(self, matter_id: str, mutate: Callable[[dict[str, Any]], Any]) -> Any:
-        for attempt in range(200):
-            read = await self.call("matter.read", {"matter_id": matter_id, "read_mode": "data|brique"})
-            raw = (read.get("data") or {}).get("bytes")
-            content = json.loads(raw) if isinstance(raw, str) and raw.strip() else {}
+        def compute(content):
             result = mutate(content)
-            revision = (read.get("brique") or {}).get("revision")
-            write = {
-                "matter_id": matter_id,
-                "data": json.dumps(content, ensure_ascii=False, indent=2),
-            }
-            if revision is not None:
-                write["expected_revision"] = str(revision)
-            try:
-                await self.call("matter.write", write)
-                return result
-            except RuntimeError as exc:
-                if "revision" not in str(exc).lower():
-                    raise
-                await asyncio.sleep(random.uniform(0.005, 0.01 * min(attempt + 1, 10)))   # jitter: concurrent writers must not retry in lockstep
-        raise RuntimeError("too many audit matter revision conflicts")
+            return content, result
+        return await self.matters.update(matter_id, compute, attempts=200)
 
     async def read(self, matter_id: str) -> dict[str, Any]:
-        payload = await self.call("matter.read", {"matter_id": matter_id, "read_mode": "data"})
-        raw = (payload.get("data") or {}).get("bytes")
-        return json.loads(raw) if isinstance(raw, str) and raw.strip() else {}
+        return (await self.matters.read(matter_id)).content
 
 
 async def param(params: Any, name: str, default: Any = None) -> Any:
@@ -88,3 +53,8 @@ async def audit(runtime, tool: str, params: dict[str, Any], outcome: str) -> int
         "remboursement.executer": "finance/reglement",
     }[tool]
     return await Port(runtime, tool, rel_ctx).update("appels_outils", mutate)
+
+
+def failure(code: str, message: str) -> CapacityCallError:
+    """A business capacity says what is wrong in an error the caller can read; an exception of its own would reach the pilot as a generic failure."""
+    return CapacityCallError(code, message, {"reason": code})

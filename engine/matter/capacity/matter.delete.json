@@ -56,16 +56,20 @@
           "matter.delete operates on one local catalog identity only.",
           "Catalog presence is authoritative for deletion eligibility; disk absence alone does not prevent deletion once the catalog entry exists.",
           "Every supplied revision or byte-size guard must match before any removal.",
-          "Once the deletion journal is committed, an interruption is rolled forward at startup before the Matter loop accepts work."
+          "Once the deletion journal is written, an interruption of the process is rolled forward at startup before the Matter loop accepts work. Surviving a power cut needs durable_writes (root context.json, matter block)."
         ],
         "success": [
           "On success, matter.delete returns ok=true and echoes the deleted matter_id.",
           "Successful deletion removes the matter from the runtime catalog and triggers local brique deletion notifications when local subscriptions existed."
         ],
         "failure": [
-          "The capacity fails when matter_id is missing.",
-          "The capacity refuses deletion when the matter is absent from the runtime catalog.",
-          "A failure before the recovery journal is committed leaves the matter untouched; a later failure retains recovery evidence and reports an internal error."
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code invalid, reason \"request invalid\" or \"payload is invalid\": a parameter has the wrong type or shape.",
+          "code refused, reason \"matter id is unknown\": the Matter is not in the runtime catalog.",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code refused, reason byte_size_mismatch: the supplied expected byte size is not the current one; nothing is applied.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": a failure before the recovery journal is committed leaves the Matter untouched; a later failure keeps the recovery evidence and is rolled forward at the next start.",
+          "The quarantine and pending-recovery guards of engine/README.md apply."
         ],
         "notes": [
           "Missing owned files are tolerated, but filesystem errors are not reported as successful deletion.",

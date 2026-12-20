@@ -200,6 +200,7 @@ var refusalCases = []refusalCase{
 // caller sent is not a disclosure.
 func maskID(content, id string) string { return strings.ReplaceAll(content, id, "<id>") }
 
+//brique:covers EC-3
 func TestRefusedAndAbsentResourcesAnswerTheSameForEveryMatterCapacity(t *testing.T) {
 	for _, world := range []struct {
 		name string
@@ -233,6 +234,8 @@ func TestRefusedAndAbsentResourcesAnswerTheSameForEveryMatterCapacity(t *testing
 
 // A capacity that exists but is not granted and a capacity that does not exist
 // are the same thing to the caller.
+//
+//brique:covers EC-3
 func TestUngrantedAndUnknownCapacitiesAnswerTheSame(t *testing.T) {
 	w := newRefusalWorld(t, "readonly")
 	params := map[string]any{"matter_id": "present"}
@@ -246,8 +249,6 @@ func TestUngrantedAndUnknownCapacitiesAnswerTheSame(t *testing.T) {
 		t.Fatalf("a capability refusal has the wrong content: %s", want)
 	}
 }
-
-func join(lines []string) string { return strings.Join(lines, "\n") }
 
 // refusalGrants: in the wildcard world every matter and structure is granted but
 // named holes; in the named world only "present" and "ghost" are; in the

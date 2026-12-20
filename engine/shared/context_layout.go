@@ -94,7 +94,8 @@ func EnsureWithinDir(rootDir, targetPath string) (bool, error) {
 //     appropriate circulation response semantics.
 func ResolveDestinationContextDir(selfCtxID, selfCtxDir, destCtxID string) (string, error) {
 	destCtxID = strings.TrimSpace(destCtxID)
-	if !strings.HasPrefix(destCtxID, RootContextID) {
+	// "/root" itself or a path below it: "/rootfoo" is not under "/root".
+	if destCtxID != RootContextID && !strings.HasPrefix(destCtxID, RootContextID+"/") {
 		return "", fmt.Errorf("destination_ctx_id must be an absolute path starting with %q", RootContextID)
 	}
 

@@ -1,4 +1,4 @@
-"""The cognitive vocabulary of the world given to a pilot (agentic/document/cognitive_vocabulary.md): collected once per effective
+"""The cognitive vocabulary of the world given to a pilot (agentic/runtime/document/cognitive_vocabulary.md): collected once per effective
 activation, before the activity, and carried by the system text of each of its inferences.
 
 A mixin of PilotActivateContract (test_pilot_activate.py): its tests count for the contract of pilot.activate.
@@ -65,7 +65,7 @@ class CognitiveScenarios:
         self.assertNotIn("cognitive_vocabulary_unavailable", json.dumps(self.w.journal("c1")))
         self.e.cognitive_error = None
         self.e.cognitive_vocabulary = {"reasoning": {"method": ["constraint_resolution"]}}
-        await self.p.call_capacity("/root/agentic/mailbox.send", {"continuity_id": "c1", "message": {"id": "m2", "kind": "user", "from": "user:1",
+        await self.p.call_capacity("/root/agentic/mailbox/mailbox.send", {"continuity_id": "c1", "message": {"id": "m2", "kind": "user", "from": "user:1",
                                                                                                    "content": "again"}, "wake": False})
         await self.activate()
         self.assertEqual(self.collections(), 2)
@@ -90,7 +90,7 @@ class CognitiveScenarios:
         self.e.cognitive_vocabulary = COGNITION
 
         async def plan(port, params):
-            await port.call_capacity("/root/agentic/pilot.infer", {
+            await port.call_capacity("/root/agentic/cognition/pilot.infer", {
                 "continuity_id": params["continuity_id"], "run_id": params["run_id"], "step": "alone", "instructions": "Answer alone.",
                 "output_schema": MESSAGES_SCHEMA, "model": {"provider": "test", "model": "m"}})
             return {"messages": [{"to": "user:1", "kind": "user", "content": "done"}]}

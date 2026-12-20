@@ -1,0 +1,244 @@
+{
+  "brique": {
+    "cap_name": "memory.evocation.perceive",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "memory",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "memory.evocation.perceive",
+    "description": "Capture the new encounters of the active pilot and perceive the memories they evoke, without changing its journal."
+  },
+  "functional": {
+    "#root": {
+      "role": "Capture the new encounters of the active pilot and perceive the memories they evoke, without changing its journal.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "perceived": {
+            "type": "any"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "The encounters of a pilot since its previous perception become a memory perception or an explicit absence or failure.",
+        "invariants": [
+          "Only structured encounters count (agentic_memory section 27): a Capacity targeted by a capacity_intention of the pilot (and its Context), a Matter named by matter.read or matter.read_batch, an element read by read.meaning, a Context explored by read.structure; never a result of meaning.query, never a reference written in free text.",
+          "A failed attempt is an encounter but never presented as a successful transformation.",
+          "Intentions to memory.* capacities are not encounters: memory never evokes memory (section 36).",
+          "The encounters since the previous perception are perceived together, in one memory.perceive (section 32).",
+          "Memories already present in the projected view (in a memory_evocation line, or returned by a memory.read of the pilot) are excluded before the budget; a memory that left the view may be evoked again at a new encounter (section 34).",
+          "The section performs no LLM inference and changes no memory.",
+          "Only the elements of the local instance are encounters: an intention or a Response of a remote instance is never captured, memorized or evoked; memory is local.",
+          "Only a run owned by pilot.activate may perform this stage."
+        ],
+        "failure": [
+          "An invocation from outside pilot.activate or without the current run ownership is refused."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#capture": {
+                "role": "Read the lines of the journal after the last through_seq (of a memory_evocation line or a memory_perceived event) and extract the encounters they record.",
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "memory": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "elements": {
+                      "type": "array",
+                      "_comment": "element_ref of kind capacity or matter, deduplicated."
+                    },
+                    "contexts": {
+                      "type": "array"
+                    },
+                    "through_seq": {
+                      "type": "integer"
+                    },
+                    "present": {
+                      "type": "array",
+                      "_comment": "element_ref of the memories present in the view."
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "New journal lines become the structured encounters of the pilot and the memories it already holds."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#marker": {
+                          "role": "Find the last through_seq recorded by a memory_evocation line or a memory_perceived event of the continuity.",
+                          "inputs": {
+                            "params": {
+                              "continuity_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "after_seq": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "The journal becomes the point where the next perception starts."
+                          }
+                        }
+                      },
+                      {
+                        "#encounters": {
+                          "role": "Extract the encounters of the lines after the marker, by the explicit rules of the contract, filtered by memory.contexts, memory.capacities and memory.matters.",
+                          "inputs": {
+                            "params": {
+                              "after_seq": {
+                                "type": "integer"
+                              },
+                              "memory": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "elements": {
+                                "type": "array"
+                              },
+                              "contexts": {
+                                "type": "array"
+                              },
+                              "through_seq": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Structured intentions and responses become encountered elements and Contexts."
+                          }
+                        }
+                      },
+                      {
+                        "#present": {
+                          "role": "List the memories present in the projected view.",
+                          "inputs": {
+                            "params": {
+                              "projection": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "present": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A view becomes the memories already in the cognitive field of the pilot."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              ">if": {
+                "when": {
+                  "or": [
+                    {
+                      "left": "$capture.payload.elements",
+                      "op": "neq",
+                      "right": []
+                    },
+                    {
+                      "left": "$capture.payload.contexts",
+                      "op": "neq",
+                      "right": []
+                    }
+                  ]
+                },
+                ">then": {
+                  "#perceive": {
+                    "role": "Perceive the memories of the encounters through memory.perceive, within the budget of the pilot.",
+                    "inputs": {
+                      "params": {
+                        "elements": {
+                          "type": "array"
+                        },
+                        "contexts": {
+                          "type": "array"
+                        },
+                        "present": {
+                          "type": "array"
+                        },
+                        "memory": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "outputs": {
+                      "payload": {
+                        "memories": {
+                          "type": "array"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "transformation_contract": {
+                      "morphing": "Encounters become the memories they evoke, not yet present in the view."
+                    },
+                    "resolution": {
+                      "invoke": {
+                        "@capacity": "/root/agentic/memory/memory.perceive",
+                        "with": {
+                          "contexts": "$capture.payload.contexts",
+                          "elements": "$capture.payload.elements",
+                          "exclude_memories": "$capture.payload.present",
+                          "limit": "$input.memory.max_evocations",
+                          "max_report_bytes": "$input.memory.max_report_bytes"
+                        },
+                        "as": "perceived",
+                        "on_error": "collect"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

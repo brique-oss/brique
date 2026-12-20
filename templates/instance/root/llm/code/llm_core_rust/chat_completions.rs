@@ -42,11 +42,6 @@ pub fn chat_body(request: &Value) -> Result<Value, Error> {
     Ok(Value::Object(body))
 }
 
-#[cfg(test)]
-pub fn adapt_request(request: &Value) -> Result<Value, Error> {
-    crate::provider_sdk::sdk_body(request, "mistral", false)
-}
-
 /// The answer of a chat-completions API, from the raw content of its first choice.
 pub fn chat_answer(
     provider_response: &Value,

@@ -26,6 +26,7 @@ func mcpAuthorityFixture(t *testing.T, declare bool) (security, root string, sec
 		t.Skip("uses a POSIX home directory")
 	}
 	base := t.TempDir()
+	keepGoCaches(t)
 	t.Setenv("HOME", filepath.Join(base, "home"))
 	security = filepath.Join(base, "brique-sec")
 	build := exec.Command("go", "build", "-o", security, "../cmd/brique-sec")

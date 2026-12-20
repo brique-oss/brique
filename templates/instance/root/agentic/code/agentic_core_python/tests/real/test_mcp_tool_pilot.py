@@ -30,7 +30,7 @@ PILOT = {
     "mcp": {"servers": ["testcrm"], "mandatory": ["testcrm"]},
 }
 DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-              "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+              "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
               "objective": {"name": PILOT_ID, "type": "pilot_definition",
                             "description": "Pilot of the real MCP test: reads customer records through the native tools of the test MCP server."},
               "subjective": {}}

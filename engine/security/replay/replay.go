@@ -51,7 +51,12 @@ var (
 	ErrSaturated   = errors.New("replay ledger is saturated")
 	// ErrQuota is ErrSaturated for one principal: it holds as much of the ledger as it
 	// may, the others are unaffected.
-	ErrQuota      = fmt.Errorf("%w: principal quota", ErrSaturated)
+	ErrQuota = fmt.Errorf("%w: principal quota", ErrSaturated)
+	// ErrNotCached means the transition was recorded but its envelope was not kept: the response
+	// cache is full, in total or for this principal. The response is still sent; a duplicate of
+	// the request then gets no cached copy (a final answer is recorded as outcome_unknown, a
+	// stable refusal). It is never a reason to drop the response.
+	ErrNotCached  = errors.New("replay ledger recorded the response without caching it")
 	ErrNotFound   = errors.New("replay entry not found")
 	ErrTransition = errors.New("invalid replay state transition")
 )
@@ -188,7 +193,10 @@ func (ledger *Ledger) compact(replacement *os.File, install func() error, drop f
 	if _, err := replacement.Seek(0, io.SeekEnd); err != nil {
 		return 0, fmt.Errorf("seek compacted replay journal: %w", err)
 	}
-	if err := install(); err != nil {
+	var undurable error
+	if err := install(); errors.Is(err, ErrInstallNotDurable) {
+		undurable = err // in place: switch to it, then stop (below)
+	} else if err != nil {
 		return 0, fmt.Errorf("install compacted replay journal: %w", err)
 	}
 	oldFile := ledger.file
@@ -205,6 +213,10 @@ func (ledger *Ledger) compact(replacement *os.File, install func() error, drop f
 		ledger.remove(key)
 	}
 	_ = oldFile.Close()
+	if undurable != nil {
+		ledger.failed = undurable
+		return len(dropped), fmt.Errorf("install compacted replay journal: %w", undurable)
+	}
 	return len(dropped), nil
 }
 
@@ -217,6 +229,7 @@ type Entry struct {
 	LatestRunning    []byte
 	TerminalEnvelope []byte
 	refusalOnly      bool
+	expiring         bool
 }
 
 func (entry Entry) clone() Entry {
@@ -236,18 +249,26 @@ type Limits struct {
 	// requests that are accepted and never answered cannot starve the others. Zero means
 	// no per-principal bound.
 	MaxEntriesPerPrincipal int
+	// RateQuota lets a principal's announced rate raise its share to what that rate needs over the
+	// life of an entry (ReserveOptions). False keeps MaxEntriesPerPrincipal for everyone.
+	RateQuota              bool
 	MaxJournalBytes        int64
 	MaxCachedResponseBytes int64
-	MaxEnvelopeBytes       int
+	// MaxCachedBytesPerPrincipal bounds the cached response bytes of one principal, so that one
+	// peer reading large answers cannot fill the cache every peer shares. Zero means no bound.
+	MaxCachedBytesPerPrincipal int64
+	MaxEnvelopeBytes           int
 }
 
 func DefaultLimits() Limits {
 	return Limits{
-		MaxEntries:             100_000,
-		MaxEntriesPerPrincipal: 25_000,
-		MaxJournalBytes:        512 << 20,
-		MaxCachedResponseBytes: 128 << 20,
-		MaxEnvelopeBytes:       4 << 20,
+		MaxEntries:                 100_000,
+		MaxEntriesPerPrincipal:     25_000,
+		RateQuota:                  true,
+		MaxJournalBytes:            512 << 20,
+		MaxCachedResponseBytes:     128 << 20,
+		MaxCachedBytesPerPrincipal: 32 << 20,
+		MaxEnvelopeBytes:           4 << 20,
 	}
 }
 
@@ -261,7 +282,8 @@ type Ledger struct {
 	remembered       map[Key]string
 	keepIntentionIDs bool
 	journalSize      int64
-	perPrincipal     map[string]int // entries held by each principal
+	perPrincipal     map[string]int   // entries held by each principal
+	perPrincipalSize map[string]int64 // cached response bytes held by each principal
 	cachedBytes      int64
 	failed           error
 	closed           bool
@@ -308,7 +330,7 @@ func open(file *os.File, limits Limits, repairTail bool) (*Ledger, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("replay journal is not a regular file")
 	}
-	ledger := &Ledger{file: file, limits: limits, entries: make(map[Key]Entry), remembered: make(map[Key]string), perPrincipal: make(map[string]int), syncFile: file.Sync}
+	ledger := &Ledger{file: file, limits: limits, entries: make(map[Key]Entry), remembered: make(map[Key]string), perPrincipal: make(map[string]int), perPrincipalSize: make(map[string]int64), syncFile: file.Sync}
 	if err := ledger.recover(repairTail); err != nil {
 		return nil, err
 	}
@@ -345,6 +367,11 @@ type reserveRequest struct {
 	expiresAt   time.Time
 	retainUntil time.Time
 	refusalOnly bool
+	// expiring: the envelope expires, so the entry is not remembered once dropped.
+	expiring bool
+	// quota, when above the ledger's MaxEntriesPerPrincipal, is the share this principal may hold:
+	// what its announced rate needs over the life of an entry.
+	quota int
 }
 
 type reserveResult struct {
@@ -403,14 +430,18 @@ func (ledger *Ledger) reserveBatch(requests []reserveRequest) []reserveResult {
 			results[index].err = ErrSaturated
 			continue
 		}
-		if limit := ledger.limits.MaxEntriesPerPrincipal; limit > 0 && ledger.perPrincipal[request.key.PrincipalID]+pendingByPrincipal[request.key.PrincipalID] >= limit {
+		limit := ledger.limits.MaxEntriesPerPrincipal
+		if limit > 0 && ledger.limits.RateQuota && request.quota > limit {
+			limit = request.quota
+		}
+		if limit > 0 && ledger.perPrincipal[request.key.PrincipalID]+pendingByPrincipal[request.key.PrincipalID] >= limit {
 			results[index].err = ErrQuota
 			continue
 		}
 		entry := Entry{
 			Key: request.key, RequestHash: request.requestHash, State: StateReserved,
 			ExpiresAt: request.expiresAt.UTC(), RetainUntil: request.retainUntil.UTC(),
-			refusalOnly: request.refusalOnly,
+			refusalOnly: request.refusalOnly, expiring: request.expiring,
 		}
 		if err := ledger.appendRecord(recordFromEntry(entry)); err != nil {
 			results[index].err = err
@@ -512,8 +543,11 @@ func (ledger *Ledger) PurgeExpired(now time.Time) (int, error) {
 	return removed, nil
 }
 
+// shouldRemember: only a request whose envelope never expires (an intention file) leaves a proof
+// once its entry is dropped. An expiring envelope cannot be presented again after its expiry, and
+// the security time floor keeps the clock from making it fresh again (decision A of A2-01).
 func (ledger *Ledger) shouldRemember(entry Entry) bool {
-	return ledger.keepIntentionIDs && !entry.refusalOnly
+	return ledger.keepIntentionIDs && !entry.refusalOnly && !entry.expiring
 }
 
 func (ledger *Ledger) transition(key Key, requestHash string, next State, envelope []byte) error {
@@ -548,14 +582,27 @@ func (ledger *Ledger) transition(key Key, requestHash string, next State, envelo
 		updated.TerminalEnvelope = nil
 	}
 	newCached := ledger.cachedBytes - cachedSize(entry) + cachedSize(updated)
-	if newCached > ledger.limits.MaxCachedResponseBytes {
-		return ErrSaturated
+	principalSize := ledger.perPrincipalSize[key.PrincipalID] - cachedSize(entry) + cachedSize(updated)
+	notCached := false
+	if newCached > ledger.limits.MaxCachedResponseBytes ||
+		(ledger.limits.MaxCachedBytesPerPrincipal > 0 && principalSize > ledger.limits.MaxCachedBytesPerPrincipal) {
+		// The transition is recorded without its envelope: the response is sent all the same.
+		notCached = true
+		updated.LatestRunning = nil
+		if next == StateCompleted || next == StateRejected {
+			updated.State = StateOutcomeUnknown
+			updated.TerminalEnvelope = nil
+		}
+		newCached = ledger.cachedBytes - cachedSize(entry) + cachedSize(updated)
 	}
 	if err := ledger.appendTransition(recordFromEntry(updated)); err != nil {
 		return err
 	}
 	ledger.put(key, updated)
 	ledger.cachedBytes = newCached
+	if notCached {
+		return ErrNotCached
+	}
 	return nil
 }
 
@@ -616,18 +663,31 @@ func validateLimits(limits Limits) error {
 // put stores an entry and keeps the per-principal count right; remove is its inverse.
 // They are the only places that change which keys the index holds.
 func (ledger *Ledger) put(key Key, entry Entry) {
-	if _, held := ledger.entries[key]; !held {
+	previous, held := ledger.entries[key]
+	if !held {
 		ledger.perPrincipal[key.PrincipalID]++
 	}
+	ledger.addPrincipalSize(key.PrincipalID, cachedSize(entry)-cachedSize(previous))
 	ledger.entries[key] = entry
 }
 
 func (ledger *Ledger) remove(key Key) {
-	if _, held := ledger.entries[key]; !held {
+	previous, held := ledger.entries[key]
+	if !held {
 		return
 	}
 	delete(ledger.entries, key)
+	ledger.addPrincipalSize(key.PrincipalID, -cachedSize(previous))
 	if ledger.perPrincipal[key.PrincipalID]--; ledger.perPrincipal[key.PrincipalID] <= 0 {
 		delete(ledger.perPrincipal, key.PrincipalID)
+	}
+}
+
+func (ledger *Ledger) addPrincipalSize(principal string, delta int64) {
+	if ledger.perPrincipalSize == nil {
+		ledger.perPrincipalSize = make(map[string]int64)
+	}
+	if ledger.perPrincipalSize[principal] += delta; ledger.perPrincipalSize[principal] <= 0 {
+		delete(ledger.perPrincipalSize, principal)
 	}
 }

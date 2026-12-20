@@ -1,9 +1,30 @@
 services:
+  # network holds the network namespace brique and the proxy share, and publishes port 443. It runs nothing else,
+  # so it is not restarted when either of them is: a brique container Docker restarts on its own keeps the proxy
+  # attached, and the Web UI comes back with it.
+  network:
+    image: "${BRIQUE_PROXY_IMAGE:?Set BRIQUE_PROXY_IMAGE to the installed Caddy repository@sha256 digest}"
+    pull_policy: never
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"]
+    ports:
+      - "${BRIQUE_BIND_IP:?Set BRIQUE_BIND_IP to the host IPv4 bind address}:443:8443/tcp"
+    logging:
+      driver: local
+      options:
+        max-size: "1m"
+        max-file: "2"
   brique:
+    network_mode: service:network
+    depends_on:
+      network:
+        condition: service_started
     environment:
       BRIQUE_BIND_IP: "${BRIQUE_BIND_IP:?Set BRIQUE_BIND_IP to the host IPv4 bind address}"
-    ports:
-      - "${BRIQUE_BIND_IP}:443:8443/tcp"
     volumes:
       - type: bind
         source: "${BRIQUE_DEPLOY_DIR}/proxy/Caddyfile"
@@ -13,11 +34,12 @@ services:
   proxy:
     image: "${BRIQUE_PROXY_IMAGE:?Set BRIQUE_PROXY_IMAGE to the installed Caddy repository@sha256 digest}"
     pull_policy: never
-    network_mode: service:brique
+    network_mode: service:network
     depends_on:
+      network:
+        condition: service_started
       brique:
         condition: service_started
-        restart: true
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

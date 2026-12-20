@@ -25,7 +25,7 @@
 // --dry-run prints what would be done and the service definition, and changes nothing.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -118,6 +118,27 @@ WantedBy=default.target
 
 export const RUNTIME_DIRECTORY = "runtime";
 export const RUNTIME_POINTER = "CURRENT";
+
+// writeFileDurable replaces file with content so that it survives a crash (review L-09, decision C): written beside,
+// flushed, renamed over it, then its folder flushed (Windows cannot flush a folder).
+export function writeFileDurable(file, content, { fsync = fsyncSync } = {}) {
+  const temporary = `${file}.new`;
+  const fd = openSync(temporary, "w");
+  try {
+    writeSync(fd, content);
+    fsync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, file);
+  if (process.platform === "win32") return;
+  const folder = openSync(path.dirname(file), "r");
+  try {
+    fsync(folder);
+  } finally {
+    closeSync(folder);
+  }
+}
 // The platforms a deployment can target, and where the Linux runtime of each lives: runtime/linux-<arch>, next to the
 // launcher's own runtime in the repository and in the installed application alike.
 export const DEPLOYMENT_PLATFORMS = ["linux/amd64", "linux/arm64"];
@@ -228,24 +249,43 @@ function main() {
     run("node", ["scripts/build-runtime.mjs", "--output", directory, "--prebuilt"]);
     if (!options.dryRun) {
       mkdirSync(parent, { recursive: true });
-      writeFileSync(pointer, `${path.basename(directory)}\n`);
+      // Written beside, flushed, then renamed: a reader never sees a half-written pointer, even after a crash.
+      writeFileDurable(pointer, `${path.basename(directory)}\n`);
     }
     runtimeDirectory = directory;
     console.log(`Runtime package: ${directory}`);
 
     // The Linux runtimes a deployment carries to a server, cross-compiled from the same sources (engine/README.md,
-    // "Deploy from Brique Launcher"). Each replaces the previous one only once it is complete.
-    for (const target of DEPLOYMENT_PLATFORMS) {
+    // "Deploy from Brique Launcher"). All are built first; only then is each previous one replaced, by renames, and
+    // put back if a replacement fails: a failed build or swap leaves the previous runtimes as they were.
+    const deployments = DEPLOYMENT_PLATFORMS.map((target) => {
       const final = deploymentRuntimeDirectory(rootDir, target);
-      const fresh = `${final}.new`;
+      return { target, final, fresh: `${final}.new`, previous: `${final}.previous` };
+    });
+    for (const { target, fresh } of deployments) {
       if (!options.dryRun) rmSync(fresh, { recursive: true, force: true });
       run("node", ["scripts/build-runtime.mjs", "--output", fresh, "--prebuilt", "--target", target]);
-      if (!options.dryRun) {
-        rmSync(final, { recursive: true, force: true });
-        renameSync(fresh, final);
-      }
-      console.log(`Deployment runtime (${target}): ${final}`);
     }
+    if (!options.dryRun) {
+      const swapped = [];
+      try {
+        for (const deployment of deployments) {
+          rmSync(deployment.previous, { recursive: true, force: true });
+          swapped.push(deployment); // from here on, a failure must put this one back too
+          if (existsSync(deployment.final)) renameSync(deployment.final, deployment.previous);
+          renameSync(deployment.fresh, deployment.final);
+        }
+      } catch (error) {
+        for (const { final, previous } of swapped.reverse()) {
+          if (!existsSync(previous)) continue; // nothing was moved aside for this one
+          rmSync(final, { recursive: true, force: true });
+          renameSync(previous, final);
+        }
+        throw error;
+      }
+      for (const { previous } of deployments) rmSync(previous, { recursive: true, force: true });
+    }
+    for (const { target, final } of deployments) console.log(`Deployment runtime (${target}): ${final}`);
   }
 
   if (options.shortcut) {

@@ -1,0 +1,55 @@
+{
+  "brique": {
+    "cap_name": "prompt.compose",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "prompt",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "prompt.compose",
+    "description": "Compose the explicit initial disposition of a pilot_definition from its ordered prompt Matters and optional prompt."
+  },
+  "functional": {
+    "#root": {
+      "role": "Read each text Matter in the declared order, join their substances with a blank line, then append prompt when it is a non-empty string.",
+      "inputs": {
+        "params": {
+          "prompt_matters": {
+            "type": "array",
+            "_comment": "Optional. Non-empty list of exactly { context, id }; an absent field selects the legacy disposition."
+          },
+          "prompt": {
+            "type": "string",
+            "_comment": "Optional or null; when non-empty, appended without alteration."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "disposition": {
+            "type": "any",
+            "_comment": "The composed text, or null when prompt_matters is absent."
+          }
+        }
+      },
+      "effects": {},
+      "transformation_contract": {
+        "morphing": "An ordered list of Matter references becomes the exact text of the initial disposition, or an explicit configuration failure.",
+        "invariants": [
+          "Each substance is read verbatim through the port (matter_read_text), in any local Context, never from the filesystem; the order is kept, nothing is sorted, deduplicated, trimmed inside, interpolated or expanded.",
+          "No LLM inference; nothing is written: neither the stored definition nor the source Matters."
+        ],
+        "success": [
+          "When prompt_matters is absent, disposition is null and no Matter is read.",
+          "The ordered text substances and a non-empty optional prompt are joined with a blank line."
+        ],
+        "failure": [
+          "A malformed prompt_matters list or prompt yields configuration / pilot_configuration with problem invalid_prompt_matters; errors concerning a reference include its index, context and matter_id.",
+          "A missing, refused, empty or whitespace-only substance is a configuration failure naming its index, context and matter_id: never dropped, never replaced by the legacy prompt."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

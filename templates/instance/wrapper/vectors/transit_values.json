@@ -1,0 +1,19 @@
+{
+  "description": "Where the 64 KiB inline limit falls for a single value (Wrapper.md section 17.3): every runtime measures a text by its UTF-8 bytes and any other value by its reference serialization, compact JSON in UTF-8 without ASCII or HTML escaping. Each value is emitted toward a capacity of another wrapper of the same instance; 'form' is 'inline' (the value itself) or 'file' (an @file reference). A value is built from its spec: {\"text\": S} is the string S, {\"object\": S} is the object {\"t\": S}, and S is {\"repeat\": R, \"times\": N}, the string R repeated N times. The object {\"t\": S} serializes to 8 bytes plus the serialized content of S.",
+  "inline_limit_bytes": 65536,
+  "cases": [
+    {"name": "a text of exactly 64 KiB", "value": {"text": {"repeat": "x", "times": 65536}}, "form": "inline"},
+    {"name": "a text one byte over 64 KiB", "value": {"text": {"repeat": "x", "times": 65537}}, "form": "file"},
+    {"name": "a text of two-byte characters at 64 KiB", "value": {"text": {"repeat": "é", "times": 32768}}, "form": "inline"},
+    {"name": "a text of two-byte characters over 64 KiB", "value": {"text": {"repeat": "é", "times": 32769}}, "form": "file"},
+    {"name": "a text of 40 000 line breaks", "value": {"text": {"repeat": "\n", "times": 40000}}, "form": "inline"},
+    {"name": "an object of exactly 64 KiB", "value": {"object": {"repeat": "x", "times": 65528}}, "form": "inline"},
+    {"name": "an object one byte over 64 KiB", "value": {"object": {"repeat": "x", "times": 65529}}, "form": "file"},
+    {"name": "an object of 12 000 CJK characters (36 KiB in UTF-8)", "value": {"object": {"repeat": "中", "times": 12000}}, "form": "inline"},
+    {"name": "an object of CJK characters over 64 KiB in UTF-8", "value": {"object": {"repeat": "中", "times": 21843}}, "form": "file"},
+    {"name": "an object of 12 000 '<' characters", "value": {"object": {"repeat": "<", "times": 12000}}, "form": "inline"},
+    {"name": "an object of 30 000 '&' characters", "value": {"object": {"repeat": "&", "times": 30000}}, "form": "inline"},
+    {"name": "an object of 20 000 line breaks (escaped in two bytes)", "value": {"object": {"repeat": "\n", "times": 20000}}, "form": "inline"},
+    {"name": "an object of line breaks over 64 KiB once escaped", "value": {"object": {"repeat": "\n", "times": 32765}}, "form": "file"}
+  ]
+}

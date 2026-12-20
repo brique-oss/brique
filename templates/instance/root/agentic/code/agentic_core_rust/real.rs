@@ -9,17 +9,17 @@
 //! work that outlives the call (a wake and its handler) acts with the wrapper's own authority.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brique_wrapper::{
-    json, Address, CallError, CallOptions, Error, Map, MatterClient, Outbound, OutboundParams, Params, Runtime, Timeout, Value,
+    json, Address, CallError, CallOptions, Error, Job, Map, MatterClient, Outbound, OutboundParams, Params, Runtime, Timeout, Value,
 };
 
 use crate::substrate::errors::{from_engine_error, Fault, Res};
 use crate::substrate::ids::CONTEXT;
 use crate::substrate::port::{default_timeout_s, wake_attempts, Guard, LinesView, MatterView, OnRefused, Port, SharedPort, StructureView};
-use crate::substrate::{authority, memory, py};
+use crate::substrate::{authority, py};
 
 /// The error of the runtime as the substrate sees it: an engine error mapped to the most specific class, a timeout, anything else.
 pub fn fault(err: Error) -> Fault {
@@ -112,25 +112,39 @@ impl<'a> RealPort<'a> {
         }
     }
 
-    fn emit_and_wait(&self, reference: &str, params: &Value, to_type: &str, seconds: Option<f64>, busy: u32) -> Result<Map<String, Value>, Error> {
+    fn emit_and_wait(
+        &self,
+        reference: &str,
+        params: &Value,
+        to_type: &str,
+        seconds: Option<f64>,
+        busy: u32,
+    ) -> Result<Map<String, Value>, Error> {
         let (context, cap) = crate::substrate::port::split_capacity_ref(reference).map_err(|f| -> Error { f.text().into() })?;
-        // inside the call, a user capacity is called with the transit of the runtime (a large value as a reference)
+        // Inside the served call, use its origin and correlation. A background task
+        // retains the scoped outbound handle and uses its recorded caller address.
         if let (Some(params_of_call), false, "user") = (self.params, self.is_own(), to_type) {
             let target = Address::new(context.clone(), cap.clone(), to_type);
             let options = CallOptions { timeout: timeout(seconds), busy_attempts: busy };
-            return params_of_call.call_with(&target, py::obj(Some(params)), options).map(|result| result.raw().clone());
+            return crate::capacity_errors::resolve(&params_of_call.call_with(&target, py::obj(Some(params)), options)?);
         }
-        self.outbound().emit_and_wait(OutboundParams {
+        let mut outbound = OutboundParams {
             to_context: context,
             to_cap: cap,
             to_type: to_type.into(),
             from_context: self.from_context.clone(),
             from_cap: self.from_cap.clone(),
-            params: py::obj(Some(params)),
+            await_response: true,
             timeout: timeout(seconds),
             busy_attempts: busy,
             ..OutboundParams::default()
-        })
+        };
+        if to_type == "user" {
+            let result = self.outbound().emit_with_transit(outbound, py::obj(Some(params)))?;
+            return crate::capacity_errors::resolve(&result);
+        }
+        outbound.params = py::obj(Some(params));
+        self.outbound().emit_and_wait(outbound)
     }
 
     fn view(view: brique_wrapper::MatterView) -> MatterView {
@@ -155,6 +169,13 @@ fn response_of(result: Result<Map<String, Value>, Error>) -> Res<Map<String, Val
 }
 
 impl Port for RealPort<'_> {
+    fn called_by(&self, context: &str, capacity: &str) -> bool {
+        self.params.is_some_and(|params| {
+            let caller = params.caller();
+            caller.context == context && caller.cap == capacity
+        })
+    }
+
     fn from_cap(&self) -> String {
         self.from_cap.clone()
     }
@@ -304,12 +325,15 @@ impl Port for RealPort<'_> {
 
     fn wake(&self, reference: &str, params: &Value, on_refused: Option<OnRefused>) -> Res<()> {
         // The wake is the agentic's own reaction to work waiting in durable state, not a step taken for the caller: it is sent with the
-        // wrapper's own authority, in a thread of its own (the run it starts lasts), and a refusal is seen and asked again.
+        // wrapper's own authority, beside the capacity on a thread of the wrapper's pool (the run it starts lasts), and a refusal is
+        // seen and asked again. When the pool has no thread to give, the wake is refused as by a busy wrapper: nothing was sent.
         let own = RealPort::own_work(&self.runtime, &self.from_context, &self.from_cap);
         let (reference, params) = (reference.to_string(), params.clone());
-        std::thread::spawn(move || {
+        let refusal = Arc::new(Mutex::new(on_refused));
+        let in_job = refusal.clone();
+        let job: Job = Box::new(move || {
             let answer = own.call_capacity_response(&reference, &params, "user", None, Some(wake_attempts()));
-            let Some(on_refused) = on_refused else { return };
+            let Some(on_refused) = in_job.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() else { return };
             match answer {
                 Ok(response) if response.get("status").and_then(Value::as_str) == Some("error") => {
                     on_refused(response.get("error").cloned().unwrap_or(Value::Null))
@@ -330,23 +354,44 @@ impl Port for RealPort<'_> {
                 }
             }
         });
+        if spawn_beside(&self.runtime, job).is_err() {
+            if let Some(on_refused) = refusal.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+                on_refused(json!({
+                    "code": "refused",
+                    "message": "agentic_core has no thread left for the wake",
+                    "details": {"reason": "busy", "outcome": "not_run"},
+                }));
+            }
+        }
         Ok(())
+    }
+
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+        // An awaited invocation runs beside the capacity on a thread of the wrapper's pool. When the pool has no thread to give,
+        // it runs here: the loop waits for it, but its Response is never lost.
+        if let Err(job) = spawn_beside(&self.runtime, job) {
+            let role = crate::substrate::inference_window::keep_role();
+            job();
+            crate::substrate::inference_window::leave_loop(role);
+        }
     }
 
     fn fire_and_forget(&self, reference: &str, params: &Value, to_type: &str) -> Res<()> {
         let (context, cap) = crate::substrate::port::split_capacity_ref(reference)?;
-        self.outbound()
-            .emit_intention(OutboundParams {
-                to_context: context,
-                to_cap: cap,
-                to_type: to_type.into(),
-                from_context: self.from_context.clone(),
-                from_cap: self.from_cap.clone(),
-                params: py::obj(Some(params)),
-                await_response: false,
-                ..OutboundParams::default()
-            })
-            .map_err(fault)
+        let mut outbound = OutboundParams {
+            to_context: context,
+            to_cap: cap,
+            to_type: to_type.into(),
+            from_context: self.from_context.clone(),
+            from_cap: self.from_cap.clone(),
+            await_response: false,
+            ..OutboundParams::default()
+        };
+        if to_type == "user" {
+            return self.outbound().emit_with_transit(outbound, py::obj(Some(params))).map(|_| ()).map_err(fault);
+        }
+        outbound.params = py::obj(Some(params));
+        self.outbound().emit_intention(outbound).map_err(fault)
     }
 
     fn file_read(&self, path: &str) -> Res<String> {
@@ -357,6 +402,24 @@ impl Port for RealPort<'_> {
     }
 
     fn file_write(&self, path: &str, value: &Value) -> Res<()> {
-        memory::write_atomically(path, value)
+        let text = py::dumps(value, py::Dumps { sort_keys: false, ensure_ascii: false, compact: false });
+        brique_wrapper::write_atomic(path, text.as_bytes()).map_err(|error| Fault::other("OSError", error.to_string()))
+    }
+}
+
+/// Runs `job` beside the capacity on a thread of the wrapper's pool (Wrapper.md §14: threads follow the work that runs), not on a
+/// thread of its own. Gives the job back when the pool has no thread to give. Outside a started runtime (a test), a plain thread.
+fn spawn_beside(runtime: &Runtime, job: Job) -> Result<(), Job> {
+    // a thread of the pool runs one job after another: no role of an earlier work stays on it
+    let job: Job = Box::new(move || {
+        crate::substrate::inference_window::forget_role();
+        job()
+    });
+    match runtime.scheduler() {
+        Some(scheduler) => scheduler.spawn(job),
+        None => {
+            std::thread::spawn(job);
+            Ok(())
+        }
     }
 }

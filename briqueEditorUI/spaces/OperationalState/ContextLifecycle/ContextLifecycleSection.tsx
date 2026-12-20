@@ -17,7 +17,8 @@
 import { useCallback, useMemo, useState } from "react";
 import { useBriqueSubstrate } from "../../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../../Brique_Substrate/capability/index.js";
-import type { StructureNode } from "../../../Brique_Substrate/capability/typed.js";
+import { COMPLETE_HIERARCHY_READ, INCOMPLETE_SUBTREE_NOTICE, subtreeContexts } from "../subtreeContexts.js";
+import { refusalText } from "../refusal.js";
 
 export type ContextLifecycleSectionProps = {
   selectedContext: string | undefined;
@@ -40,31 +41,44 @@ export function ContextLifecycleSection({ selectedContext }: ContextLifecycleSec
   const isRoot = selectedContext === "/root";
   const derived = selectedContext && !isRoot ? parentAndChild(selectedContext) : undefined;
 
+  // A restart is awaited: a refusal (control not granted, unknown child, stopped context) is shown, never lost (review X3-14).
+  const [failure, setFailure] = useState<string | undefined>();
+
+  const restart = useCallback(async (parent: string, child: string): Promise<string | undefined> => {
+    try {
+      const result = await substrate.mutate({ context: parent, capability: "restart", params: { child } });
+      return refusalText(result.response);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }, [substrate]);
+
   const handleRestartContext = useCallback(async () => {
     if (!derived) return;
-    await substrate.mutate({
-      context: derived.parent,
-      capability: "restart",
-      params: { child: derived.child },
-      awaitResponse: false,
-    });
-  }, [substrate, derived]);
+    setFailure(undefined);
+    setFailure(await restart(derived.parent, derived.child));
+  }, [restart, derived]);
 
   const handleRestartChildren = useCallback(async () => {
     if (!selectedContext) return;
-    const result = await capabilityClient.read.structure(selectedContext, { depth: 1 });
-    if (!result.ok || !result.payload) return;
-    const children: StructureNode[] = result.payload.root?.children ?? [];
-    for (const child of children) {
-      if (child.kind !== "context" || !child.name) continue;
-      await substrate.mutate({
-        context: selectedContext,
-        capability: "restart",
-        params: { child: child.name },
-        awaitResponse: false,
-      });
+    setFailure(undefined);
+    try {
+      const result = await capabilityClient.read.structure(selectedContext, COMPLETE_HIERARCHY_READ);
+      if (!result.ok || !result.payload) {
+        setFailure("the children could not be read");
+        return;
+      }
+      const subtree = subtreeContexts(result.payload, selectedContext);
+      const failures: string[] = subtree.incomplete ? [INCOMPLETE_SUBTREE_NOTICE] : [];
+      for (const child of subtree.children) {
+        const refused = await restart(selectedContext, child);
+        if (refused) failures.push(`${child}: ${refused}`);
+      }
+      setFailure(failures.length ? failures.join(" · ") : undefined);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
     }
-  }, [substrate, capabilityClient, selectedContext]);
+  }, [restart, capabilityClient, selectedContext]);
 
   return (
     <section aria-label="Context Lifecycle" style={styles.root}>
@@ -96,6 +110,7 @@ export function ContextLifecycleSection({ selectedContext }: ContextLifecycleSec
           >
             Restart Children
           </button>
+          {failure ? <p role="alert" style={styles.failure}>{failure}</p> : null}
         </div>
       )}
     </section>
@@ -109,5 +124,6 @@ const styles: Record<string, React.CSSProperties> = {
   actions: { display: "flex", flexDirection: "column", gap: 4 },
   button: { alignSelf: "flex-start", border: "1px solid var(--syn-control-border)", borderRadius: 4, background: "var(--syn-control-bg)", color: "inherit", cursor: "pointer", fontFamily: "inherit", fontSize: 11, padding: "3px 8px" },
   buttonDisabled: { opacity: 0.3, cursor: "default" },
+  failure: { margin: 0, fontSize: 11, color: "var(--syn-feedback-error)", overflowWrap: "anywhere" },
   buttonFlash: { background: "var(--syn-feedback-error-bg)", borderColor: "var(--syn-feedback-error)", color: "var(--syn-feedback-error)" },
 };

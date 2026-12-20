@@ -6,6 +6,7 @@ from constraint_problem import checks, params as arguments
 
 
 # <brique:capacity name="constraint.validate">
+# <brique:section id="#root">
 async def constraint_validate(params) -> dict:
     """A candidate constraint_problem value becomes a validation report, without resolving it (capacity/constraint.validate.json)."""
     from wrapper.errors import CapacityCallError

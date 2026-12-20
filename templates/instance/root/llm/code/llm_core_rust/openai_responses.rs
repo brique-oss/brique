@@ -30,11 +30,6 @@ pub fn copy_parameter(parameters: &Map<String, Value>, body: &mut Map<String, Va
     }
 }
 
-#[cfg(test)]
-pub fn adapt_request(request: &Value) -> Result<Value, Error> {
-    crate::provider_sdk::sdk_body(request, "openai", true)
-}
-
 pub fn responses_body(request: &Value) -> Result<Value, Error> {
     let request = dict(request)?;
     let parameters = dict_or_empty(request.get("parameters"))?;

@@ -131,10 +131,6 @@ func (l *MatterLoop) bindLeaseToCallerResult(rid string, in circulation.Intentio
 	return l.subHTTP.bindAuthzResult(rid, authz)
 }
 
-func (g *HTTPSubstanceGetter) bindAuthz(rid string, authz *leaseAuthz) bool {
-	return g.bindAuthzResult(rid, authz) == leaseBindOK
-}
-
 func (g *HTTPSubstanceGetter) bindAuthzResult(rid string, authz *leaseAuthz) leaseBindFailure {
 	g.mu.Lock()
 	lz := g.leases[rid]

@@ -59,9 +59,9 @@
           "On success with file=llm, vocabulary.get returns payload.file='llm' and payload.content as the complete LLM-readable vocabulary text."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails when params.file is not one of json|llm.",
-          "The capacity fails when the selected vocabulary artifact is unavailable or cannot be decoded/read."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason invalid_file: params.file is not one of json|llm. params.file is case-insensitive, defaults to json when absent or blank, and accepts text and txt as aliases of llm.",
+          "code unavailable, reason vocabulary_unavailable: the materialized vocabulary does not exist yet (run meaning.rebuild); code internal, reason vocabulary_read_failed: it cannot be read or decoded. For file=llm the reasons are vocabulary_llm_unavailable and vocabulary_llm_read_failed."
         ],
         "notes": [
           "vocabulary.get returns all four axes in one document; prefer vocabulary.query when one complete semantic axis is sufficient.",

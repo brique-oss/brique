@@ -128,6 +128,7 @@ export type EditCreateItem = {
   element_kind: string;
   name: string;
   content?: Record<string, unknown>;
+  resource_profile?: string;
 };
 
 export type EditDeleteItem = {
@@ -302,8 +303,14 @@ export type EditDeletePayload = { result: Array<{ ok: boolean; element_kind: str
 export type EditDuplicateParams = { items: EditDuplicateItem[] };
 export type EditDuplicatePayload = { result: Array<{ ok: boolean; element_kind: string; element_name: string; [key: string]: unknown }> };
 
-export type EditGetElementTemplateParams = { item_type: string };
-export type EditGetElementTemplatePayload = { element_kind: string; template: Record<string, unknown> };
+export type EditGetElementTemplateParams = { item_type: string; resource_profile?: string; include_raw?: boolean };
+export type EditGetElementTemplatePayload = {
+  element_kind: string;
+  template: Record<string, unknown>;
+  resource_profile?: string;
+  resource_profiles?: string[];
+  descriptor_json?: string;
+};
 
 export type EditPatchMeaningParams = { items: EditPatchMeaningItem[] };
 export type EditPatchMeaningPayload = { result: Array<{ ok: boolean; element_kind: string; element_name: string; [key: string]: unknown }> };

@@ -261,6 +261,7 @@ func (l *MatterLoop) removeOutboxEventsLocked(events []MatterPendingEvent) ([]Ma
 				kept = append(kept, event)
 			}
 		}
+		clear(l.outbox[len(kept):])
 		l.outbox = kept
 		filesystem.SyncDir(directory)
 	}
@@ -437,6 +438,9 @@ func (l *MatterLoop) migrateOutboxLocked(dir string) error {
 func decodeStrictEventJSON(encoded []byte, value any) error {
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
+	// Revisions are nanosecond stamps beyond float64 precision: a replayed
+	// event must carry the revision the live event carried.
+	decoder.UseNumber()
 	if err := decoder.Decode(value); err != nil {
 		return err
 	}
@@ -635,6 +639,9 @@ func (l *MatterLoop) enqueueDurableEventWithID(subscription MatterSubscription, 
 		l.traceResponseError(eventID, "outbox_full", "durable event dropped: the subscription outbox is full")
 		return nil
 	}
+	if err == nil {
+		l.requestMaintenance(false)
+	}
 	if err == nil && shouldDeliver {
 		l.emitPendingMatterEvent(pending)
 	}
@@ -657,6 +664,8 @@ func (l *MatterLoop) prepareMatterEventMarker(matterID string, revision int64, d
 	}
 	marker := &matterEventMarker{Format: matterEventMarkerFormat, ID: circulation.NewIntentionID(), MatterID: matterID,
 		Revision: revision, Deleted: deleted, Params: params, Subscriptions: durable}
+	// Even an error can follow publication of a marker on disk.
+	defer l.requestMaintenance(true)
 	if err := atomicWriteEventJSON(filepath.Join(dir, "event-"+marker.ID+".json"), marker); err != nil {
 		return nil, err
 	}
@@ -667,57 +676,78 @@ func (l *MatterLoop) completeMatterEventMarker(marker *matterEventMarker) error 
 	if marker == nil {
 		return nil
 	}
+	l.markerMu.Lock()
+	defer l.markerMu.Unlock()
+	path := filepath.Join(l.matterEventDir(), "event-"+marker.ID+".json")
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			// A live writer or the retry pass already completed this marker.
+			return nil
+		}
+		return err
+	}
 	for _, subscription := range marker.Subscriptions {
 		if err := l.enqueueDurableEventWithID(subscription, marker.Params, marker.ID+":"+subscription.ID); err != nil {
 			return err
 		}
 	}
-	return os.Remove(filepath.Join(l.matterEventDir(), "event-"+marker.ID+".json"))
+	return os.Remove(path)
 }
 
 func (l *MatterLoop) abandonMatterEventMarker(marker *matterEventMarker) {
 	if marker == nil || l.matterEventDir() == "" {
 		return
 	}
+	l.markerMu.Lock()
+	defer l.markerMu.Unlock()
 	_ = os.Remove(filepath.Join(l.matterEventDir(), "event-"+marker.ID+".json"))
 }
 
-func (l *MatterLoop) reconcileMatterEventMarkers(removeUncommitted bool) error {
+func (l *MatterLoop) reconcileMatterEventMarkers(removeUncommitted bool) (pending bool, err error) {
 	dir := l.matterEventDir()
 	if dir == "" {
-		return nil
+		return false, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	for _, entry := range entries {
+		select {
+		case <-l.done:
+			return pending, nil
+		default:
+		}
 		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "event-") || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
 		encoded, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
-			return err
+			return pending, err
 		}
 		var marker matterEventMarker
-		if err := decodeStrictEventJSON(encoded, &marker); err != nil || marker.ID == "" || marker.MatterID == "" {
-			return fmt.Errorf("invalid matter event marker %s", entry.Name())
+		if err := decodeStrictEventJSON(encoded, &marker); err != nil || marker.ID == "" || marker.MatterID == "" ||
+			entry.Name() != "event-"+marker.ID+".json" {
+			return pending, fmt.Errorf("invalid matter event marker %s", entry.Name())
 		}
 		legacy := marker.Format == ""
 		if !legacy && marker.Format != matterEventMarkerFormat {
-			return fmt.Errorf("unsupported matter event marker format %q", marker.Format)
+			return pending, fmt.Errorf("unsupported matter event marker format %q", marker.Format)
 		}
 		validSubscriptions, rejectedSubscriptions := validateStoredSubscriptions(marker.Subscriptions)
 		if len(rejectedSubscriptions) != 0 || len(validSubscriptions) != len(marker.Subscriptions) {
 			if err := l.quarantineMatterEventState(nil, nil, marker); err != nil {
-				return err
+				return pending, err
 			}
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return err
+				return pending, err
 			}
 			continue
 		}
@@ -725,32 +755,39 @@ func (l *MatterLoop) reconcileMatterEventMarkers(removeUncommitted bool) error {
 		if legacy {
 			marker.Format = matterEventMarkerFormat
 			if err := atomicWriteEventJSON(path, marker); err != nil {
-				return err
+				return pending, err
 			}
 		}
 		descriptor := filepath.Join(l.frame.ContextDir, matterDirName, marker.MatterID+matterDescriptorSuffix)
 		committed := false
 		if marker.Deleted {
 			_, statErr := os.Stat(descriptor)
+			if statErr != nil && !os.IsNotExist(statErr) {
+				return pending, statErr
+			}
 			committed = os.IsNotExist(statErr)
 		} else if doc, readErr := readJSONMapFile(descriptor); readErr == nil {
 			if brique, _ := doc[circulation.KeyBrique].(map[string]any); brique != nil {
 				committed = shared.AnyToInt64(brique[circulation.KeyRevision]) >= marker.Revision
 			}
+		} else if !os.IsNotExist(readErr) {
+			return pending, readErr
 		}
 		if !committed {
 			if removeUncommitted {
 				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-					return err
+					return pending, err
 				}
+			} else {
+				pending = true
 			}
 			continue
 		}
 		if err := l.completeMatterEventMarker(&marker); err != nil {
-			return err
+			return pending, err
 		}
 	}
-	return nil
+	return pending, nil
 }
 
 func (l *MatterLoop) emitPendingMatterEvent(event MatterPendingEvent) {
@@ -872,30 +909,33 @@ func (l *MatterLoop) removePendingEventsForSubscription(subID string) error {
 	return err
 }
 
-func (l *MatterLoop) matterEventRetryLoop() {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-l.done:
-			return
-		case <-ticker.C:
-			// Keep pre-commit markers: a mutation may currently be between marker
-			// persistence and its transaction commit. Completed markers whose first
-			// outbox write transiently failed are retried here.
-			_ = l.reconcileMatterEventMarkers(false)
-			l.expireOutbox(time.Now())
-			l.outboxMu.Lock()
-			first := make(map[string]MatterPendingEvent)
-			for _, event := range l.outbox {
-				if _, exists := first[event.SubID]; !exists {
-					first[event.SubID] = event
-				}
-			}
-			l.outboxMu.Unlock()
-			for _, event := range first {
-				l.emitPendingMatterEvent(event)
-			}
+func (l *MatterLoop) runMatterMaintenance(scanMarkers bool) (pendingMarkers, pendingOutbox bool) {
+	if scanMarkers {
+		var err error
+		pendingMarkers, err = l.reconcileMatterEventMarkers(false)
+		pendingMarkers = pendingMarkers || err != nil
+	}
+	select {
+	case <-l.done:
+		return false, false
+	default:
+	}
+	l.expireOutbox(time.Now())
+	l.outboxMu.Lock()
+	first := make(map[string]MatterPendingEvent)
+	for _, event := range l.outbox {
+		if _, exists := first[event.SubID]; !exists {
+			first[event.SubID] = event
 		}
 	}
+	l.outboxMu.Unlock()
+	for _, event := range first {
+		select {
+		case <-l.done:
+			return false, false
+		default:
+			l.emitPendingMatterEvent(event)
+		}
+	}
+	return pendingMarkers, len(first) != 0
 }

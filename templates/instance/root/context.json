@@ -14,7 +14,8 @@
       "llm",
       "mcp",
       "web",
-      "reasoning"
+      "reasoning",
+      "validation"
     ],
     "ctx_ext_name": "root",
     "ctx_name": "root",
@@ -22,6 +23,8 @@
     "ctx_version": "1",
     "engine_config": {
       "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
         "browser_bridge": {
           "_comment": "Engine side of the browser extension bridge. The browser the extension identifies acts as local.ui, which holds only the grants of the policy.",
           "enabled": true
@@ -72,10 +75,13 @@
         "wrapper_boundary": []
       },
       "execution": {
+        "max_concurrent_jobs": 128,
         "wrappers": []
       },
       "reflexive": {
-        "_projection_note": "Optional automatic maintenance of the meaning projection (0 or absent = off): projection_sync_interval_ms applies new/changed/deleted descriptors found on disk every N ms; projection_verify_interval_ms adds a slower pass that also catches in-place edits; projection_sync_on_edit (true) refreshes it right after any reflexive edit.* or matter.*/structure.* capacity that changed a descriptor, in any context. On demand: meaning.update with {sync:true}.",
+        "max_handlers": 32,
+        "inbox_capacity": 16,
+        "_projection_note": "Automatic maintenance of the meaning projection: projection_sync_interval_ms applies new/changed/deleted descriptors found on disk every N ms (default 5000; 0 disables periodic sync); projection_verify_interval_ms adds a slower verifying pass; projection_sync_on_edit refreshes it after edits (default true). On demand: meaning.update with {sync:true}.",
         "projection_sync_interval_ms": 5000,
         "projection_sync_on_edit": true,
         "projection_verify_interval_ms": 300000
@@ -90,6 +96,7 @@
         "segment_max_bytes": 16777216
       },
       "matter": {
+        "max_handlers": 128,
         "heavy_per_second": 1000,
         "heavy_burst": 2000
       }

@@ -4,7 +4,7 @@
  */
 
 //! Identifiers, names of the Matters of a continuity, and the only sources of time and randomness of agentic_core (substrate/ids.py).
-//! The sources sit behind one replaceable object: the conformance corpus puts fixed sequences in their place.
+//! The sources are shared by the identifier and timestamp helpers.
 
 use std::io::Read;
 use std::sync::Mutex;
@@ -108,7 +108,8 @@ impl Source for SystemSource {
     }
 }
 
-/// The fixed sequences of the conformance corpus (FixedSource of record_conformance.py): each source counts its own calls.
+/// Deterministic sources for the identifier unit tests.
+#[cfg_attr(not(test), allow(dead_code))] // used by unit tests
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FixedSource {
     pub clock: i64,
@@ -118,6 +119,7 @@ pub struct FixedSource {
 }
 
 /// 2026-01-01T00:00:00Z.
+#[cfg_attr(not(test), allow(dead_code))] // used by unit tests
 pub const EPOCH_SECONDS: i64 = 1_767_225_600;
 
 impl Source for FixedSource {
@@ -139,19 +141,11 @@ impl Source for FixedSource {
     }
 }
 
-static SOURCE: Mutex<Option<Box<dyn Source>>> = Mutex::new(None);
+static SOURCE: Mutex<SystemSource> = Mutex::new(SystemSource);
 
 fn with_source<T>(f: impl FnOnce(&mut dyn Source) -> T) -> T {
     let mut guard = SOURCE.lock().unwrap_or_else(|e| e.into_inner());
-    match guard.as_mut() {
-        Some(source) => f(source.as_mut()),
-        None => f(&mut SystemSource),
-    }
-}
-
-/// Replace the sources (None: the system ones).
-pub fn set_source(source: Option<Box<dyn Source>>) {
-    *SOURCE.lock().unwrap_or_else(|e| e.into_inner()) = source;
+    f(&mut *guard)
 }
 
 pub fn unix_seconds() -> i64 {
@@ -260,9 +254,4 @@ mod tests {
 pub fn random_pause_fraction() -> f32 {
     let bytes = os_random(4);
     (u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) >> 8) as f32 / (1u32 << 24) as f32
-}
-
-/// A random name for a temporary file: never from the replaceable sources (Python's tempfile takes its own).
-pub fn system_hex16() -> String {
-    SystemSource.hex16()
 }

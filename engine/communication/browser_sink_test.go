@@ -49,6 +49,9 @@ func (*browserRemoteReplay) Reserve(context.Context, replay.Key, string, time.Ti
 func (*browserRemoteReplay) ReserveRefusal(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
 	return replay.Reservation{}, nil
 }
+func (*browserRemoteReplay) ReserveWith(context.Context, replay.Key, string, time.Time, replay.ReserveOptions) (replay.Reservation, error) {
+	return replay.Reservation{}, nil
+}
 func (*browserRemoteReplay) MarkDispatched(replay.Key, string) error        { return nil }
 func (*browserRemoteReplay) RecordRunning(replay.Key, string, []byte) error { return nil }
 func (*browserRemoteReplay) Complete(replay.Key, string, []byte) error      { return nil }
@@ -152,7 +155,7 @@ func (connection *fakeBrowserConnection) Close() error {
 func TestBrowserSinkOwnsRemoteAuthorityAndExactUIReturn(t *testing.T) {
 	registry := junction.NewContextCommRegistry()
 	loop := &CommLoop{frame: &junction.ContextRegistry{CtxId: shared.RootContextID, CtxCommReg: registry},
-		ingress: make(chan IngressItem, 1), done: make(chan struct{}), ifaces: map[string]*InterfaceRuntime{},
+		ingress: make(chan *IngressItem, 1), done: make(chan struct{}), ifaces: map[string]*InterfaceRuntime{},
 		browserUI: make(map[string]func(circulation.Message) error)}
 	connection := &fakeBrowserConnection{done: make(chan struct{})}
 	returned := make(chan []byte, 1)
@@ -224,7 +227,7 @@ func TestBrowserSinkOwnsRemoteAuthorityAndExactUIReturn(t *testing.T) {
 func TestBrowserSinkRejectsLocalModeWithoutLocalUIAdmission(t *testing.T) {
 	registry := junction.NewContextCommRegistry()
 	loop := &CommLoop{frame: &junction.ContextRegistry{CtxId: shared.RootContextID, CtxCommReg: registry},
-		ingress: make(chan IngressItem, 1), done: make(chan struct{}), browserUI: make(map[string]func(circulation.Message) error)}
+		ingress: make(chan *IngressItem, 1), done: make(chan struct{}), browserUI: make(map[string]func(circulation.Message) error)}
 	sink, err := NewBrowserSink(BrowserSinkOptions{Loop: loop,
 		Connect:    func(context.Context, browserclient.Request) (BrowserConnection, error) { return nil, nil },
 		AdmitLocal: func() (trust.Admission, error) { return trust.Admission{}, errors.New("local disabled") },
@@ -241,7 +244,7 @@ func TestBrowserSinkAdmitsLocalUIAndReturnsOnlyToItsChannel(t *testing.T) {
 	world := newRestrictedWorld(t)
 	registry := junction.NewContextCommRegistry()
 	loop := &CommLoop{frame: &junction.ContextRegistry{CtxId: shared.RootContextID, CtxCommReg: registry},
-		ingress: make(chan IngressItem, 1), done: make(chan struct{}), browserUI: make(map[string]func(circulation.Message) error),
+		ingress: make(chan *IngressItem, 1), done: make(chan struct{}), browserUI: make(map[string]func(circulation.Message) error),
 		browserLocalUI: make(map[string]browserLocalUIRoute)}
 	returned := make(chan []byte, 1)
 	admissions := 0

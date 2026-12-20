@@ -1,0 +1,318 @@
+{
+  "brique": {
+    "cap_name": "pilot.step",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "runtime",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "pilot.step",
+    "description": "Advance one cognitive step of the current run, by inferring or invoking its pilot and applying the resulting decision."
+  },
+  "functional": {
+    "#root": {
+      "role": "Advance one cognitive step of the current run, by inferring or invoking its pilot and applying the resulting decision.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          },
+          "pilot_ref": {
+            "type": "object"
+          },
+          "capacity_ref": {
+            "type": "any"
+          },
+          "lineage_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "stimulus": {
+            "type": "any"
+          },
+          "group": {
+            "type": "any"
+          },
+          "absorbed": {
+            "type": "array"
+          },
+          "absorbed_now": {
+            "type": "array"
+          },
+          "refusals": {
+            "type": "integer"
+          },
+          "cognitive_vocabulary": {
+            "type": "any"
+          },
+          "cognitive_unavailable": {
+            "type": "any"
+          },
+          "cognitive_instances": {
+            "type": "any"
+          },
+          "disposition": {
+            "type": "any"
+          },
+          "mcp_projection": {
+            "type": "any"
+          },
+          "disposition_error": {
+            "type": "any"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "state": {
+            "type": "string"
+          },
+          "stimulus": {
+            "type": "any"
+          },
+          "pilot": {
+            "type": "object"
+          },
+          "refusals": {
+            "type": "integer"
+          },
+          "absorbed": {
+            "type": "array"
+          },
+          "mcp_projection": {
+            "type": "any"
+          },
+          "measured_tokens": {
+            "type": "any"
+          },
+          "measured_estimated": {
+            "type": "boolean"
+          },
+          "measured_detail": {
+            "type": "object"
+          },
+          "last_finish": {
+            "type": "any"
+          },
+          "last_tool_output": {
+            "type": "any"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "The current owned message becomes one observed cognitive step and an explicit continuation or completion.",
+        "invariants": [
+          "The LLM receives explicit direction and projected context.",
+          "No requested effect occurs before validation.",
+          "At most one correction inference follows an invalid output.",
+          "Only the current pilot protocol may perform a cognitive step.",
+          "The inference window covers reading the projection and recording the decision, and the decision effects occur after that window."
+        ],
+        "failure": [
+          "An invocation from outside the active pilot protocol or without run ownership is refused."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#cognition": {
+                "role": "Construct the cognitive context, perform LLM inference, and obtain a valid structured pilot decision.",
+                "inputs": {
+                  "params": {
+                    "active_stimulus": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "validated_output": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The current cognitive state becomes one validated structured pilot decision.",
+                  "invariants": [
+                    "The LLM receives explicit direction and projected context.",
+                    "No requested effect occurs before validation.",
+                    "At most one correction inference follows an invalid output."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#prepare_context": {
+                          "role": "Read the current continuity header and durable message, pin the model route, offer native tools and prepare the transient cognitive inputs of this run.",
+                          "outputs": {
+                            "payload": {
+                              "continuity": {
+                                "type": "object"
+                              },
+                              "current": {
+                                "type": "any"
+                              },
+                              "pilot": {
+                                "type": "object"
+                              },
+                              "tools": {
+                                "type": "any"
+                              },
+                              "mcp_unavailable": {
+                                "type": "any"
+                              },
+                              "cognitive": {
+                                "type": "any"
+                              },
+                              "used_intention_ids": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "The active message and run context become the explicit inputs of the next inference."
+                          }
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/memory/memory.evocation.perceive",
+                          "with": {
+                            "continuity_id": "$input.continuity_id",
+                            "run_id": "$input.run_id",
+                            "pilot": "$prepare_context.payload.pilot"
+                          },
+                          "as": "perceived"
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/memory/memory.evocation.record",
+                          "with": {
+                            "continuity_id": "$input.continuity_id",
+                            "run_id": "$input.run_id",
+                            "perceived": "$perceived.payload.perceived"
+                          }
+                        }
+                      },
+                      {
+                        "#projection": {
+                          "role": "Build the deterministic continuity view required for inference.",
+                          "inputs": {
+                            "params": {
+                              "continuity_id": {
+                                "type": "string"
+                              },
+                              "projection": {
+                                "type": "object"
+                              },
+                              "mode": {
+                                "type": "string"
+                              },
+                              "budget": {
+                                "type": "any"
+                              },
+                              "default_projection": {
+                                "_comment": "Optional. Default projection supplied by the caller as a value; absent means an empty default.",
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "projection": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A continuity and deterministic projection definition become a bounded cognitive view."
+                          },
+                          "resolution": {
+                            "invoke": {
+                              "@capacity": "/root/agentic/continuity/continuity.project",
+                              "with": {
+                                "continuity_id": "$input.continuity_id",
+                                "projection": {},
+                                "mode": "merge",
+                                "budget": null,
+                                "default_projection": "$prepare_context.payload.pilot.default_projection"
+                              },
+                              "as": "continuity_projection"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/cognition/request.compose",
+                          "with": {
+                            "pilot": "$prepare_context.payload.pilot",
+                            "continuity": "$prepare_context.payload.continuity",
+                            "current": "$prepare_context.payload.current",
+                            "tools": "$prepare_context.payload.tools",
+                            "mcp_unavailable": "$prepare_context.payload.mcp_unavailable",
+                            "cognitive": "$prepare_context.payload.cognitive",
+                            "view": "$projection.payload.projection",
+                            "stimulus": "$input.stimulus",
+                            "user_messages": "$input.absorbed_now",
+                            "disposition": "$input.disposition"
+                          },
+                          "as": "request"
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/cognition/inference.decide",
+                          "with": {
+                            "continuity_id": "$input.continuity_id",
+                            "run_id": "$input.run_id",
+                            "pilot": "$prepare_context.payload.pilot",
+                            "pilot_ref": "$input.pilot_ref",
+                            "capacity_ref": "$input.capacity_ref",
+                            "request": "$request.payload.request",
+                            "used_intention_ids": "$prepare_context.payload.used_intention_ids"
+                          },
+                          "as": "decision"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/decision/decision.apply",
+                "with": {
+                  "continuity_id": "$input.continuity_id",
+                  "run_id": "$input.run_id",
+                  "capacity_ref": "$input.capacity_ref",
+                  "pilot_ref": "$input.pilot_ref",
+                  "lineage_id": "$input.lineage_id",
+                  "refusals": "$input.refusals",
+                  "absorbed": "$input.absorbed",
+                  "pilot": "$prepare_context.payload.pilot",
+                  "output": "$decision.payload.output"
+                },
+                "as": "applied"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

@@ -20,12 +20,17 @@ import { TabInstance } from "./Navigation/TabInstance.js";
 import type { TabId, TabState } from "./Navigation/contracts.js";
 import { appendHistory, makeEmptyTab, makeSeededTab, nextTabId } from "./Navigation/contracts.js";
 import type { InspectionTarget } from "./Inspection/contracts.js";
+import { useConnectionTrack, useTakeBackControl } from "../React_Substrate_Adapter/context.js";
+import { connectionBanner } from "../React_Substrate_Adapter/connectionModel.js";
 
 export function BriqueEditorSpace() {
   const [tabs, setTabs] = useState<TabState[]>(() => [makeEmptyTab(nextTabId())]);
   const [activeTabId, setActiveTabId] = useState<TabId>(() => tabs[0].id);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const connectionTrack = useConnectionTrack();
+  const banner = connectionBanner(connectionTrack);
+  const takeBackControl = useTakeBackControl();
 
   // Flag: next selectedElement patch comes from history → skip re-log
   const fromHistoryRef = useRef(false);
@@ -126,6 +131,14 @@ export function BriqueEditorSpace() {
       </div>
 
       <div style={styles.workspace}>
+        {banner ? (
+          <div role="status" style={styles.connectionBanner}>
+            {banner}
+            {connectionTrack.state === "replaced" && takeBackControl ? (
+              <button type="button" style={styles.takeBack} onClick={takeBackControl}>Take back control</button>
+            ) : null}
+          </div>
+        ) : null}
         {/* Normal tab instances — hidden when history is shown */}
         {tabs.map((tab) => (
           <TabInstance
@@ -158,5 +171,28 @@ const styles: Record<string, React.CSSProperties> = {
   workspace: {
     position: "relative",
     minHeight: 0,
+  },
+  takeBack: {
+    marginLeft: 12,
+    padding: "1px 8px",
+    fontSize: 12,
+    cursor: "pointer",
+    color: "inherit",
+    background: "var(--syn-control-bg)",
+    border: "1px solid var(--syn-control-border)",
+    borderRadius: 3,
+  },
+  connectionBanner: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 50,
+    padding: "4px 12px",
+    fontSize: 12,
+    textAlign: "center",
+    color: "var(--syn-feedback-warning)",
+    backgroundColor: "var(--syn-surface-overlay)",
+    borderBottom: "1px solid var(--syn-feedback-warning)",
   },
 };

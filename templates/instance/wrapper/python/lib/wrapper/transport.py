@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import re
 from typing import Any, Awaitable, Callable
@@ -59,10 +60,11 @@ class TransportClient:
 
     @staticmethod
     def _is_connection_refused(exc: Exception) -> bool:
-        if isinstance(exc, OSError) and getattr(exc, "errno", None) in {61, 111}:
+        # The kind of the error is read, never its words (review X3-10): asyncio reports a refused
+        # connection to the single loopback address as ConnectionRefusedError (errno ECONNREFUSED).
+        if isinstance(exc, ConnectionRefusedError):
             return True
-        text = str(exc).lower()
-        return "connect call failed" in text or "connection refused" in text
+        return isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNREFUSED
 
     async def send(self, message: dict[str, Any], delegation: str | None = None) -> None:
         if self._ws is None:

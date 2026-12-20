@@ -12,6 +12,8 @@ from fake_engine import make_engine
 from substrate import continuity_store, inference_window, liveness, locks
 from substrate.errors import ConcurrencyError, ConsistencyError, InvalidRequest
 import mailbox_send, pilot_activate, pilot_infer
+from decision_normalize import normalize_output
+from decision_validate import validate_output
 
 pilot_activate.POLL_S = 0.01
 
@@ -33,23 +35,23 @@ class NormalizeOutput(unittest.TestCase):
     PILOT = {"known_capacities": [{"ref": "/root/tools/echo", "target_type": "user"}, {"ref": "/ctx/special", "target_type": "execution"}]}
 
     def test_an_intention_without_identifier_gets_a_free_one(self):
-        out = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        out = normalize_output(self.PILOT, {"intentions": [
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True},
             {"id": "i1", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True},
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}]}, used_ids={"i2"})
         self.assertEqual([i["id"] for i in out["intentions"]], ["i3", "i1", "i4"])               # unique, and not the ones already taken
 
     def test_a_reused_identifier_is_renamed_and_the_wait_group_follows(self):
-        out = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        out = normalize_output(self.PILOT, {"intentions": [
             {"id": "x", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}],
             "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "x"}]}}, used_ids={"x"})
         self.assertEqual(out["intentions"][0]["id"], "x_2")
         self.assertEqual(out["wait_group"]["expected"][0]["ref"], "x_2")
-        repaired = pilot_activate.validate_output(out, {"x"})                                    # and the result is valid
+        repaired = validate_output(out, {"x"})                                    # and the result is valid
         self.assertEqual(repaired["wait_group"]["expected"][0]["correlation"], {"intention_id": "x_2"})
 
     def test_a_duplicate_inside_one_output_is_renamed_too(self):
-        out = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        out = normalize_output(self.PILOT, {"intentions": [
             {"id": "a", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": False},
             {"id": "a", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": False}]})
         self.assertEqual([i["id"] for i in out["intentions"]], ["a", "a_2"])
@@ -59,7 +61,7 @@ class NormalizeOutput(unittest.TestCase):
             intention = {"id": "z", "target_capacity": ref, "parameters": {}, "await_response": True}
             if written:
                 intention["target_type"] = written
-            return pilot_activate.normalize_output(self.PILOT, {"intentions": [intention]})["intentions"][0].get("target_type")
+            return normalize_output(self.PILOT, {"intentions": [intention]})["intentions"][0].get("target_type")
         self.assertEqual(family("/root/vocabulary.query"), "reflexive")
         self.assertEqual(family("/root/read.capacity"), "reflexive")
         self.assertEqual(family("/ctx/sub/read.meaning"), "reflexive")                           # an engine capacity of any context
@@ -74,7 +76,7 @@ class NormalizeOutput(unittest.TestCase):
 
     def test_only_a_correction_is_reported_not_what_the_model_cannot_write(self):
         repairs = []
-        pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        normalize_output(self.PILOT, {"intentions": [
             {"id": "x", "target_capacity": "/root/vocabulary.query", "parameters": {}, "await_response": True, "target_type": "user"},
             {"target_capacity": "/ctx/matter.read", "parameters": {}, "await_response": True},
             {"id": "x", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}]}, {"x"}, repairs)
@@ -82,25 +84,25 @@ class NormalizeOutput(unittest.TestCase):
         corrected = next(r for r in repairs if r["kind"] == "family_corrected")
         self.assertEqual((corrected["wrote"], corrected["set"]), ("user", "reflexive"))
         clean = []
-        pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        normalize_output(self.PILOT, {"intentions": [
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True},
             {"target_capacity": "/root/read.capacity", "parameters": {}, "await_response": True}]}, set(), clean)
         self.assertEqual(clean, [])                                                                  # a model that writes neither costs nothing to report
 
     def test_a_reference_that_designates_no_intention_is_dropped_and_the_default_applies(self):
-        out = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        out = normalize_output(self.PILOT, {"intentions": [
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True},
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}],
             "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "0"}, {"type": "intention", "ref": "2"},
                                                             {"type": "continuity", "ref": "kid"}]}}, None, (repairs := []))
         self.assertEqual(out["wait_group"]["expected"], [{"type": "continuity", "ref": "kid"}])         # a delegated continuity is kept
         self.assertEqual(sorted(r["ref"] for r in repairs if r["kind"] == "expected_dropped"), ["0", "2"])
-        only = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        only = normalize_output(self.PILOT, {"intentions": [
             {"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}],
             "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "0"}]}})
-        valid = pilot_activate.validate_output(only)
+        valid = validate_output(only)
         self.assertEqual([e["ref"] for e in valid["wait_group"]["expected"]], [only["intentions"][0]["id"]])      # the default: every awaited intention
-        named = pilot_activate.normalize_output(self.PILOT, {"intentions": [
+        named = normalize_output(self.PILOT, {"intentions": [
             {"id": "a", "target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}],
             "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "a"}]}})
         self.assertEqual(named["wait_group"]["expected"][0]["ref"], "a")                              # a scripted pilot that names its ids is still understood
@@ -109,23 +111,23 @@ class NormalizeOutput(unittest.TestCase):
         work = {"intentions": [{"target_capacity": "/root/tools/echo", "parameters": {}, "await_response": True}], "wait_group": {"condition": "all"},
                 "messages": [{"to": "user:1", "kind": "user", "content": "x"}]}
         repairs = []
-        kept = pilot_activate.normalize_output(self.PILOT, dict(work, succession={"summary": "where it stands"}, intention_update="g"), None, repairs)
+        kept = normalize_output(self.PILOT, dict(work, succession={"summary": "where it stands"}, intention_update="g"), None, repairs)
         self.assertEqual(sorted(kept), ["intention_update", "succession"])                                 # the succession stays, the rest is set aside
         self.assertEqual(repairs[0]["kept"], "succession")
         self.assertEqual(sorted(repairs[0]["dropped"]), ["intentions", "messages", "wait_group"])
-        self.assertEqual(pilot_activate.validate_output(kept)["succession"], {"summary": "where it stands"})     # and it is valid now
+        self.assertEqual(validate_output(kept)["succession"], {"summary": "where it stands"})     # and it is valid now
         repairs = []
-        worked = pilot_activate.normalize_output(self.PILOT, dict(work, succession={"summary": ""}), None, repairs)
+        worked = normalize_output(self.PILOT, dict(work, succession={"summary": ""}), None, repairs)
         self.assertNotIn("succession", worked)                                                              # no summary: it meant to work
         self.assertEqual(len(worked["intentions"]), 1)
         self.assertEqual(repairs[0]["kept"], "work")
         alone = {"succession": {"summary": "x"}}
-        self.assertEqual(pilot_activate.normalize_output(self.PILOT, alone, None, (clean := [])), alone)    # alone, nothing to repair
+        self.assertEqual(normalize_output(self.PILOT, alone, None, (clean := [])), alone)    # alone, nothing to repair
         self.assertEqual(clean, [])
 
     def test_a_non_decision_is_left_alone(self):
-        self.assertEqual(pilot_activate.normalize_output(self.PILOT, {"succession": {"summary": "x"}}), {"succession": {"summary": "x"}})
-        self.assertEqual(pilot_activate.normalize_output(self.PILOT, "text"), "text")
+        self.assertEqual(normalize_output(self.PILOT, {"succession": {"summary": "x"}}), {"succession": {"summary": "x"}})
+        self.assertEqual(normalize_output(self.PILOT, "text"), "text")
 
 
 class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, RemoteScenarios, DispositionScenarios, CapacityContract):
@@ -500,7 +502,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
                 return wrap({"succession": {"summary": "They said first; now second."}})
             return self.with_usage(say("answered"), 900)             # 0.9 of the window: required after the first message
         self.script = [answer]
-        self.e.caps["/root/agentic/pilot.activate"] = pilot_activate.run      # the successor is woken by the transfer
+        self.e.caps["/root/agentic/runtime/pilot.activate"] = pilot_activate.run      # the successor is woken by the transfer
         await self.activate()
         await self.e.drain()
         source, successor = self.w.state("continuity_c1"), self.successor_state()
@@ -810,7 +812,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
                 if len(attempts) < 3:
                     raise ConcurrencyError("conflict")
             return await mailbox_send.run(port, params)
-        self.e.caps["/root/agentic/mailbox.send"] = flaky
+        self.e.caps["/root/agentic/mailbox/mailbox.send"] = flaky
         self.script = [wrap({"intentions": [awaited("i1")], "wait_group": {"condition": "all"}}), wrap(say("done"))]
         with mock.patch.object(pilot_activate, "DELIVERY_BACKOFF_S", 0):
             await self.activate()
@@ -825,7 +827,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
 
         async def broken(port, params):
             raise ConcurrencyError("conflict")
-        self.e.caps["/root/agentic/mailbox.send"] = broken
+        self.e.caps["/root/agentic/mailbox/mailbox.send"] = broken
         ctx = pilot_activate.Ctx(self.p, "c1", matter_ids("c1"), {})
         with mock.patch.object(pilot_activate, "DELIVERY_BACKOFF_S", 0):
             await pilot_activate._awaited(ctx, {"id": "i1", "target_capacity": "/root/tools/echo", "parameters": {}}, "user")
@@ -860,11 +862,11 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
     @covers("A pilot output carrying succession is exclusive with intentions, wait_group, messages and projection_request; the message in progress is released so that the successor processes it.")
     async def test_a_succession_decision_hands_the_message_in_progress_to_the_successor(self):
         with self.assertRaises(InvalidRequest):
-            pilot_activate.validate_output({"succession": {"summary": "s"}, "messages": [{"to": "u", "kind": "user", "content": "x"}]})
+            validate_output({"succession": {"summary": "s"}, "messages": [{"to": "u", "kind": "user", "content": "x"}]})
         with self.assertRaises(InvalidRequest):
-            pilot_activate.validate_output({"succession": {"summary": ""}})
+            validate_output({"succession": {"summary": ""}})
         self.script = [wrap({"succession": {"summary": "S"}}), wrap(say("continued"))]     # c1 decides, the successor answers
-        self.e.caps["/root/agentic/pilot.activate"] = pilot_activate.run
+        self.e.caps["/root/agentic/runtime/pilot.activate"] = pilot_activate.run
         await self.activate()
         await self.e.drain()
         source = self.w.state("continuity_c1")
@@ -978,7 +980,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
     def test_a_wait_group_waits_by_default_for_the_awaited_intentions_of_its_output(self):
         awaited = {"id": "a", "target_capacity": "/root/x", "parameters": {}, "await_response": True}
         fired = {"id": "b", "target_capacity": "/root/x", "parameters": {}, "await_response": False}
-        validate = lambda o: pilot_activate.validate_output(pilot_activate.normalize_output({}, o))      # the runtime writes the family before it validates
+        validate = lambda o: validate_output(normalize_output({}, o))      # the runtime writes the family before it validates
         out = validate({"intentions": [awaited, fired], "wait_group": {"condition": "all"}})
         self.assertEqual(out["wait_group"]["expected"], [{"type": "intention", "ref": "a", "correlation": {"intention_id": "a"}}])
         listed = validate({"intentions": [awaited, dict(awaited, id="c")], "wait_group": {
@@ -1054,7 +1056,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
             ref["limits"] = limits
         ref.update(policy or {})
         self.e.caps["/root/shop/plan"] = plan
-        self.e.caps["/root/agentic/pilot.infer"] = pilot_infer.run
+        self.e.caps["/root/agentic/cognition/pilot.infer"] = pilot_infer.run
         state = self.w.state("continuity_c1")
         state["pilot_ref"] = ref
         self.e.matters["continuity_c1"]["data"] = state
@@ -1067,7 +1069,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
         async def plan(port, params):
             seen.append(params)
             await port.call_capacity("/root/tools/echo", {"order": "A100"})            # a deterministic action: no trace
-            step = await port.call_capacity("/root/agentic/pilot.infer", {
+            step = await port.call_capacity("/root/agentic/cognition/pilot.infer", {
                 "continuity_id": params["continuity_id"], "run_id": params["run_id"], "step": "analyse",
                 "prompt_parts": ["Analyse.", {"order": "A100"}], "output_schema": self.SCHEMA, "model": self.MODEL})
             return {"messages": [{"to": "user:1", "kind": "user", "content": f"verdict: {step['output']['verdict']}"}]}
@@ -1187,8 +1189,8 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
 
     @covers("A continuity cannot wait for its own activation: such an intention fails explicitly.")
     async def test_a_continuity_cannot_wait_for_its_own_activation(self):
-        self.e.caps["/root/agentic/pilot.activate"] = pilot_activate.run
-        self.script = [wrap({"intentions": [{"id": "self", "target_capacity": "/root/agentic/pilot.activate",
+        self.e.caps["/root/agentic/runtime/pilot.activate"] = pilot_activate.run
+        self.script = [wrap({"intentions": [{"id": "self", "target_capacity": "/root/agentic/runtime/pilot.activate",
                                               "parameters": {"continuity_id": "c1"}, "await_response": True}],
                              "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "self"}]}}),
                        wrap(say("understood"))]
@@ -1300,7 +1302,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
     async def test_waiting_for_the_continuity_of_a_launch_is_waiting_for_the_launch_and_a_failed_launch_does_not_hang_the_pilot(self):
         """The guide wrote wait_group.expected = [{type: continuity, ref: <the daughter>}] next to an awaited pilot.launch: the daughter's answer is the
         launch's Response, so the group waited for a message that never comes, for ever when the launch failed (journal of the 11 November)."""
-        launch = {"id": "i1", "target_capacity": "/root/agentic/pilot.launch", "target_type": "user", "await_response": True,
+        launch = {"id": "i1", "target_capacity": "/root/agentic/runtime/pilot.launch", "target_type": "user", "await_response": True,
                   "parameters": {"continuity_id": "sub_test_1", "pilot_ref": {"context": "/root", "matter_id": "no_such_pilot"}, "initial_intention": "test",
                                  "parent_id": "c1", "message": {"content": "task"}}}
         self.script = [wrap({"intentions": [launch], "wait_group": {"condition": "all", "expected": [{"type": "continuity", "ref": "sub_test_1"}]}}),
@@ -1410,12 +1412,12 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
 
     # --- the policy and the launch of a pilot ------------------------------------------------------------------------------
     def launch_of(self, pilot_ref, cid):
-        return {"id": f"l_{cid}", "target_capacity": "/root/agentic/pilot.launch", "await_response": True,
+        return {"id": f"l_{cid}", "target_capacity": "/root/agentic/runtime/pilot.launch", "await_response": True,
                 "parameters": {"continuity_id": cid, "pilot_ref": pilot_ref, "initial_intention": "Do the task.", "parent_id": "c1", "message": {"content": "work"}, "wait": False}}
 
     @covers("An intention to pilot.launch is checked against the policy of the pilot that asks for it on the pilot it names too")
     async def test_a_launch_is_checked_against_the_pilot_it_names(self):
-        self.policy(allowed_capacities=["/root/agentic/pilot.launch", f"/root/agentic/{PILOT_ID}"])      # the launcher, and one pilot
+        self.policy(allowed_capacities=["/root/agentic/runtime/pilot.launch", f"/root/agentic/{PILOT_ID}"])      # the launcher, and one pilot
         refused = {"context": "/root/shop", "capacity": "plan"}
         self.script = [wrap({"intentions": [self.launch_of(refused, "k_refused")], "wait_group": {"condition": "all"},
                              "messages": [{"to": "user:1", "kind": "user", "content": "never said"}]}), wrap(say("ok"))]
@@ -1428,7 +1430,7 @@ class PilotActivateContract(CognitiveScenarios, MemoryScenarios, McpScenarios, R
         self.assertIn("intentions_refused", self.events())
 
     async def test_a_pilot_the_policy_allows_is_launched_as_a_sub_continuity(self):
-        self.policy(allowed_capacities=["/root/agentic/pilot.launch", f"/root/agentic/{PILOT_ID}"])
+        self.policy(allowed_capacities=["/root/agentic/runtime/pilot.launch", f"/root/agentic/{PILOT_ID}"])
         allowed = {"context": "/root/agentic", "matter_id": PILOT_ID}
         self.script = [wrap({"intentions": [self.launch_of(allowed, "k_allowed")], "wait_group": {"condition": "all"}}), wrap(say("ok"))]
         await self.activate()

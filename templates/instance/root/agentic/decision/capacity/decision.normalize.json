@@ -1,0 +1,44 @@
+{
+  "brique": {
+    "cap_name": "decision.normalize",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "decision",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "decision.normalize",
+    "description": "Normalize the mechanical parts of a pilot decision before validation."
+  },
+  "functional": {
+    "#root": {
+      "role": "Normalize the identifiers, intention families, succession and expected wait items of the decision using the supplied pilot definition and already used intention identifiers.",
+      "inputs": {
+        "params": {
+          "pilot": {"type": "object"},
+          "output": {"type": "any"},
+          "used_intention_ids": {"type": "array"}
+        }
+      },
+      "outputs": {
+        "payload": {
+          "output": {"type": "any"},
+          "repairs": {"type": "array"}
+        }
+      },
+      "effects": {},
+      "transformation_contract": {
+        "morphing": "A raw decision with its pilot definition and previously used intention identifiers becomes the mechanically normalized decision and its repairs.",
+        "invariants": [
+          "A non-object output is passed through unchanged for validation.",
+          "Missing intention identifiers are assigned and already used identifiers are renamed; matching wait references follow the renaming.",
+          "Known intention families follow the declared or engine capacity family; unknown families default to user when omitted.",
+          "A succession with a non-empty summary takes precedence over concurrent work; an empty succession is dropped when other work exists.",
+          "A wait for a launched task is a wait for its launch intention; unknown intention references and empty wait groups without awaited intentions are dropped.",
+          "The repairs are returned as transit values. No Matter is read or written and no inference is made."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

@@ -14,11 +14,6 @@ fn ephemeral() -> Value {
     json!({"type": "ephemeral"})
 }
 
-#[cfg(test)]
-pub fn adapt_request(request: &Value) -> Result<Value, Error> {
-    adapt_request_for(request, "anthropic")
-}
-
 pub fn adapt_request_for(request: &Value, provider: &str) -> Result<Value, Error> {
     let request = dict(request)?;
     let model = request.get("model").cloned().unwrap_or(Value::Null);

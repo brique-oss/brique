@@ -39,8 +39,18 @@ const (
 	defaultPolicyFile    = "trust-policy.json"
 	defaultBootstrapFile = "bootstrap.json"
 	defaultReplayFile    = "replay.journal"
-	maxGenerationEntries = 128
-	maxRetainedRuntimes  = 32
+	// defaultReplayRetention is how long a finished entry is kept after its envelope expires: the
+	// 30 s expiry skew plus room for a late duplicate.
+	defaultReplayRetention = 2 * time.Minute
+	// maxGenerationEntries bounds a directory listing, not the history: BriqueSec prunes the
+	// generations it installs, and only the names after the active one are verified.
+	maxGenerationEntries = 4096
+	// retainedRuntimes is how many runtimes stay open: the active one and the previous ones that
+	// admissions started before a reload may still use. An older runtime's signers are closed
+	// (after the signatures in progress); the replay and the pending registry are shared.
+	retainedRuntimes = 4
+	// maxCatchUp bounds the successors one reload adopts in a row.
+	maxCatchUp = maxGenerationEntries
 )
 
 var (
@@ -77,6 +87,10 @@ type Options struct {
 	// <SecurityDirectory>/audit; zero selects the defaults (64 MiB, 14 days).
 	AuditMaxFileMiB    int
 	AuditRetentionDays int
+	// ClockCheckpointInterval is how often the security time floor is written while the engine
+	// runs, so that an engine killed without its stop leaves it at most this far behind
+	// (review A1-13): zero means one hour, negative disables it.
+	ClockCheckpointInterval time.Duration
 }
 
 type Manager struct {
@@ -91,7 +105,11 @@ type Manager struct {
 	authority  trust.Authority
 	generation string
 	runtimes   []*securityruntime.Runtime
+	retiring   sync.WaitGroup
 	closed     bool
+
+	stopCheckpoints chan struct{}
+	checkpoints     sync.WaitGroup
 }
 
 func Start(options Options, catalog trust.Catalog, registry *junction.ContextCommRegistry) (*Manager, error) {
@@ -239,6 +257,15 @@ func Start(options Options, catalog trust.Catalog, registry *junction.ContextCom
 		_ = replayRuntime.Close()
 		return nil, err
 	}
+	// The security time floor moves to now before serving: a previous engine that was killed
+	// without its stop left it where its last checkpoint put it (review A1-13).
+	if found && state.ActiveGeneration == generation {
+		if err := checkpointClock(store, generation, complete, options.Now()); err != nil {
+			_ = auditLog.Close()
+			_ = complete.Close()
+			return nil, err
+		}
+	}
 	if err := registry.InstallSecurityRuntime(complete); err != nil {
 		_ = auditLog.Close()
 		_ = complete.Close()
@@ -246,11 +273,67 @@ func Start(options Options, catalog trust.Catalog, registry *junction.ContextCom
 	}
 	registry.SetAuditRecorder(auditLog)
 	rollbackCandidate = false
-	return &Manager{
+	manager := &Manager{
 		options: options, store: store, registry: registry, replay: replayRuntime, audit: auditLog, pending: pendingResponses,
 		active: complete, authority: bootstrapCandidate.PolicyAuthority(), generation: generation,
-		runtimes: []*securityruntime.Runtime{complete},
-	}, nil
+		runtimes: []*securityruntime.Runtime{complete}, stopCheckpoints: make(chan struct{}),
+	}
+	if interval := options.ClockCheckpointInterval; interval >= 0 {
+		if interval == 0 {
+			interval = defaultClockCheckpointInterval
+		}
+		manager.checkpoints.Add(1)
+		go manager.checkpointEvery(interval)
+	}
+	return manager, nil
+}
+
+const defaultClockCheckpointInterval = time.Hour
+
+// checkpointEvery writes the security time floor every interval until the manager closes.
+func (manager *Manager) checkpointEvery(interval time.Duration) {
+	defer manager.checkpoints.Done()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-manager.stopCheckpoints:
+			return
+		case <-ticker.C:
+		}
+		manager.mu.Lock()
+		if manager.closed {
+			manager.mu.Unlock()
+			return
+		}
+		err := checkpointClock(manager.store, manager.generation, manager.active, manager.options.Now())
+		manager.mu.Unlock()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Security clock checkpoint failed: %v\n", err)
+		}
+	}
+}
+
+// checkpointClock moves the durable security time floor forward to now, for the active
+// generation. The floor never goes back.
+func checkpointClock(store *activation.Store, generation string, active *securityruntime.Runtime, now time.Time) error {
+	state, found, err := store.Load()
+	if err != nil || !found || active == nil ||
+		state.ActiveGeneration != generation ||
+		state.ActivePolicyHash != active.Trust().Active().PolicyHash() {
+		return fmt.Errorf("security time checkpoint unavailable")
+	}
+	floor, _ := strconv.ParseInt(state.SecurityTimeFloorMS, 10, 64)
+	record := trust.ActivationRecord{
+		InstanceID: state.InstanceID, PolicyID: state.PolicyID,
+		Revision: state.HighestRevision, PolicyHash: state.ActivePolicyHash,
+		PreviousPolicyHash: state.PreviousPolicyHash,
+	}
+	checkpoint, err := activation.FromRecord(record, generation, maxInt64(floor, now.UTC().UnixMilli()))
+	if err != nil {
+		return err
+	}
+	return store.Persist(checkpoint)
 }
 
 func (manager *Manager) Runtime() *securityruntime.Runtime {
@@ -259,23 +342,48 @@ func (manager *Manager) Runtime() *securityruntime.Runtime {
 	return manager.active
 }
 
+// Reload adopts the installed successors of the active generation. Without a deployment pin it
+// follows the whole chain, one verified successor after another, so generations installed while
+// the engine was stopped or refusing are all adopted; ErrNoSuccessor means there was none.
 func (manager *Manager) Reload(catalog trust.Catalog) error {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.options.ExpectedMessageKeyID != "" {
 		return manager.activateRequested(catalog)
 	}
-	return manager.reload(catalog, nil)
+	return manager.catchUp(catalog)
+}
+
+// AdoptInstalled is the reload done at start: a generation installed after the last activation
+// is adopted before the engine serves, and none is no error.
+func (manager *Manager) AdoptInstalled(catalog trust.Catalog) error {
+	if err := manager.Reload(catalog); err != nil && !errors.Is(err, ErrNoSuccessor) {
+		return err
+	}
+	return nil
+}
+
+func (manager *Manager) catchUp(catalog trust.Catalog) error {
+	for adopted := 0; ; adopted++ {
+		err := manager.reload(catalog, nil)
+		if errors.Is(err, ErrNoSuccessor) && adopted > 0 {
+			return nil
+		}
+		if err != nil {
+			if adopted > 0 {
+				return fmt.Errorf("adopted %d security generations up to %s, then: %w", adopted, manager.generation, err)
+			}
+			return err
+		}
+		if adopted+1 >= maxCatchUp {
+			return nil
+		}
+	}
 }
 
 func (manager *Manager) reload(catalog trust.Catalog, expected *activation.Request) error {
 	if manager.closed || manager.active == nil {
 		return fmt.Errorf("security manager cannot reload")
-	}
-	if len(manager.runtimes) >= maxRetainedRuntimes {
-		// Each reload keeps the previous runtime alive for the admissions it still
-		// serves; the bound is what keeps memory finite. Restarting clears it.
-		return fmt.Errorf("security manager retains %d runtimes, the maximum: restart the engine before the next reload", maxRetainedRuntimes)
 	}
 	state, found, err := manager.store.Load()
 	if err != nil || !found || state.ActiveGeneration != manager.generation ||
@@ -354,8 +462,27 @@ func (manager *Manager) reload(catalog trust.Catalog, expected *activation.Reque
 	manager.active = next
 	manager.generation = generation
 	manager.runtimes = append(manager.runtimes, next)
+	manager.retireOldRuntimes()
 	rollbackCandidate = false
 	return nil
+}
+
+// retireOldRuntimes keeps the newest retainedRuntimes runtimes and closes the signers of the
+// others. Closing a signer waits for the signatures it is making, so it runs aside.
+func (manager *Manager) retireOldRuntimes() {
+	excess := len(manager.runtimes) - retainedRuntimes
+	if excess <= 0 {
+		return
+	}
+	retired := append([]*securityruntime.Runtime(nil), manager.runtimes[:excess]...)
+	manager.runtimes = append([]*securityruntime.Runtime(nil), manager.runtimes[excess:]...)
+	manager.retiring.Add(1)
+	go func() {
+		defer manager.retiring.Done()
+		for _, runtime := range retired {
+			_ = runtime.Signers().Close()
+		}
+	}()
 }
 
 func (manager *Manager) Close() error {
@@ -368,30 +495,13 @@ func (manager *Manager) Close() error {
 		return nil
 	}
 	manager.closed = true
-	var checkpointErr error
-	state, found, err := manager.store.Load()
-	if err != nil || !found || manager.active == nil ||
-		state.ActiveGeneration != manager.generation ||
-		state.ActivePolicyHash != manager.active.Trust().Active().PolicyHash() {
-		checkpointErr = fmt.Errorf("security time checkpoint unavailable")
-	} else {
-		floor, _ := strconv.ParseInt(state.SecurityTimeFloorMS, 10, 64)
-		record := trust.ActivationRecord{
-			InstanceID: state.InstanceID, PolicyID: state.PolicyID,
-			Revision: state.HighestRevision, PolicyHash: state.ActivePolicyHash,
-			PreviousPolicyHash: state.PreviousPolicyHash,
-		}
-		checkpoint, checkpointBuildErr := activation.FromRecord(
-			record, manager.generation, maxInt64(floor, manager.options.Now().UTC().UnixMilli()),
-		)
-		if checkpointBuildErr != nil {
-			checkpointErr = checkpointBuildErr
-		} else {
-			checkpointErr = manager.store.Persist(checkpoint)
-		}
-	}
+	checkpointErr := checkpointClock(manager.store, manager.generation, manager.active, manager.options.Now())
 	runtimes := append([]*securityruntime.Runtime(nil), manager.runtimes...)
 	manager.mu.Unlock()
+	if manager.stopCheckpoints != nil {
+		close(manager.stopCheckpoints)
+	}
+	manager.checkpoints.Wait()
 	first := checkpointErr
 	// Stop recording first so nothing is queued behind the final flush.
 	manager.registry.SetAuditRecorder(nil)
@@ -403,6 +513,7 @@ func (manager *Manager) Close() error {
 			first = err
 		}
 	}
+	manager.retiring.Wait()
 	return first
 }
 
@@ -420,6 +531,11 @@ func (manager *Manager) findSuccessor(catalog trust.Catalog) (string, *trust.Dec
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == manager.generation || !entry.IsDir() || !protectedfile.ValidProtectedRelativePath(name) || strings.Contains(name, "/") {
+			continue
+		}
+		// Generation names carry their revision: an older name cannot be the successor, and its
+		// signature is not worth verifying.
+		if generationNamePattern.MatchString(name) && generationNamePattern.MatchString(manager.generation) && name < manager.generation {
 			continue
 		}
 		content, err := readPolicyEnvelope(manager.options, name)
@@ -527,7 +643,8 @@ func normalizeOptions(options Options) Options {
 		options.ReplayBatch = replay.DefaultBatchOptions()
 	}
 	if options.ReplayRetention == 0 {
-		options.ReplayRetention = time.Hour
+		// An entry outlives its envelope by this margin, then is dropped (A2-01, decision A).
+		options.ReplayRetention = defaultReplayRetention
 	}
 	if options.PendingLimits.MaxEntries == 0 {
 		options.PendingLimits = pending.DefaultLimits()

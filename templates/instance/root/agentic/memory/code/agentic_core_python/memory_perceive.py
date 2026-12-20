@@ -18,7 +18,10 @@ SEMANTIC_ROOT = "objective.memory.meaning."
 OPS = ("EQ", "LIKE", "EXISTS")
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
 # <brique:capacity name="memory.perceive">
+# <brique:section id="#root">
 async def memory_perceive(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="memory"), await resolve_params(params))
 # </brique:capacity>
@@ -63,6 +66,7 @@ async def _query(port, ctx_id: str, mode: str, filters: List[Dict[str, Any]]) ->
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """A situated encounter becomes a bounded view of its accessible ready memories, as evocations with the reasons they were found."""
     # --- #situation --------------------------------------------------------------------------------------------------
+    # <brique:section id="#situation">
     contexts, elements, filters, excluded, limit, size = _situation(params)
     element_ids = [memory.element_id(e) for e in elements]
     unavailable: List[Dict[str, Any]] = []
@@ -75,10 +79,14 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             unavailable.append({"kind": kind, "ref": ref, "reason": exc.reason})
             return []
 
+    # <brique:section id="#search">
+    # <brique:section id="#situated">
     searches = [guarded("context", c, _query(port, c, "strict", [])) for c in contexts]
     if element_ids:
+        # <brique:section id="#associative">
         searches.append(guarded("element", element_ids, _query(port, "/root", "subtree", [{"path": ASSOCIATED, "op": "EQ", "value": element_ids, "match": "any"}])))
     if filters:
+        # <brique:section id="#semantic">
         searches.append(guarded("semantic", filters, _query(port, "/root", "subtree", [dict(f, op=str(f["op"]).upper()) for f in filters])))
     found = await asyncio.gather(*searches)
     situated = {(r["ctx_id"], r["name"]) for rows in found[:len(contexts)] for r in rows}
@@ -86,15 +94,20 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     semantic = {(r["ctx_id"], r["name"]) for r in (found[-1] if filters else [])}
 
     # --- #aggregate: #merge, #exclude, #select ---------------------------------------------------------------------------
+    # <brique:section id="#aggregate">
+    # <brique:section id="#merge">
     matches = (situated | associated) if (contexts or elements) else set(semantic)
     if filters and (contexts or elements):
         matches &= semantic
+    # <brique:section id="#exclude">
     matches = {m for m in matches if memory.element_id(memory.ref_of(*m)) not in excluded}
     group = lambda m: 0 if m in associated else (1 if m in situated else 2)          # noqa: E731
+    # <brique:section id="#select">
     ordered = sorted(matches, key=lambda m: (group(m), m[0], m[1]))
     selected, truncated = ordered[:limit], len(ordered) > limit
 
     # which encountered elements each selected memory is associated with: its own descriptor says it
+    # <brique:section id="#reasons">
     holds: Dict[tuple, List[Dict[str, str]]] = {}
     for ctx_id in sorted({m[0] for m in selected if m in associated}):
         names = [m[1] for m in selected if m[0] == ctx_id and m in associated]
@@ -107,10 +120,12 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             holds[(ctx_id, name)] = [e for e in elements if memory.element_id(e) in ids]
 
     # --- #related: the ready memories that revise, contradict or complement the selected ones (agentic_memory section 93) ---
+    # <brique:section id="#related">
     related, missed = await memory.related_by(port, selected, SCAN)
     unavailable.extend(missed)
 
     # --- #evoke: the evocations through memory.read, within the size bound ------------------------------------------------
+    # <brique:section id="#evoke">
     memories: List[Dict[str, Any]] = []
     if selected:
         read = await port.call_capacity(memory.READ, {"memories": [memory.ref_of(*m) for m in selected], "depth": "evocation"})

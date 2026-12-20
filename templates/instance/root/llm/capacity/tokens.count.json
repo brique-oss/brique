@@ -11,7 +11,7 @@
       "inputs": {
         "params": {
           "request": {"type": "object", "_comment": "A canonical inference request (/root/llm/schema/request) for a configured Anthropic Messages connection. max_output_tokens is not needed."},
-          "provider": {"type": "string", "_comment": "Required when absent from request.provider. Both values must agree if supplied."}
+          "provider": {"type": "string", "_comment": "Required when request.provider is absent or null. Both values must agree if supplied."}
         }
       },
       "outputs": {"payload": {"input_tokens": {"type": "integer"}}},
@@ -20,13 +20,15 @@
         "notes": [
           "POST to /messages/count_tokens under the base URL saved for the selected provider.",
           "The body follows the Anthropic Messages form of the same request, without max_tokens and the sampling parameters.",
-          "payload.input_tokens = the provider's input_tokens."
+          "payload.input_tokens = the provider's input_tokens (0 when the provider omits it); an answer that is not a JSON object, or whose input_tokens is not a number, is a failure, never a count of 0.",
+          "The whole count, retries included, is bounded by 60 s. A proxy and a certificate bundle given to the wrapper (run.inherit_env) are followed."
         ],
         "invariants": [
           "No inference is run and nothing is generated.",
           "The request is a transit value: no Matter is read, written or created, and nothing is persisted.",
           "The selected provider must have a saved connection using the Anthropic Messages protocol.",
-          "An HTTP refusal reports the provider status."
+          "An HTTP refusal reports the provider status, and the provider's own message in details.provider_message (at most 300 characters, secrets masked).",
+          "A provider that was not reached (connection refused, timeout) is code inference, details.reason provider_unreachable."
         ]
       }
     }

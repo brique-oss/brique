@@ -9,6 +9,7 @@ import (
 )
 
 // <brique:capacity name="status">
+// <brique:section id="#root">
 // Contract: /root/mcp/client/capacity/status.json.
 func status(gw *gateway.Gateway) func(*wrapper.Params) (any, error) {
 	return func(p *wrapper.Params) (any, error) {

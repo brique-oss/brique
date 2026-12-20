@@ -534,7 +534,7 @@ Capacity descriptor conventions. The following reflects that snapshot; verify th
 
 ```json
 {
-  "target_capacity":"/root/agentic/pilot.launch",
+  "target_capacity":"/root/agentic/runtime/pilot.launch",
   "target_type":"user",
   "await_response":true,
   "parameters":{
@@ -626,7 +626,7 @@ The full cognitive guide is a later chantier, outside this implementation. Do no
 
 ### 7.4 Dependency on cognitive vocabulary injection
 
-The cognitive vocabulary injection is implemented (`/root/agentic/document/cognitive_vocabulary.md`): a deterministic collection of
+The cognitive vocabulary injection is implemented (`/root/agentic/runtime/document/cognitive_vocabulary.md`): a deterministic collection of
 `objective.cognition` at each effective `pilot.activate` of a pilot_definition, after acquisition and before the first inference, reused
 across the activation and given in the system text of each inference. A missing branch is empty; a collection failure is unavailable, not
 proof of no resources. A global vocabulary snapshot is advisory, not a permission grant or complete live catalog. The specialized

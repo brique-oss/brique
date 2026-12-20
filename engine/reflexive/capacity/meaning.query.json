@@ -84,9 +84,10 @@
           "Returns the requested page of situated identities. An empty selection is successful."
         ],
         "failure": [
-          "The capacity is refused outside the root Context.",
-          "Malformed filters and invalid ordering fail with code invalid. A malformed filter entry includes error.details.filter_index.",
-          "The capacity reports unavailable when reading the projection fails."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason invalid_filters: filters is not an array; reason invalid_filter (details.filter_index): one filter entry is malformed.",
+          "code invalid, reason invalid_order: order_by, order_path or order_direction is malformed or inconsistent.",
+          "code unavailable, reason db_open_failed or query_failed: the projection cannot be opened or read."
         ],
         "notes": [
           "Use matter.read_batch for Matters in their owning Context and read.meaning for supported descriptor kinds.",

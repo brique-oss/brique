@@ -62,8 +62,10 @@ const (
 	KeyDetails = "details"
 
 	// Common outcome/meta keys (payload/details)
-	KeyOK      = "ok"
-	KeyReason  = "reason"
+	KeyOK     = "ok"
+	KeyReason = "reason"
+	// KeyOutcome is error.details.outcome: what the responder knows of the effect (review X3-01), see Outcome.
+	KeyOutcome = "outcome"
 	KeyWarning = "warning"
 	KeyRemoved = "removed"
 
@@ -125,6 +127,7 @@ const (
 	KeyRole              = "role"
 	KeyInputs            = "inputs"
 	KeyOutputs           = "outputs"
+	KeyInvocationNotes   = "invocation_notes"
 
 	KeyWantMeaning    = "want_meaning"
 	KeyWantFunctional = "want_functional"
@@ -211,6 +214,8 @@ const (
 	KeyStopRequestedAt  = "stop_requested_at"
 	KeyLastError        = "last_error"
 	KeyReadyError       = "ready_error"
+	KeyReadyFailedAt    = "ready_failed_at"
+	KeyDegraded         = "degraded"
 	KeyPatch            = "patch"
 	KeyPatchJSON        = "patch_json"
 	KeySemanticPatch    = "semantic_patch"

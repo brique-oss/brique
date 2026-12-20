@@ -351,7 +351,7 @@ func TestOnlyARegisteredPlanMayCall(t *testing.T) {
 		t.Fatalf("registered plan: %v %v", ok, err)
 	}
 	refused, _ := f.gw.Call(context.Background(), CallRequest{CallID: "p2", Origin: OriginPlan, Server: "local", Tool: "echo",
-		Arguments: map[string]any{"text": "x"}, CallerContext: "/root/agentic", CallerCapacity: "pilot.activate"})
+		Arguments: map[string]any{"text": "x"}, CallerContext: "/root/agentic/runtime", CallerCapacity: "pilot.activate"})
 	if state(refused) != stateRefused || reason(refused) != reasonPolicyDenied {
 		t.Fatalf("unregistered caller: %v", refused)
 	}

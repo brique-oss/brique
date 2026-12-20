@@ -29,8 +29,8 @@ type Message struct {
 	Trace     TraceWire
 }
 
-// MarshalJSON emits the canonical wire keys "intention" / "response" (snake_case).
-// UnmarshalJSON remains backward-compatible with legacy keys "Intention" / "Response".
+// MarshalJSON emits the canonical wire keys "intention" / "response" (snake_case);
+// UnmarshalJSON reads only these lower-case keys.
 func (m Message) MarshalJSON() ([]byte, error) {
 	type wire struct {
 		Kind      string     `json:"kind"`

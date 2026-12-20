@@ -127,11 +127,13 @@ func TestLocalDeliveryConstructionDoesNotAllocateSecurityState(t *testing.T) {
 	msg := circulation.Message{Kind: circulation.ValueKindIntention}
 	var delivery junction.Delivery
 
+	// The only allocation is the Delivery's own copy of the message, which
+	// keeps every queue place two words wide; the authority is shared.
 	allocations := testing.AllocsPerRun(1000, func() {
 		delivery = junction.MustLocalDelivery(authority, msg)
 	})
-	if allocations != 0 {
-		t.Fatalf("Delivery construction allocations = %v, want 0", allocations)
+	if allocations != 1 {
+		t.Fatalf("Delivery construction allocations = %v, want 1 (the message copy)", allocations)
 	}
 	if !delivery.Valid() {
 		t.Fatal("constructed delivery is invalid")

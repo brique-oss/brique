@@ -14,7 +14,12 @@ UNREACHABLE = ("context_unreachable", "unknown_context", "context_not_found")
 INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S = 5.0, 0.02, 0.2   # the instance refreshes its projection after an edit: the check waits for it, bounded
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+# <brique:import name="/root/agentic/memory/memory.candidate.validate" signature="capacity" resolution="wrapper_internal">
+# <brique:import name="/root/agentic/memory/memory.document.compose" signature="capacity" resolution="wrapper_internal">
 # <brique:capacity name="memory.memorize">
+# <brique:section id="#root">
 async def memory_memorize(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="memory"), await resolve_params(params))
 # </brique:capacity>
@@ -87,21 +92,23 @@ def _item(out: Dict[str, Any]) -> Dict[str, Any]:
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """Validate a memory candidate, then create, write and publish exactly one memory Document from it, and confirm its identity."""
     # --- #validate -------------------------------------------------------------------------------------------------
-    candidate = memory.check_candidate(params.get("candidate"))
+    candidate = (await port.call_capacity("/root/agentic/memory/memory.candidate.validate", {"candidate": params.get("candidate")}))["candidate"]
     ctx_id, name = candidate["context"], candidate["id"]
 
     # --- #relate: every related memory is a ready memory the caller can read; nothing of it is written --------------------
+    # <brique:section id="#relate">
     await _check_related(port, candidate.get("relations") or [])
 
-    # --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
-    fingerprint = memory.candidate_hash(candidate)
-    descriptor = memory.descriptor(candidate, fingerprint)
-    content = memory.substance(candidate)
+    composed = await port.call_capacity("/root/agentic/memory/memory.document.compose", {"candidate": candidate})
+    fingerprint, descriptor, content = composed["candidate_hash"], composed["descriptor"], composed["substance"]
 
     # --- #create, or #reconcile with the Document of the same name ---------------------------------------------------
+    # <brique:section id="#calls">
+    # <brique:section id="#create">
     created = _item(await _reflexive(port, ctx_id, "edit.create",
                                      {"items": [{"type": "document", "name": name, "content_json": json.dumps(descriptor, ensure_ascii=False)}]}))
     state = memory.PENDING
+    # <brique:section id="#reconcile">
     if not created.get("ok"):
         error = created.get("error") or {}
         if (error.get("details") or {}).get("reason") != "exists" and error.get("code") != "conflict":
@@ -119,6 +126,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         await _restore_substance(port, ctx_id, name, content)
 
     # --- #write: the path is the engine's, from the architectural identity; the file is replaced at once ----------------
+    # <brique:section id="#write">
     if state != memory.READY:
         found, path = (await memory.read_targets(port, ctx_id, [name])).get(name, (False, None))
         if not found:
@@ -126,6 +134,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         memory.write_atomically(path, content)
 
         # --- #publish: ready, then indexed before ready is reported (edit.patch_meaning refreshes asynchronously) -----
+        # <brique:section id="#publish">
         patched = _item(await _reflexive(port, ctx_id, "edit.patch_meaning", {"items": [{
             "type": "document", "name": name,
             "semantic_patch": {"operations": [{"op": "set", "path": ["objective", "memory", "state"], "value": memory.READY}]}}]}))
@@ -138,5 +147,6 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     is_indexed = await _discoverable(port, ctx_id, name)
 
     # --- #confirm ----------------------------------------------------------------------------------------------------
+    # <brique:section id="#confirm">
     return {"memory": memory.ref_of(ctx_id, name), "state": memory.READY if is_indexed else memory.PENDING,
             "created": was_created, "indexed": is_indexed}

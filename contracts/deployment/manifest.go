@@ -54,6 +54,42 @@ type Manifest struct {
 	Web                          *Web         `json:"web,omitempty"`
 	Git                          *Git         `json:"git,omitempty"`
 	Publication                  *Publication `json:"publication,omitempty"`
+	// Retention is what the server keeps of its history; absent fields take the defaults.
+	Retention *Retention `json:"retention,omitempty"`
+}
+
+// Retention bounds what a deployment keeps on its server: cold backups, runtime images and web
+// publications. The newest are kept; what is in use (the selected publication, the active and the
+// previous image) always is.
+type Retention struct {
+	Backups      int `json:"backups,omitempty"`
+	Images       int `json:"images,omitempty"`
+	Publications int `json:"publications,omitempty"`
+}
+
+// Default retention of a deployment (decision D of F-11).
+const (
+	DefaultKeptBackups      = 5
+	DefaultKeptImages       = 2 // the active image and the previous one
+	DefaultKeptPublications = 3
+	maxKept                 = 1000
+)
+
+// Kept is the effective retention: the declared values, defaults for the absent ones.
+func (m Manifest) Kept() Retention {
+	kept := Retention{Backups: DefaultKeptBackups, Images: DefaultKeptImages, Publications: DefaultKeptPublications}
+	if m.Retention != nil {
+		if m.Retention.Backups > 0 {
+			kept.Backups = m.Retention.Backups
+		}
+		if m.Retention.Images > 0 {
+			kept.Images = m.Retention.Images
+		}
+		if m.Retention.Publications > 0 {
+			kept.Publications = m.Retention.Publications
+		}
+	}
+	return kept
 }
 
 type Runtime struct {
@@ -174,9 +210,13 @@ func Digest(data []byte) string {
 }
 
 func (m Manifest) Validate() error {
-	if m.Format != Format || m.Version != Version || !aliasPattern.MatchString(m.Alias) ||
-		!digestID(m.ExpectedPublicKeyFingerprint, "bk1_") {
-		return errors.New("invalid deployment identity or format")
+	switch {
+	case m.Format != Format || m.Version != Version:
+		return errors.New("invalid deployment format or version")
+	case !aliasPattern.MatchString(m.Alias):
+		return errors.New("invalid deployment alias")
+	case !digestID(m.ExpectedPublicKeyFingerprint, "bk1_"):
+		return errors.New("invalid deployment identity: expected_public_key_fingerprint must be bk1_ and the 43-character key ID of machine/keys/message-signer.pem")
 	}
 	if !supportedPlatform(m.Runtime.Platform) || !commitPattern.MatchString(m.Runtime.Commit) ||
 		!digestPattern.MatchString(m.Runtime.ImageDigest) || !digestPattern.MatchString(m.Runtime.WrapperManifestDigest) {
@@ -195,6 +235,10 @@ func (m Manifest) Validate() error {
 				return errors.New("deployment paths overlap")
 			}
 		}
+	}
+	if r := m.Retention; r != nil && (r.Backups < 0 || r.Backups > maxKept || r.Images < 0 || r.Images > maxKept ||
+		r.Publications < 0 || r.Publications > maxKept || (r.Images > 0 && r.Images < 2)) {
+		return errors.New("invalid deployment retention: counts from 1 to 1000, images at least 2 (active and previous)")
 	}
 	if (m.Publication == nil) != (m.Paths.Publication == "") {
 		return errors.New("publication and its path must be declared together")

@@ -86,9 +86,16 @@ func readDeploymentImages(definition string) (deploymentImages, error) {
 	return images, nil
 }
 
+// launcherDirectoryForTests replaces launcherDirectory in the tests of this package: a test binary does not live in
+// a bin/ with the Linux runtimes next to it. Nothing else sets it.
+var launcherDirectoryForTests string
+
 // launcherDirectory is the directory that holds the launcher's bin/: the repository built by npm run setup, or the
 // support directory of the installed application. The template and the Linux runtimes live next to bin/ in both.
 func launcherDirectory() (string, error) {
+	if launcherDirectoryForTests != "" {
+		return launcherDirectoryForTests, nil
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -206,7 +213,7 @@ func writeDeploymentBuildContext(output io.Writer, runtimeDirectory, definition 
 // brique-local/<alias>@sha256:<id>.
 const buildDeploymentImage = `set -eu
 # $1 is the deployment directory (sshScript); the arguments follow.
-stage=$2; platform=$3; alias=$4; builder=$5; base=$6; go=$7; rust=$8; key=$9
+stage=$2; platform=$3; alias=$4; builder=$5; base=$6; go=$7; rust=$8; key=$9; project=${10}
 export COPYFILE_DISABLE=1 # macOS tar: no AppleDouble files in the archives
 cd -- "$stage/build"
 docker build -q --platform "$platform" -f deploy/Dockerfile.builder \
@@ -223,12 +230,13 @@ in_builder 'tar -cf - -C /stage/work wrapper-artifacts' | tar -xf - -C work
 ` + assembleRuntimeImage
 
 // assembleRuntimeImage is the end of an image build, from <stage>/build with runtime/, deploy/,
-// work/wrapper-artifacts/ and manifest/wrappers.json: the runtime image from deploy/Dockerfile, a tag of its own
-// digest, the build files removed, and its reference printed last.
+// work/wrapper-artifacts/ and manifest/wrappers.json: the runtime image from deploy/Dockerfile, labelled with its
+// deployment ($project, deploymentImageLabel) so the retention of another deployment of the same alias on the server
+// leaves it alone, a tag of its own digest, the build files removed, and its reference printed last.
 const assembleRuntimeImage = `if command -v sha256sum >/dev/null; then sum=$(sha256sum manifest/wrappers.json); else sum=$(shasum -a 256 manifest/wrappers.json); fi
 digest="sha256:${sum%% *}"
 docker buildx build --progress plain --load --platform "$platform" -t "brique-local/$alias:$key" \
-  --build-arg BASE_IMAGE="$base" --build-arg WRAPPER_MANIFEST_DIGEST="$digest" \
+  --label "brique.deployment=$project" --build-arg BASE_IMAGE="$base" --build-arg WRAPPER_MANIFEST_DIGEST="$digest" \
   --build-context runtime-package=runtime --build-context wrapper-artifacts=work/wrapper-artifacts \
   --build-context wrapper-manifest=manifest deploy >&2
 # Each image keeps a tag of its own digest, so a later build never takes the name of the installed one, which a
@@ -250,7 +258,7 @@ printf '%s\n' "$reference"
 // ($6) taken out of it unchanged with their sealed inventory, so the runtime switch keeps the same Wrapper inventory.
 const rebuildRuntimeImage = `set -eu
 # $1 is the deployment directory (sshScript); the arguments follow.
-stage=$2; platform=$3; alias=$4; base=$5; installed=$6; key=update
+stage=$2; platform=$3; alias=$4; base=$5; installed=$6; project=$7; key=update
 cd -- "$stage/build"
 mkdir -p work/wrapper-artifacts manifest
 docker run --rm --platform "$platform" --network none --entrypoint /bin/sh "$installed" -ec 'tar -cf - -C /opt/brique/wrappers .' | tar -xf - -C work/wrapper-artifacts
@@ -275,7 +283,7 @@ func buildAutomaticImage(ctx context.Context, target deploymentTarget, stage str
 	if err != nil {
 		return "", err
 	}
-	arguments := imageBuildArguments(images, definition, request.Platform, request.Alias)
+	arguments := imageBuildArguments(images, definition, request.Platform, request.Alias, deploymentProject(request.Alias, request.Directory))
 	var raw []byte
 	switch images.buildOn(request.BuildOn) {
 	case buildHere:
@@ -299,7 +307,7 @@ func buildAutomaticImage(ctx context.Context, target deploymentTarget, stage str
 
 // imageBuildArguments are the arguments of buildDeploymentImage after the stage. The same definition and images give
 // the same builder key, which Docker's cache then reuses.
-func imageBuildArguments(images deploymentImages, definition, platform, alias string) []string {
+func imageBuildArguments(images deploymentImages, definition, platform, alias, project string) []string {
 	sum := sha256.New()
 	for _, role := range deploymentImageRoles {
 		sum.Write([]byte(role + "=" + images.Images[role] + "\n"))
@@ -308,7 +316,7 @@ func imageBuildArguments(images deploymentImages, definition, platform, alias st
 		sum.Write(raw)
 	}
 	key := hex.EncodeToString(sum.Sum(nil))[:16]
-	return []string{platform, alias, images.Images["builder"], images.Images["base"], images.Images["go"], images.Images["rust"], key}
+	return []string{platform, alias, images.Images["builder"], images.Images["base"], images.Images["go"], images.Images["rust"], key, project}
 }
 
 // buildImageOnDestination sends the runtime and the definition into <stage>/build on the destination and builds the
@@ -328,9 +336,8 @@ func buildImageOnDestination(ctx context.Context, target deploymentTarget, stage
 // sendBuildContext puts the runtime and the definition into <stage>/build on the destination.
 func sendBuildContext(ctx context.Context, target deploymentTarget, stage, runtimeDirectory, definition string, step func(string)) error {
 	step("Sending the runtime and the deployment definition")
-	reader, writer := io.Pipe()
-	go func() { writer.CloseWithError(writeDeploymentBuildContext(writer, runtimeDirectory, definition)) }()
-	if _, err := sshScript(ctx, target, reader, `set -eu; mkdir -m 700 -- "$2/build"; cd -- "$2/build"; tar --extract --file=- --no-same-owner`, stage); err != nil {
+	produce := func(writer io.Writer) error { return writeDeploymentBuildContext(writer, runtimeDirectory, definition) }
+	if err := sshPipe(ctx, target, produce, `set -eu; mkdir -m 700 -- "$2/build"; cd -- "$2/build"; tar --extract --file=- --no-same-owner`, stage); err != nil {
 		return fmt.Errorf("send the build context: %w", err)
 	}
 	return nil
@@ -391,18 +398,10 @@ func buildImageHere(ctx context.Context, target deploymentTarget, runtimeDirecto
 	tag := "brique-local/" + arguments[1] + ":" + strings.TrimPrefix(reference[strings.Index(reference, "@")+1:], "sha256:")[:12]
 	step("Sending the image to the destination (docker save, about 200 MB)")
 	save := exec.CommandContext(ctx, "docker", "save", tag)
-	output, err := save.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := save.Start(); err != nil {
-		return nil, fmt.Errorf("docker save: %w", err)
-	}
-	_, loadErr := sshScript(ctx, target, output, `set -eu
+	if err := sshStream(ctx, target, save, `set -eu
 docker load >&2
 test "$(docker image inspect --format '{{index .RepoDigests 0}}' "$2")" = "$3"
-`, tag, reference)
-	if err := errors.Join(loadErr, save.Wait()); err != nil {
+`, tag, reference); err != nil {
 		return nil, fmt.Errorf("send the image to the destination: %w", err)
 	}
 	return []byte(reference + "\n"), nil

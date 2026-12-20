@@ -6,6 +6,8 @@
     "ctx_version": "1",
     "engine_config": {
       "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "config": {
@@ -54,6 +56,7 @@
         ]
       },
       "execution": {
+        "max_concurrent_jobs": 128,
         "default_invoke_timeout_ms": 0,
         "wrappers": [
           {
@@ -121,8 +124,13 @@
           }
         ]
       },
-      "matter": {},
-      "reflexive": {},
+      "matter": {
+        "max_handlers": 128
+      },
+      "reflexive": {
+        "max_handlers": 32,
+        "inbox_capacity": 16
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

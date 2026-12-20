@@ -21,7 +21,7 @@ MATTER_PILOT = {"context": TEST, "matter_id": "real_weather"}
 PLAN_PILOT = {"context": TEST, "capacity": "weather_advice"}
 REPORT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "last_weather_report.json")
 MEASURES = ("temperature_c", "feels_like_c", "precipitation_mm", "wind_kmh")
-PROMPT_CTX, PROMPT_MATTER = "/root/agentic/test", "weather_advice_prompt"      # the prompt of the plan is a Matter, not text in the plan
+PROMPT_CTX, PROMPT_MATTER = "/root/atelier/validation_agentic/scenarios", "weather_advice_prompt"      # the prompt of the plan is a Matter, not text in the plan
 
 
 def is_number(value):
@@ -34,6 +34,7 @@ class WeatherScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         self.ids = []
 
     async def asyncTearDown(self):

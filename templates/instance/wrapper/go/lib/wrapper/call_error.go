@@ -64,8 +64,12 @@ func (e *CallError) Kind() string {
 	return KindOther
 }
 
-// OutcomeUnknown is true when the call may have been executed: asking again blindly could do it twice.
-func (e *CallError) OutcomeUnknown() bool { return e.Kind() == KindConnectionLost }
+// OutcomeUnknown is true when the call may have been executed: asking again blindly could do it twice. The reason
+// connection_lost says so, and so does details.outcome "unknown" set by the engine (review X3-01).
+func (e *CallError) OutcomeUnknown() bool {
+	outcome, _ := e.Details["outcome"].(string)
+	return e.Kind() == KindConnectionLost || outcome == "unknown"
+}
 
 // IsBusy reports whether the callee refused the call because it is busy (a *CallError of this kind is what is left when it stayed so).
 func (e *CallError) IsBusy() bool { return e.Kind() == KindBusy }

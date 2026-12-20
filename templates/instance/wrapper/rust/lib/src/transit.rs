@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -89,7 +89,8 @@ impl From<MatterRef> for Value {
     }
 }
 
-/// A typed transit failure. `reason` is one of `not_found`, `type_mismatch`, `invalid_reference`.
+/// A typed transit failure. `reason` is one of `not_found`, `type_mismatch`, `wrong_wrapper`, `unreadable`, `invalid_reference`,
+/// `unsupported` (the reasons of every runtime, vectors/failures.json).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransitError {
     pub reason: String,
@@ -99,6 +100,16 @@ pub struct TransitError {
 impl TransitError {
     pub(crate) fn new(reason: &str, message: impl Into<String>) -> TransitError {
         TransitError { reason: reason.into(), message: message.into() }
+    }
+
+    /// The code a transit failure is answered with: `not_found` when its reason is `not_found`, `invalid` otherwise
+    /// (Wrapper.md §14, "Failures").
+    pub fn code(&self) -> &'static str {
+        if self.reason == "not_found" {
+            "not_found"
+        } else {
+            "invalid"
+        }
     }
 }
 
@@ -247,6 +258,7 @@ pub(crate) struct TransitService {
     allowed: PathBuf,
     max_bytes: usize,
     ttl: Duration,
+    next_file_sweep: Mutex<Instant>,
     objects: Mutex<HashMap<String, TransitValue>>,
     http: Mutex<Arc<dyn LeaseHttp>>,
     matter_invoke: Mutex<Option<MatterInvoke>>,
@@ -318,11 +330,17 @@ pub(crate) fn ref_kind(value: &Value) -> Option<&'static str> {
 }
 
 fn decode(data: Vec<u8>, format: &str) -> Result<TransitValue, Error> {
+    let unreadable = |detail: String| -> Error {
+        Box::new(TransitError::new("unreadable", format!("cannot decode transit file as {format}: {detail}")))
+    };
     match format {
         "bytes" => Ok(TransitValue::Bytes(data)),
-        "text" => Ok(TransitValue::Json(Value::String(String::from_utf8(data).map_err(|_| "transit text is not UTF-8")?))),
-        "json" => Ok(TransitValue::Json(serde_json::from_slice(&data)?)),
-        other => Err(format!("unknown transit format {other:?}").into()),
+        "text" => Ok(TransitValue::Json(Value::String(String::from_utf8(data).map_err(|_| unreadable("not UTF-8".into()))?))),
+        "json" => {
+            let text = std::str::from_utf8(&data).map_err(|_| unreadable("not UTF-8".into()))?;
+            Ok(TransitValue::Json(serde_json::from_str(text).map_err(|err| unreadable(err.to_string()))?))
+        }
+        other => Err(Box::new(TransitError::new("invalid_reference", format!("unknown transit format {other:?}")))),
     }
 }
 
@@ -364,6 +382,7 @@ impl TransitService {
             allowed: lexical_clean(&allowed),
             max_bytes,
             ttl,
+            next_file_sweep: Mutex::new(Instant::now() + file_sweep_interval(ttl)),
             objects: Mutex::new(HashMap::new()),
             http: Mutex::new(Arc::new(Ureq)),
             matter_invoke: Mutex::new(None),
@@ -428,7 +447,19 @@ impl TransitService {
     /// The transport representation of `value` for `target`. A list is the one case where the runtime looks inside a value,
     /// one level deep.
     pub fn emit(&self, runtime: &Runtime, value: TransitValue, target: &Address, scope: &CallScope) -> Result<Value, Error> {
-        self.emit_one(runtime, value, target, scope, false)
+        self.emit_for_delivery(runtime, value, target, scope, true)
+    }
+
+    pub(crate) fn emit_for_delivery(
+        &self,
+        runtime: &Runtime,
+        value: TransitValue,
+        target: &Address,
+        scope: &CallScope,
+        allow_object: bool,
+    ) -> Result<Value, Error> {
+        let use_object = allow_object && self.same_wrapper(runtime, target);
+        self.emit_one(runtime, value, target, scope, use_object, false)
     }
 
     fn emit_one(
@@ -437,6 +468,7 @@ impl TransitService {
         value: TransitValue,
         target: &Address,
         scope: &CallScope,
+        use_object: bool,
         element: bool,
     ) -> Result<Value, Error> {
         if let TransitValue::Json(json) = &value {
@@ -447,7 +479,7 @@ impl TransitService {
                 _ => {}
             }
         }
-        if self.same_wrapper(runtime, target) {
+        if use_object {
             let id = format!("obj_{}", crate::ids::new_id());
             self.objects.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.clone(), value);
             return Ok(json!({ "@object": id, "wrapper": runtime.wrapper_name(), "type": "" }));
@@ -483,7 +515,7 @@ impl TransitService {
         let mut emitted = Vec::with_capacity(items.len());
         let mut posted = Vec::new();
         for item in items {
-            match self.emit_one(runtime, TransitValue::Json(item.clone()), target, scope, true) {
+            match self.emit_one(runtime, TransitValue::Json(item.clone()), target, scope, false, true) {
                 Ok(out) => {
                     if is_transit_ref(&out) && !is_transit_ref(item) {
                         posted.push(out.clone());
@@ -505,21 +537,97 @@ impl TransitService {
 
     pub fn write_file(&self, data: Vec<u8>, format: &str) -> Result<Value, Error> {
         if data.len() > self.max_bytes {
-            return Err("transit payload exceeds configured file limit".into());
+            return Err(Box::new(TransitError::new(
+                "unsupported",
+                format!("transit payload is {} bytes, limit is {}; use a Matter", data.len(), self.max_bytes),
+            )));
+        }
+        let now = Instant::now();
+        let sweep = {
+            let mut next = self.next_file_sweep.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if now >= *next {
+                *next = now + file_sweep_interval(self.ttl);
+                true
+            } else {
+                false
+            }
+        };
+        if sweep {
+            self.sweep_files();
         }
         let path = self.directory.join(format!("transit_{}.bin", crate::ids::new_id()));
         let partial = path.with_extension("bin.tmp");
-        std::fs::write(&partial, &data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600));
+        // readable by its owner only from its creation (0600), as in every runtime
+        let written = crate::files::create_private(&partial).and_then(|mut file| std::io::Write::write_all(&mut file, &data));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&partial);
+            return Err(err.into());
         }
         if let Err(err) = std::fs::rename(&partial, &path) {
             let _ = std::fs::remove_file(&partial);
             return Err(err.into());
         }
         Ok(json!({ "@file": path.to_string_lossy(), "format": format }))
+    }
+
+    /// Accepts only a transit file: an absolute path `<tree>/.../tmp/wrapper_<name>/transit/transit_<id>` inside the instance
+    /// context tree, with no symbolic link from the tree down to the file. The receiver deletes what it reads and what it
+    /// releases, so anything else is refused, as in every runtime (vectors/failures.json).
+    fn checked_path(&self, path: &str) -> Result<PathBuf, TransitError> {
+        let supplied = Path::new(path);
+        if !supplied.is_absolute() {
+            return Err(TransitError::new("invalid_reference", "an @file reference must be an absolute path"));
+        }
+        let clean = lexical_clean(supplied);
+        let name = |path: Option<&Path>| path.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = clean.parent();
+        let work = dir.and_then(Path::parent);
+        if name(dir) != "transit"
+            || !name(work).starts_with("wrapper_")
+            || name(work.and_then(Path::parent)) != "tmp"
+            || !name(Some(&clean)).starts_with("transit_")
+        {
+            return Err(TransitError::new("invalid_reference", "an @file reference must point to a transit file"));
+        }
+        let Ok(rel) = clean.strip_prefix(&self.allowed) else {
+            return Err(TransitError::new("invalid_reference", "an @file reference must stay inside the instance context tree"));
+        };
+        let mut current = self.allowed.clone();
+        for part in rel.components() {
+            current.push(part.as_os_str());
+            match std::fs::symlink_metadata(&current) {
+                Ok(info) if info.file_type().is_symlink() => {
+                    return Err(TransitError::new("invalid_reference", "an @file reference must not contain a symbolic link"));
+                }
+                Ok(_) => {}
+                Err(_) => break, // what does not exist cannot be a link; reading it says not_found
+            }
+        }
+        Ok(clean)
+    }
+
+    /// Reads a checked transit file within the configured file limit.
+    fn read_file(&self, path: &Path) -> Result<Vec<u8>, TransitError> {
+        let too_large = |size: u64| {
+            TransitError::new("unsupported", format!("transit file is {size} bytes, limit is {}; use a Matter", self.max_bytes))
+        };
+        let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Ok(info) = std::fs::metadata(path) {
+            if info.len() > self.max_bytes as u64 {
+                return Err(too_large(info.len()));
+            }
+        }
+        let data = std::fs::read(path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                TransitError::new("not_found", format!("transit file {file_name:?} does not exist (already consumed?)"))
+            } else {
+                TransitError::new("unreadable", format!("cannot read transit file {file_name:?}"))
+            }
+        })?;
+        if data.len() as u64 > self.max_bytes as u64 {
+            return Err(too_large(data.len() as u64));
+        }
+        Ok(data)
     }
 
     /// Resolves a raw parameter: a transit reference is consumed once, anything else is itself.
@@ -529,24 +637,23 @@ impl TransitService {
         };
         if let Some(id) = object.get("@object").and_then(Value::as_str) {
             if exact_keys(object, &["@object", "wrapper", "type"]) {
-                if text(object.get("wrapper")) != runtime.wrapper_name() {
-                    return Err("object belongs to another wrapper".into());
+                let owner = text(object.get("wrapper"));
+                if owner != runtime.wrapper_name() {
+                    return Err(Box::new(TransitError::new(
+                        "wrong_wrapper",
+                        format!("object reference belongs to wrapper {owner:?}, not {:?}", runtime.wrapper_name()),
+                    )));
                 }
                 let taken = self.objects.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id);
-                return taken.ok_or_else(|| "transit object not found".into());
+                return taken.ok_or_else(|| -> Error {
+                    Box::new(TransitError::new("not_found", format!("object {id:?} is not posted (already taken or never posted)")))
+                });
             }
         }
         if let Some(path) = object.get("@file").and_then(Value::as_str) {
             if exact_keys(object, &["@file", "format"]) {
-                let clean = lexical_clean(Path::new(path));
-                if !clean.is_absolute() || !clean.starts_with(&self.allowed) {
-                    return Err("transit file outside context tree".into());
-                }
-                let info = std::fs::symlink_metadata(&clean).map_err(|_| "invalid transit file")?;
-                if !info.file_type().is_file() {
-                    return Err("invalid transit file".into());
-                }
-                let data = std::fs::read(&clean)?;
+                let clean = self.checked_path(path)?;
+                let data = self.read_file(&clean)?;
                 let value = decode(data, &text(object.get("format")))?;
                 std::fs::remove_file(&clean)?;
                 return Ok(value);
@@ -725,7 +832,10 @@ impl TransitService {
             return Ok(());
         }
         if let Some(path) = object.get("@file").and_then(Value::as_str) {
-            let _ = std::fs::remove_file(path);
+            // only a transit file is deleted: a reference that does not point to one is left alone, as when it is read
+            if let Ok(clean) = self.checked_path(path) {
+                let _ = std::fs::remove_file(clean);
+            }
             return Ok(());
         }
         if !is_transient_matter_ref(object) {
@@ -758,7 +868,7 @@ impl TransitService {
         }
     }
 
-    /// At start: what an earlier process left in the transit directory and is older than the lifetime of a reference goes.
+    /// Delete expired files left by calls with no consumer.
     fn sweep_files(&self) {
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return;
@@ -776,6 +886,10 @@ impl TransitService {
             }
         }
     }
+}
+
+fn file_sweep_interval(ttl: Duration) -> Duration {
+    (ttl / 4).clamp(Duration::from_secs(1), Duration::from_secs(60))
 }
 
 /// The JSON of a value that stays inline (bytes never do).

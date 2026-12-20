@@ -18,7 +18,7 @@ class S84RequestForInput(Scenario):
 
     async def test_a_pilot_asks_a_person_and_goes_on_with_the_answer(self):
         d, cid = self.d, self.PREFIX
-        ask = intention("q1", f"{AGENTIC}/input.request",
+        ask = intention("q1", f"{AGENTIC}/input/input.request",
                         {"continuity_id": cid, "question": "Which order?", "answer_kind": "choice", "choices": ["CMD-1", "CMD-2"], "request_id": f"{cid}_r1"}, "user")
         await d.reset_world([
             {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("thanks, noted")}},
@@ -35,11 +35,11 @@ class S84RequestForInput(Scenario):
         self.assertEqual((await d.runtime(cid))["status"], "waiting")                          # the pilot waits on the intention, like for any tool
 
         with self.assertRaises(DriverError) as invalid:                                          # an answer that does not suit leaves it open
-            await d.call(AGENTIC, "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-9"})
+            await d.call(f"{AGENTIC}/input", "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-9"})
         self.assertEqual(invalid.exception.code, "invalid")
         self.assertEqual(await self._open(cid), True)
 
-        out = await d.call(AGENTIC, "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-2"})
+        out = await d.call(f"{AGENTIC}/input", "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-2"})
         self.assertEqual(out, {"request_id": f"{cid}_r1", "answered": True})
         await d.quiet(cid)
         await d.assert_invariants(cid)
@@ -51,7 +51,7 @@ class S84RequestForInput(Scenario):
         self.assertEqual(len(input_events(journal, "input_response")), 1)
 
         with self.assertRaises(DriverError) as again:                                            # the first valid answer closed it
-            await d.call(AGENTIC, "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-1"})
+            await d.call(f"{AGENTIC}/input", "input.answer", "user", {"continuity_id": cid, "request_id": f"{cid}_r1", "answer": "CMD-1"})
         self.assertEqual(again.exception.reason, "already_answered")
 
     async def _open(self, cid):

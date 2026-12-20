@@ -55,7 +55,7 @@ class S15ExecutionFailure(Scenario):
 
     async def test_first_failure_stops_the_rest_and_nothing_is_replayed(self):
         d, cid = self.d, self.PREFIX
-        echo = lambda ref: {"id": ref, "target_capacity": "/root/agentic/test/test.echo", "parameters": {"payload": ref}, "await_response": False}
+        echo = lambda ref: {"id": ref, "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo", "parameters": {"payload": ref}, "await_response": False}
         await d.reset_world([
             {"when": {"continuity": cid, "stimulus": "execution_result"}, "then": {"output": say("replanned")}},
             {"when": {"continuity": cid}, "then": {"output": {

@@ -23,13 +23,29 @@
       },
       "outputs": {
         "payload": {
-          "ok": { "type": "boolean" },
-          "matter_id": { "type": "string" },
-          "revision": { "type": "integer" },
-          "substance_mode": { "type": "string" },
-          "substance_framing": { "type": "string" },
-          "total_bytes": { "type": "integer", "_comment": "Present for brique-managed substance." },
-          "total_lines": { "type": "integer", "_comment": "Present only for line-framed brique substance." }
+          "ok": {
+            "type": "boolean"
+          },
+          "matter_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "substance_mode": {
+            "type": "string"
+          },
+          "substance_framing": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "_comment": "Present for brique-managed substance."
+          },
+          "total_lines": {
+            "type": "integer",
+            "_comment": "Present only for line-framed brique substance."
+          }
         }
       },
       "effects": {},
@@ -40,8 +56,15 @@
           "Byte size is canonical; line count is supplementary and only exists in lines framing.",
           "Descriptor and substance metadata are observed under the matter read lock."
         ],
-        "success": ["Returns the current committed state."],
-        "failure": ["Refuses unknown matters and invalid framing metadata."]
+        "success": [
+          "Returns the current committed state."
+        ],
+        "failure": [
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code refused, reason \"matter id is not in the catalogue\": the Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code invalid, reason \"payload is invalid\": the substance framing declared by the descriptor is invalid, or a lines substance cannot be counted.",
+          "code internal, reason \"error with file system\" or algorithm_robustness_failed: the descriptor cannot be read or the substance file cannot be examined. A missing substance file is not an error: the committed size is returned."
+        ]
       }
     }
   },

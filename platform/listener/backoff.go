@@ -78,9 +78,6 @@ func waitOrClosed(d time.Duration, closed <-chan struct{}) bool {
 	}
 }
 
-// Delay is the wait the next failure will impose; it exists for tests and diagnostics.
-func (b *AcceptBackoff) Delay() time.Duration { return b.delay }
-
 func (b *AcceptBackoff) report(err error) {
 	now := b.now()
 	if !b.lastReport.IsZero() && now.Sub(b.lastReport) < acceptReportInterval {

@@ -1,8 +1,8 @@
 # Copyright 2026 Nicolas Cassan
 # Licensed under the Apache License, Version 2.0.
 #
-# The LLM capacities in Rust: the same capacities, the same answers and the same errors as code/llm_core_python, checked by the
-# shared corpus root/llm/vectors/llm_adapters.json. A capacity runs here when its descriptor names the wrapper llm_core_rust.
+# The Rust realization of the LLM Capacities. Both wrappers are exercised by
+# the shared contractual tests in root/llm/test.
 
 [package]
 name = "llm_core_rust"

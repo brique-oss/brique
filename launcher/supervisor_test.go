@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,16 +269,17 @@ func TestSupervisorManagedEngineLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	var interrupted Status
+	// An engine that loses its supervisor stops with a failure code (review G-07): it was not asked to stop.
+	var lost Status
 	for time.Now().Before(deadline) {
-		interrupted, err = supervisor.Status(context.Background(), "managed")
-		if err == nil && interrupted.State == StateInterrupted {
+		lost, err = supervisor.Status(context.Background(), "managed")
+		if err == nil && lost.State == StateFailed {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if interrupted.State != StateInterrupted || interrupted.PID != 0 {
-		t.Fatalf("engine survived supervisor lifetime loss: %#v, %v", interrupted, err)
+	if lost.State != StateFailed || lost.PID != 0 || !strings.Contains(lost.Error, "exit status 1") {
+		t.Fatalf("engine survived supervisor lifetime loss: %#v, %v", lost, err)
 	}
 	if _, err := localruntime.LoadDescriptor(runtimeDirectory, key); err == nil {
 		t.Fatal("descriptor remained after supervisor lifetime loss")
@@ -568,5 +571,30 @@ func TestSupervisorShowsAnAlreadyRunningEngineAsActive(t *testing.T) {
 	gone, err := other.Status(context.Background(), "managed")
 	if err != nil || gone.State != StateStopped {
 		t.Fatalf("status after the engine is gone = %#v, %v", gone, err)
+	}
+}
+
+func TestInstancesStopInParallel(t *testing.T) {
+	var active, maximum atomic.Int32
+	err := stopInParallel([]string{"a", "b", "c"}, func(alias string) error {
+		current := active.Add(1)
+		for {
+			seen := maximum.Load()
+			if current <= seen || maximum.CompareAndSwap(seen, current) {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		active.Add(-1)
+		if alias == "b" {
+			return errors.New("b required a forced stop")
+		}
+		return nil
+	})
+	if maximum.Load() != 3 {
+		t.Fatalf("at most %d instances stopped at once, want 3", maximum.Load())
+	}
+	if err == nil || !strings.Contains(err.Error(), "b required a forced stop") {
+		t.Fatalf("stop error = %v", err)
 	}
 }

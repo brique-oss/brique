@@ -68,13 +68,20 @@ def check_need(value: Any) -> Dict[str, Any]:
 def check_candidate(candidate: Any) -> Dict[str, Any]:
     """The candidate, validated against requirement_candidate (sections #validate of requirement.emit). Structural only: never a proof that
     the need is real."""
+    # /root/agentic/requirement/requirement.candidate.validate
+    # <brique:section id="#structure">
     if not isinstance(candidate, dict):
         raise InvalidRequest("candidate is required: a requirement_candidate object")
     missing = [k for k in ("id", "context", "evocation", "description", "requirement", "semantic") if k not in candidate]
     if missing:
         raise InvalidRequest("candidate is missing " + ", ".join(missing), details={"missing": missing})
+    # /root/agentic/requirement/requirement.candidate.validate
+    # <brique:section id="#identity">
     if not memory.valid_name(candidate["id"]):
         raise InvalidRequest("candidate.id is not a valid Brique name: lowercase letters, digits, '.', '_' and '-'", details={"id": candidate["id"]})
+    # /root/agentic/requirement/requirement.candidate.validate
+    # <brique:section id="#context">
+    # The Context is resolved by edit.create in the Capacity.
     if not memory.valid_context(candidate["context"]):
         raise InvalidRequest("candidate.context must be an absolute canonical Context path (/root/...)", details={"context": candidate["context"]})
     for key in ("evocation", "description"):
@@ -83,10 +90,14 @@ def check_candidate(candidate: Any) -> Dict[str, Any]:
     if "\n" in candidate["evocation"] or len(candidate["evocation"]) > MAX_EVOCATION:
         raise InvalidRequest(f"candidate.evocation is one short line (at most {MAX_EVOCATION} characters)")
     need = check_need(candidate["requirement"])
+    # /root/agentic/requirement/requirement.candidate.validate
+    # <brique:section id="#associations">
     associations = candidate.get("associations") or []
     if not isinstance(associations, list):
         raise InvalidRequest("candidate.associations must be a list of element_ref")
     refs = [memory.check_ref(a, ELEMENT_KINDS, "an association") for a in associations]
+    # /root/agentic/requirement/requirement.candidate.validate
+    # <brique:section id="#semantic">
     if not isinstance(candidate["semantic"], dict):
         raise InvalidRequest("candidate.semantic must be an object of nested meanings")
     memory._check_semantic(candidate["semantic"], "semantic")
@@ -153,7 +164,7 @@ async def reflexive(port, ctx_id: str, cap: str, params: Dict[str, Any]) -> Dict
     try:
         return await port.call_capacity(f"{ctx_id}/{cap}", params, to_type="reflexive")
     except AgenticError as exc:
-        if exc.reason in UNREACHABLE or exc.code == "unavailable" and "unreachable" in exc.message:
+        if exc.reason in UNREACHABLE:          # the reason decides, never the words of the message (review X3-10)
             raise NotFound("the Context of the Requirement is not a Context of the instance", details={"context": ctx_id}) from exc
         raise
 

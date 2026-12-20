@@ -6,7 +6,7 @@ from .scenarios_base import SKIP, SKIP_REASON, Scenario, say
 
 
 def slow(ref, gate, value=None):
-    return {"id": ref, "target_capacity": "/root/agentic/test/test.slow", "parameters": {"gate": gate, "value": value or gate}, "await_response": True}
+    return {"id": ref, "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow", "parameters": {"gate": gate, "value": value or gate}, "await_response": True}
 
 
 def expect(*refs):
@@ -59,7 +59,7 @@ class S05FirstSuccessWithError(Scenario):
         await d.reset_world([
             {"when": {"continuity": cid, "stimulus": "none"},
              "then": {"output": {"wait_group": {"condition": "first_success", "expected": expect("f_{{call}}")},
-                                 "intentions": [{"id": "f_{{call}}", "target_capacity": "/root/agentic/test/test.fail",
+                                 "intentions": [{"id": "f_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.fail",
                                                  "parameters": {"message": "boom"}, "await_response": True}]}}},
             {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("it failed")}},
         ])

@@ -7,7 +7,12 @@
     "ctx_name": "mcp",
     "ctx_version": "1",
     "engine_config": {
+        "matter": {
+          "max_handlers": 128
+        },
       "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "config": {
@@ -72,6 +77,7 @@
         ]
       },
       "execution": {
+        "max_concurrent_jobs": 128,
         "wrappers": [
           {
             "build": {
@@ -98,12 +104,14 @@
               ],
               "env": {
                 "BRIQUE_WRAPPER_NAME": "mcp_server_go",
-                "BRIQUE_MCP_SDK_ADDR": "127.0.0.1:18210"
+                "BRIQUE_MCP_SDK_ADDR": "127.0.0.1:18210",
+                "BRIQUE_MCP_AUTH": "optional"
               },
               "log": {
                 "enabled": false
               },
-              "shell": false
+              "shell": false,
+              "store": true
             },
             "stop_timeout_ms": 500,
             "wrapper_name": "mcp_server_go"
@@ -135,12 +143,14 @@
                 "BRIQUE_MCP_ADDR": "127.0.0.1:18201",
                 "BRIQUE_MCP_RESPONSE_CAP": "mcp.reader.response",
                 "BRIQUE_WRAPPER_NAME": "mcp_reader",
-                "BRIQUE_MCP_SDK_ADDR": "127.0.0.1:18211"
+                "BRIQUE_MCP_SDK_ADDR": "127.0.0.1:18211",
+                "BRIQUE_MCP_AUTH": "optional"
               },
               "log": {
                 "enabled": false
               },
-              "shell": false
+              "shell": false,
+              "store": true
             },
             "stop_timeout_ms": 500,
             "wrapper_name": "mcp_reader"
@@ -188,7 +198,10 @@
           }
         ]
       },
-      "reflexive": {},
+      "reflexive": {
+        "max_handlers": 32,
+        "inbox_capacity": 16
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

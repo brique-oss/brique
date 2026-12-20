@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -310,6 +311,192 @@ inline std::vector<std::string> array_items(const std::string& raw) {
         if (pos < raw.size() && raw[pos] == ',') ++pos;
     }
     return out;
+}
+
+// valid_utf8 reports whether text is well-formed UTF-8: no overlong form, no surrogate, nothing above U+10FFFF.
+inline bool valid_utf8(const std::string& text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        std::size_t extra = 0;
+        unsigned long code = 0, minimum = 0;
+        if (c < 0x80) { ++i; continue; }
+        if ((c & 0xE0) == 0xC0) { extra = 1; code = c & 0x1F; minimum = 0x80; }
+        else if ((c & 0xF0) == 0xE0) { extra = 2; code = c & 0x0F; minimum = 0x800; }
+        else if ((c & 0xF8) == 0xF0) { extra = 3; code = c & 0x07; minimum = 0x10000; }
+        else return false;
+        if (i + extra >= text.size()) return false;            // the sequence is cut short
+        for (std::size_t k = 1; k <= extra; ++k) {
+            const unsigned char next = static_cast<unsigned char>(text[i + k]);
+            if ((next & 0xC0) != 0x80) return false;
+            code = (code << 6) | (next & 0x3F);
+        }
+        if (code < minimum || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return false;
+        i += extra + 1;
+    }
+    return true;
+}
+
+namespace detail {
+
+inline bool valid_value(const std::string& raw, std::size_t& pos, int depth);
+
+inline bool valid_string(const std::string& raw, std::size_t& pos) {
+    if (pos >= raw.size() || raw[pos] != '"') return false;
+    ++pos;
+    while (pos < raw.size()) {
+        const unsigned char c = static_cast<unsigned char>(raw[pos]);
+        if (c == '"') { ++pos; return true; }
+        if (c < 0x20) return false;
+        if (c == '\\') {
+            ++pos;
+            if (pos >= raw.size()) return false;
+            const char escape = raw[pos];
+            if (escape == 'u') {
+                for (std::size_t k = 1; k <= 4; ++k) {
+                    if (pos + k >= raw.size() || std::isxdigit(static_cast<unsigned char>(raw[pos + k])) == 0) return false;
+                }
+                pos += 5;
+                continue;
+            }
+            if (std::string("\"\\/bfnrt").find(escape) == std::string::npos) return false;
+        }
+        ++pos;
+    }
+    return false;
+}
+
+inline bool valid_digits(const std::string& raw, std::size_t& pos) {
+    const std::size_t start = pos;
+    while (pos < raw.size() && std::isdigit(static_cast<unsigned char>(raw[pos])) != 0) ++pos;
+    return pos > start;
+}
+
+inline bool valid_number(const std::string& raw, std::size_t& pos) {
+    if (pos < raw.size() && raw[pos] == '-') ++pos;
+    if (pos < raw.size() && raw[pos] == '0') ++pos;
+    else if (!valid_digits(raw, pos)) return false;
+    if (pos < raw.size() && raw[pos] == '.') { ++pos; if (!valid_digits(raw, pos)) return false; }
+    if (pos < raw.size() && (raw[pos] == 'e' || raw[pos] == 'E')) {
+        ++pos;
+        if (pos < raw.size() && (raw[pos] == '+' || raw[pos] == '-')) ++pos;
+        if (!valid_digits(raw, pos)) return false;
+    }
+    return true;
+}
+
+inline bool valid_value(const std::string& raw, std::size_t& pos, int depth) {
+    if (depth > 512) return false;
+    pos = skip_ws(raw, pos);
+    if (pos >= raw.size()) return false;
+    const char c = raw[pos];
+    if (c == '{' || c == '[') {
+        const char close = c == '{' ? '}' : ']';
+        pos = skip_ws(raw, pos + 1);
+        if (pos < raw.size() && raw[pos] == close) { ++pos; return true; }
+        while (true) {
+            if (c == '{') {
+                pos = skip_ws(raw, pos);
+                if (!valid_string(raw, pos)) return false;
+                pos = skip_ws(raw, pos);
+                if (pos >= raw.size() || raw[pos] != ':') return false;
+                ++pos;
+            }
+            if (!valid_value(raw, pos, depth + 1)) return false;
+            pos = skip_ws(raw, pos);
+            if (pos >= raw.size()) return false;
+            if (raw[pos] == close) { ++pos; return true; }
+            if (raw[pos] != ',') return false;
+            ++pos;
+        }
+    }
+    if (c == '"') return valid_string(raw, pos);
+    for (const char* word : {"true", "false", "null"}) {
+        const std::string literal(word);
+        if (raw.compare(pos, literal.size(), literal) == 0) { pos += literal.size(); return true; }
+    }
+    return valid_number(raw, pos);
+}
+
+}  // namespace detail
+
+// valid reports whether raw is exactly one JSON text (RFC 8259), whitespace around it allowed.
+inline bool valid(const std::string& raw) {
+    std::size_t pos = 0;
+    if (!detail::valid_value(raw, pos, 0)) return false;
+    return skip_ws(raw, pos) == raw.size();
+}
+
+namespace detail {
+
+inline std::size_t utf8_length(unsigned long code) { return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4; }
+
+// string_size walks the string literal at raw[pos] (its opening quote) and returns the size of its content in the reference
+// serialization (escaped: true) or as decoded UTF-8 text (escaped: false); pos ends after the closing quote.
+inline std::size_t string_size(const std::string& raw, std::size_t& pos, bool escaped) {
+    std::size_t size = 0;
+    ++pos;
+    const auto code_size = [&](unsigned long code) -> std::size_t {
+        if (!escaped) return utf8_length(code);
+        if (code == '"' || code == '\\' || code == '\b' || code == '\f' || code == '\n' || code == '\r' || code == '\t') return 2;
+        if (code < 0x20) return 6;
+        return utf8_length(code);
+    };
+    while (pos < raw.size() && raw[pos] != '"') {
+        const unsigned char c = static_cast<unsigned char>(raw[pos]);
+        if (c != '\\') {
+            size += c < 0x20 ? code_size(c) : 1;   // a byte of UTF-8 text stays as it is
+            ++pos;
+            continue;
+        }
+        if (pos + 1 >= raw.size()) break;
+        const char e = raw[pos + 1];
+        if (e != 'u') {
+            const unsigned long code = e == 'b' ? '\b' : e == 'f' ? '\f' : e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : static_cast<unsigned char>(e);
+            size += code_size(code);
+            pos += 2;
+            continue;
+        }
+        unsigned long code = std::strtoul(raw.substr(pos + 2, 4).c_str(), nullptr, 16);
+        pos += 6;
+        if (code >= 0xD800 && code <= 0xDBFF && pos + 5 < raw.size() && raw[pos] == '\\' && raw[pos + 1] == 'u') {
+            const unsigned long low = std::strtoul(raw.substr(pos + 2, 4).c_str(), nullptr, 16);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                pos += 6;
+            }
+        }
+        size += code_size(code);
+    }
+    if (pos < raw.size()) ++pos;
+    return size;
+}
+
+}  // namespace detail
+
+// encoded_size is the size of a JSON text in the reference serialization every runtime measures its 64 KiB inline limit on
+// (Wrapper.md section 17.3): compact JSON in UTF-8, without ASCII or HTML escaping, a string escaping only the quote, the
+// backslash and the control characters (\b \f \n \r \t in two bytes, the others as \u00XX). Whitespace outside strings and
+// escapes the author chose (中, \/) do not count.
+inline std::size_t encoded_size(const std::string& raw) {
+    std::size_t size = 0;
+    for (std::size_t pos = 0; pos < raw.size();) {
+        const unsigned char c = static_cast<unsigned char>(raw[pos]);
+        if (c == '"') {
+            size += 2 + detail::string_size(raw, pos, true);
+        } else {
+            if (std::isspace(c) == 0) ++size;
+            ++pos;
+        }
+    }
+    return size;
+}
+
+// text_size is the size of a JSON string as text: its decoded UTF-8 bytes, which is how every runtime measures a text value.
+inline std::size_t text_size(const std::string& raw) {
+    std::size_t pos = skip_ws(raw, 0);
+    if (pos >= raw.size() || raw[pos] != '"') return encoded_size(raw);
+    return detail::string_size(raw, pos, false);
 }
 
 }  // namespace wrapper::json

@@ -44,6 +44,7 @@ Usage :
   brique-launcher deployment backup checkpoint <deployment-directory>
   brique-launcher deployment backup create <deployment-directory> <backup-directory> <runtime-manifest> <publication-id>
   brique-launcher deployment backup restore <backup> <new-directory> <runtime-manifest> <image-reference> <source-checkpoint> --source-stopped
+  brique-launcher deployment retention <deployment-directory> <backup-directory>
   brique-launcher [--data-dir <directory>] instance add --alias <name> --root <root> (--runtime <directory> | --engine <binary>) [--publication <directory>] [--security-dir <directory>] [--supervision managed|external] [--autostart]
   brique-launcher [--data-dir <directory>] instance list [--json]
   brique-launcher [--data-dir <directory>] instance show <alias> [--json]

@@ -27,6 +27,11 @@ import { BriqueEditorSpace } from "./spaces/BriqueEditorSpace.js";
 import { HostBridgeProvider } from "./HostBridge/context.js";
 import { ThemeProvider } from "./spaces/Theme/ThemeProvider.js";
 import type { ConnectionState, EditorHostBridge } from "./types.js";
+import {
+  INITIAL_CONNECTION_TRACK,
+  trackConnection,
+  type ConnectionTrack,
+} from "./React_Substrate_Adapter/connectionModel.js";
 
 export type BriqueEditorRootProps = {
   pulse?: PulseRuntime;
@@ -64,12 +69,12 @@ export function BriqueEditorRoot({
     return () => substrate.teardown();
   }, [substrate]);
 
-  const [connectionState, setConnectionState] =
-    useState<ConnectionState>("disconnected");
+  const [connectionTrack, setConnectionTrack] =
+    useState<ConnectionTrack>(INITIAL_CONNECTION_TRACK);
 
   useEffect(() => {
     return pulse.subscribeToConnectionState((state) => {
-      setConnectionState(state === "connected" ? "connected" : "disconnected");
+      setConnectionTrack((previous) => trackConnection(previous, editorConnectionState(state)));
     });
   }, [pulse]);
 
@@ -77,7 +82,8 @@ export function BriqueEditorRoot({
     <PulseProvider pulse={pulse}>
       <BriqueSubstrateProvider
         substrate={substrate}
-        pulseConnectionState={connectionState}
+        connectionTrack={connectionTrack}
+        takeBackControl={() => pulse.reconnect()}
       >
         <HostBridgeProvider hostBridge={hostBridge} contextPath={contextPath}>
           <ThemeProvider>
@@ -87,6 +93,11 @@ export function BriqueEditorRoot({
       </BriqueSubstrateProvider>
     </PulseProvider>
   );
+}
+
+function editorConnectionState(state: string): ConnectionState {
+  if (state === "connected" || state === "replaced") return state;
+  return "disconnected";
 }
 
 function resolveTransportUrl(): string {

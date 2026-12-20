@@ -173,10 +173,10 @@ func (ui *WebUI) startPublish(instance Instance, force bool) error {
 	ui.workspaceMu.Lock()
 	defer ui.workspaceMu.Unlock()
 	if ui.workspaces[instance.Alias].State == "running" {
-		return errors.New("wait for the VS Code workspace to finish opening")
+		return inProgress("wait for the VS Code workspace to finish opening")
 	}
 	if !ui.publisher.begin(instance.Alias) {
-		return errors.New("a publication is already running for this instance")
+		return inProgress("a publication is already running for this instance")
 	}
 	go ui.runPublish(instance, tools)
 	return nil
@@ -439,18 +439,48 @@ func lastBytes(value string, limit int) string {
 	return value
 }
 
-// useRuntime switches an instance that runs from a bare engine to the runtime package the setup
-// built, which an instance needs to serve a web page or to carry the browser extension's native host.
-// A running engine owned by the launcher is stopped for the change and started again.
+// bundledRuntimeID is the runtime_id of the runtime package this Launcher carries, or "" when it carries none or
+// its manifest cannot be read. The package does not change while the Launcher runs, so it is read once.
+func (ui *WebUI) bundledRuntimeID() string {
+	ui.bundledRuntime.once.Do(func() {
+		if ui.options.Creation.runtime == "" {
+			return
+		}
+		if manifest, err := readRuntimeManifest(ui.options.Creation.runtime); err == nil {
+			ui.bundledRuntime.id = manifest.RuntimeID
+		}
+	})
+	return ui.bundledRuntime.id
+}
+
+// runtimeUpdateAvailable says whether the Launcher can move a local instance to the runtime package it carries: the
+// instance runs from a bare engine or from another package. Runtime identities carry no order (two builds of one
+// commit share their dates), so another package is offered, not judged older; in practice the Launcher carries the
+// latest build. A prepared instance is excluded: its deployment manages its runtime.
+func (ui *WebUI) runtimeUpdateAvailable(instance Instance) bool {
+	bundled := ui.bundledRuntimeID()
+	if instance.Prepared != nil || bundled == "" {
+		return false
+	}
+	return instance.RuntimePath == "" || instance.RuntimeID != bundled
+}
+
+// useRuntime moves an instance to the runtime package this Launcher carries: from a bare engine (an instance needs a
+// package to serve a web page or to carry the browser extension's native host) or from another package, such as
+// the one an earlier Launcher carried. A running engine owned by the launcher is stopped for the change and started
+// again. The caller holds the instance's engine lock.
 func (ui *WebUI) useRuntime(alias string) error {
 	instance, err := ui.options.Store.Get(alias)
 	if err != nil {
 		return err
 	}
-	if instance.RuntimePath != "" {
-		return nil
+	if instance.Prepared != nil {
+		return errors.New("a prepared instance gets its runtime from its deployment")
 	}
-	if ui.options.Creation.runtime == "" {
+	if !ui.runtimeUpdateAvailable(instance) {
+		if instance.RuntimePath != "" {
+			return nil
+		}
 		return errors.New("no runtime package: run npm run setup")
 	}
 	wasRunning, err := ui.stopForPublication(alias)

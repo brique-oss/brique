@@ -17,6 +17,8 @@
 package execution
 
 import (
+	"time"
+
 	"brique_engine/engine/configuration"
 	"brique_engine/engine/shared"
 )
@@ -43,7 +45,7 @@ const capacityDirName = shared.ContextDirCapacity
 type ExecutionCfg struct {
 	Wrappers               []WrapperRuntimeCfg
 	CtxRegistry            CtxRegistry
-	DefaultInvokeTimeoutMs int // 0 => use built-in default (30s)
+	DefaultInvokeTimeoutMs int // silence budget of a DSL step; 0 => built-in default (10 s)
 
 	// MaxConcurrentJobs bounds simultaneous user jobs. Parsed value: absent or
 	// 0 => defaultMaxConcurrentJobs; negative => unlimited.
@@ -113,6 +115,9 @@ type RunCfg struct {
 	// Store asks for a private directory of the wrapper under the machine's protected directory,
 	// outside the instance, for state that changes at runtime (execution_wrapper_store.go).
 	Store bool
+	// InheritEnv names the variables of the engine's environment the wrapper is also given, beyond the minimal
+	// environment every wrapper gets (execution_wrapper_env.go): a name, a prefix ending with "*", or "*" for all.
+	InheritEnv []string
 }
 
 // WrapperSecretNeed is one secret a wrapper declares it needs: the name of the secret the machine
@@ -321,6 +326,13 @@ func ParseExecutionCfg(engineCfg map[string]any) ExecutionCfg {
 				if store, ok := rm[configuration.KeyWrpStore].(bool); ok {
 					r.Store = store
 				}
+				// Kept as written, an entry that is not a string included, so that the launch refuses it by name.
+				if inherit, ok := rm[configuration.KeyWrpInheritEnv].([]any); ok {
+					for _, item := range inherit {
+						name, _ := item.(string) // not a string: kept empty, refused at launch
+						r.InheritEnv = append(r.InheritEnv, name)
+					}
+				}
 				w.Run = r
 			}
 			wr = append(wr, w)
@@ -329,4 +341,17 @@ func ParseExecutionCfg(engineCfg map[string]any) ExecutionCfg {
 	}
 
 	return cfg
+}
+
+// maxWrapperStopGrace is the time a wrapper has to exit after wrapper_stop before it is killed (engine/README.md,
+// "Stopping"): its stop_timeout_ms when shorter, never more, so the engine stops within its own budget.
+const maxWrapperStopGrace = 3 * time.Second
+
+// stopGrace is how long the engine waits for the wrapper to exit after wrapper_stop before it kills it.
+func (w WrapperRuntimeCfg) stopGrace() time.Duration {
+	grace := time.Duration(w.StopTimeoutMs) * time.Millisecond
+	if grace <= 0 || grace > maxWrapperStopGrace {
+		return maxWrapperStopGrace
+	}
+	return grace
 }

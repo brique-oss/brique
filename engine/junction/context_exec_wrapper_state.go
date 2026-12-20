@@ -57,7 +57,10 @@ type WrapperState struct {
 	Ready    bool
 	ReadyAt  time.Time
 	ReadyErr error
-	readyCh  chan struct{}
+	// ReadyFailedAt is when ReadyErr was recorded: a failure ends with the launch that caused it, and a later call
+	// starts the wrapper again (engine/execution, readinessRetryDue).
+	ReadyFailedAt time.Time
+	readyCh       chan struct{}
 
 	// in-flight guards
 	building bool
@@ -65,6 +68,16 @@ type WrapperState struct {
 
 	// Stop tracking
 	StopRequestedAt time.Time
+}
+
+// FailReadiness records why the current launch did not become ready. With keepFirst, a cause already recorded
+// stays. The caller holds the lock.
+func (s *WrapperState) FailReadiness(err error, keepFirst bool) {
+	if err == nil || (keepFirst && s.ReadyErr != nil) {
+		return
+	}
+	s.ReadyErr = err
+	s.ReadyFailedAt = time.Now()
 }
 
 // Lock

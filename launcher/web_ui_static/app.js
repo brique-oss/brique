@@ -7,7 +7,7 @@ import { helpFor, renderHelp } from "./help.js";
 
 // ---- State
 
-const state = { view: "home", selected: null, tab: "Overview", stopped: false };
+const state = { view: "home", selected: null, tab: "Overview", stopped: false, starting: false };
 let listing = { instances: [], remotes: [], create: {}, supervisor_up: false, publish_tools: {} };
 const ui = new Map();            // alias -> per-instance view state (feedback, logs, models, security, deployment)
 const per = (alias) => { if (!ui.has(alias)) ui.set(alias, {}); return ui.get(alias); };
@@ -38,7 +38,7 @@ function feedback(alias, text, error = false) {
 
 function instanceRow(item) {
   const selected = state.view === "instance" && state.selected === item.alias;
-  return `<button class="instance-row ${selected ? "selected" : ""}" data-instance="${esc(item.alias)}" aria-current="${selected}"><span class="instance-info"><span class="instance-name">${esc(item.alias)}</span><span class="instance-status"><span class="dot ${running(item) ? "running" : ""}"></span>${esc(label(item))}${running(item) && !item.owned ? " · external" : ""}</span></span><span class="chevron">${icon("chevron", 16)}</span></button>`;
+  return `<button class="instance-row ${selected ? "selected" : ""}" data-instance="${esc(item.alias)}" aria-current="${selected}"><span class="instance-info"><span class="instance-name">${esc(item.alias)}</span><span class="instance-status"><span class="dot ${running(item) ? "running" : ""}"></span>${esc(label(item))}${running(item) && !item.owned ? " · external" : ""}${item.runtime_update ? " · runtime update" : ""}</span></span><span class="chevron">${icon("chevron", 16)}</span></button>`;
 }
 
 function renderNavigation() {
@@ -53,7 +53,16 @@ function renderNavigation() {
   const up = listing.supervisor_up && !state.stopped;
   status.classList.toggle("stopped", !up);
   status.innerHTML = `<span class="dot ${up ? "running" : ""}"></span>Supervisor ${state.stopped ? "shutting down" : up ? "running" : "unavailable"}`;
-  document.getElementById("supervisor-toggle").hidden = !up;
+  // The page cannot start a stopped supervisor: only the desktop application can, so it offers Start there.
+  const toggle = document.getElementById("supervisor-toggle");
+  const start = !up && !!window.briqueDesktop;
+  toggle.hidden = !up && !start;
+  toggle.disabled = state.starting;
+  const label = start ? (state.starting ? "Starting supervisor…" : "Start supervisor") : "Stop supervisor";
+  if (toggle.dataset.label !== label) {
+    toggle.dataset.label = label;
+    toggle.innerHTML = `<svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#${start ? "play" : "stop"}"/></svg>${label}`;
+  }
 }
 
 // ---- Overview (A4, D1, D2)
@@ -121,7 +130,7 @@ function localOverview(i) {
   const tools = listing.publish_tools || {};
   return `<div class="overview"><div class="ov-command"><div class="ov-tools ov-access-tools"><span class="ov-tool-label">Open instance</span><div class="ov-launch">${action("Web UI", "web", "globe", webDisabled, false, noExtension ? 'title="No browser extension is associated with this instance"' : !published ? 'title="Publish the Web UI first"' : "")}${editorButtons}</div></div><div class="ov-tools ov-runtime-tools"><span class="ov-tool-label">Engine controls</span><div class="ov-transport">${action(f.ready ? "Stop" : "Start", f.ready ? "stop" : "start", f.ready ? "stop" : "play", f.blocked)}<button class="btn ov-icon-action" data-operation="restart" title="Restart engine" aria-label="Restart engine" ${f.blocked || !f.ready ? "disabled" : ""}>${icon("refresh", 17)}</button></div><button class="btn ov-log-action" data-operation="logs" title="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-label="${s.logsOpen ? "Hide logs" : "Show logs"}" aria-pressed="${!!s.logsOpen}">${icon("file", 16)} Logs</button></div>${noExtension ? `<p class="ov-web-note">No browser extension is associated with this instance, so its Web UI cannot be opened. <button class="link-button" data-action="extension">Associate one in Browser extension</button></p>` : ""}</div>
  ${workspaceLine}
- <div class="ov-grid"><section class="ov-panel ov-engine">${heading("Engine", "Local execution", "green")}<div class="ov-metric">${chip(label(i), f.ready ? "on" : i.state === "failed" ? "alert" : "")}<span class="ov-caption">${f.foreign ? "Started outside the Launcher" : f.ready ? "Launcher managed" : esc(i.error || "")}</span></div><div class="ov-bottom"><label class="inline-check"><input type="checkbox" data-autostart ${i.autostart ? "checked" : ""}>Start automatically</label></div></section>
+ <div class="ov-grid"><section class="ov-panel ov-engine">${heading("Engine", "Local execution", "green")}<div class="ov-metric">${chip(label(i), f.ready ? "on" : i.state === "failed" ? "alert" : "")}<span class="ov-caption">${f.foreign ? "Started outside the Launcher" : f.ready ? "Launcher managed" : esc(i.error || "")}</span></div>${i.runtime_update ? `<div class="ov-alert">${i.runtime_path ? "This instance runs from another runtime than the one this Launcher carries, usually an older build." : "This instance runs from a bare engine, without the runtime this Launcher carries."} Update it to run this Launcher's engine.</div>` : ""}<div class="ov-bottom"><label class="inline-check"><input type="checkbox" data-autostart ${i.autostart ? "checked" : ""}>Start automatically</label>${i.runtime_update ? action("Update runtime", "use-runtime", "refresh", !f.up || f.busy || f.foreign || f.opening || f.publishing, true, 'style="margin-left:auto"') : ""}</div></section>
  <section class="ov-panel ov-web">${heading("Web publication", "Browser access", "blue")}<div class="ov-metric">${chip(pub.text, pub.kind)}</div>${pub.detail ? `<div class="ov-alert">${esc(pub.detail)}${i.publication === "obsolete" && (i.changed_interfaces || []).length ? `<ul>${i.changed_interfaces.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>` : ""}<div class="ov-bottom">${action(published ? "Republish" : "Publish", "publish", "refresh", !f.up || f.publishing || f.opening || !tools.available, pub.kind === "alert", tools.available ? "" : `title="${esc(tools.reason || "")}"`)}</div></section>
  <section class="ov-mcp"><div class="ov-group-title heading-accent yellow"><div><h2>MCP interfaces</h2><p>Reader and Architect access</p></div></div><div class="ov-profiles">${mcpBody}</div></section>
  <section class="ov-info">${heading("Instance information", "Local configuration", "orange")}<dl class="ov-facts"><div><dt>Location</dt><dd>${i.prepared ? "Prepared" : "Local"}</dd></div><div><dt>Root folder</dt><dd>${esc(i.root_path)}</dd></div><div><dt>Runtime</dt><dd>${esc(i.runtime_path || i.engine_path || "Default runtime")}</dd></div></dl>${instanceAliasControls(i, f, s)}</section>
@@ -135,7 +144,7 @@ async function refreshMcp(alias) {
   if (known?.pending || (known?.states && !known.stale && Date.now() - known.at < 10000 && !known.states.some((p) => p.state === "starting"))) return;
   mcp.set(alias, { ...known, pending: true });
   try { mcp.set(alias, { states: await api(instancePath(alias, "mcp")), at: Date.now() }); }
-  catch (error) { mcp.set(alias, error.status === 409 && known?.states ? { ...known, stale: true, pending: false } : { error: error.message, at: Date.now() }); }
+  catch (error) { mcp.set(alias, error.code === "in_progress" && known?.states ? { ...known, stale: true, pending: false } : { error: error.message, at: Date.now() }); }
   render(false);
 }
 
@@ -209,6 +218,12 @@ async function operate(op) {
       await api(path("publish"), "POST", { force: unchanged });
       return feedback(i.alias, "Publication started.");
     }
+    if (op === "use-runtime") {
+      if (running(i) && !confirm("The instance will be stopped and restarted to update its runtime. Continue?")) return;
+      feedback(i.alias, "Updating the runtime…");
+      await api(path("use-runtime"), "POST", {});
+      return feedback(i.alias, "Runtime updated.");
+    }
     if (op === "web") {
       if (i.web_url && !i.browser) { window.open(i.web_url, "_blank", "noopener"); return; }
       feedback(i.alias, "Starting the instance and opening its Web UI…");
@@ -273,7 +288,33 @@ async function changeInstanceAlias(instance, newAlias) {
 
 const LEVELS = ["fast", "standard", "deep"];
 const LEVEL_NAMES = { fast: "Fast", standard: "Standard", deep: "Deep" };
-const PROTOCOLS = [["anthropic", "Anthropic Messages"], ["openai-responses", "OpenAI Responses"], ["openai-chat", "OpenAI-compatible Chat"]];
+const PROTOCOLS = [
+  ["anthropic", "Anthropic Messages", "/messages"],
+  ["openai-responses", "OpenAI Responses", "/responses"],
+  ["openai-chat", "OpenAI-compatible Chat", "/chat/completions"],
+];
+
+// Both LLM wrappers append the protocol path to the configured base URL.
+function inferenceEndpoint(protocol, baseURL) {
+  const suffix = PROTOCOLS.find(([id]) => id === protocol)?.[2];
+  const base = baseURL.trim();
+  if (!suffix || !base) return "Enter a Base URL and select a protocol";
+  try {
+    const url = new URL(base);
+    if (!/^https?:\/\//.test(base) || /[?#\\\s]/.test(base) || !url.hostname || url.username || url.password) {
+      return "Enter a valid Base URL";
+    }
+  } catch { return "Enter a valid Base URL"; }
+  return base.replace(/\/+$/, "") + suffix;
+}
+
+function refreshInferenceEndpoint(root) {
+  const output = root.querySelector("[data-model-inference-endpoint]");
+  if (!output) return;
+  const protocol = root.querySelector('[data-model-connection="protocol"]').value;
+  const base = root.querySelector('[data-model-connection="base_url"]').value;
+  output.textContent = inferenceEndpoint(protocol, base);
+}
 let catalog = [], catalogStatus = "idle", catalogText = "";
 const catalogModels = new Map();  // provider -> Promise<models> | models
 let popup = null;
@@ -371,7 +412,7 @@ function providerHeader(i, m) {
   const [text, cls] = keyStatus(m, id);
   const stored = ["stored", "unauthorized"].includes(m.credentials[id]?.state);
   const connectionBody = connection
-    ? `<details class="model-connection-details" ${!connection.protocol || !connection.base_url ? "open" : ""}><summary class="note">Connection · ${esc(PROTOCOLS.find(([p]) => p === connection.protocol)?.[1] || "protocol to choose")} · ${esc(connection.base_url || "base URL to enter")}</summary><div class="model-connection"><label class="field">API protocol<select data-model-connection="protocol">${opts([["", "Select protocol"], ...PROTOCOLS], connection.protocol)}</select></label><label class="field">Base URL<input data-model-connection="base_url" value="${esc(connection.base_url)}" placeholder="https://api.example.com/v1" autocomplete="off"></label><label class="field">Authentication<select data-model-connection="authentication">${opts([["api_key", "API key"], ["none", "None (local or open endpoint)"]], connection.authentication)}</select></label></div><p class="note">${connection.base_url ? "" : `Base URL not in the catalog: find it in the provider's documentation${providerEntry(id)?.doc ? " (link above)" : ""}. `}A stored key is bound to this exact base URL.</p></details>`
+    ? `<details class="model-connection-details" ${!connection.protocol || !connection.base_url ? "open" : ""}><summary class="note">Connection · ${esc(PROTOCOLS.find(([p]) => p === connection.protocol)?.[1] || "protocol to choose")} · ${esc(connection.base_url || "base URL to enter")}</summary><div class="model-connection"><label class="field">API protocol<select data-model-connection="protocol">${opts([["", "Select protocol"], ...PROTOCOLS], connection.protocol)}</select></label><label class="field">Base URL<input id="model-base-url-${esc(i.alias)}-${esc(id)}" data-model-connection="base_url" value="${esc(connection.base_url)}" placeholder="https://api.example.com/v1" autocomplete="off"></label><label class="field">Authentication<select data-model-connection="authentication">${opts([["api_key", "API key"], ["none", "None (local or open endpoint)"]], connection.authentication)}</select></label></div><p class="note">${connection.base_url ? "" : `Base URL not in the catalog: find it in the provider's documentation${providerEntry(id)?.doc ? " (link above)" : ""}. `}Include the API version or path prefix (such as /v1). A stored key is bound to this exact base URL.</p></details><p class="note model-inference-endpoint">Inference endpoint <code data-model-inference-endpoint>${esc(inferenceEndpoint(connection.protocol, connection.base_url))}</code></p>`
     : action("Configure connection", "model-connect", null, m.busy);
   const keyBar = needs
     ? `<div class="model-keybar"><div class="model-keylabel"><span>API key</span><span class="key-status ${cls}">${esc(text)}</span></div><div class="key-controls">${m.keyEdit ? `<input id="provider-key" type="password" placeholder="API key" autocomplete="off">${action("Save key", "model-key-save", "check", m.busy)}${action("Cancel", "model-key-cancel", null)}` : action(stored ? "Replace key" : "Set API key", "model-key-edit", "key") + (stored ? action("Remove key", "model-key-remove", null, m.busy) : "")}</div></div>${m.review?.provider === id ? `<div class="model-keybar"><p class="note">The key is stored. Other BriqueSec changes are pending, so its permission is not applied automatically.</p><details><summary class="note">Review security changes</summary><pre class="sec-output">${esc(m.review.output)}</pre></details>${action("Apply permissions", "model-key-apply", "check", m.busy, true)}</div>` : ""}`
@@ -512,7 +553,7 @@ async function operateModel(op, i) {
     }
     done("");
   } catch (error) {
-    if (op === "model-apply") m.conflict = error.status === 409;
+    if (op === "model-apply") m.conflict = error.code === "conflict";
     done(error.message, true);
   }
 }
@@ -552,8 +593,13 @@ async function loadKeys(alias) {
   const m = per(alias).security;
   m.keysLoading = true;
   const call = (verb) => api(securityPathFor(alias, verb), "POST", {});
-  try { [m.keys, m.identity, m.tls] = await Promise.all([call("key-status"), call("identity-info"), call("tls-state")]); m.keysError = ""; }
-  catch (error) { m.keys = null; m.keysError = error.message; }
+  // The key status stays readable when the rest is refused: a deployment whose key activation stopped before its pin
+  // was recorded shows how to finish it (review A1-02).
+  const [keys, identity, tls] = await Promise.allSettled([call("key-status"), call("identity-info"), call("tls-state")]);
+  m.keys = keys.status === "fulfilled" ? keys.value : null;
+  const refused = [keys, identity, tls].find((r) => r.status === "rejected");
+  if (refused) { m.identity = m.tls = null; m.keysError = refused.reason.message; }
+  else { m.identity = identity.value; m.tls = tls.value; m.keysError = ""; }
   m.keysLoading = false;
   render();
 }
@@ -612,7 +658,7 @@ function secEditor(i, m) {
     const one = certs.length === 1 ? certs[0] : null, day = (t) => new Date(t).toLocaleDateString();
     const details = certs.map((c) => `<dl class="deployment-checks cert-details"><div><dt>Subject</dt><dd>${esc(c.subject || "—")}</dd></div><div><dt>Names and addresses</dt><dd>${esc(c.hosts.join(", ") || "—")}</dd></div><div><dt>Valid</dt><dd>${esc(day(c.not_before))} – ${esc(day(c.not_after))}</dd></div><div><dt>SHA-256 fingerprint</dt><dd><code>${esc(c.fingerprint.match(/../g).join(":"))}</code></dd></div>${c.problem ? `<div><dt>Cannot be trusted</dt><dd class="status-alert">${esc(c.problem)}</dd></div>` : ""}</dl>`).join("");
     const blocked = !one ? "The file holds several certificates: import the remote instance's own certificate only." : one.problem ? "This certificate cannot be trusted." : "";
-    return `<form class="sec-editor" id="sec-editor" data-op="tls-trust"><strong>Verify peer certificate · ${esc(m.editor.file)}</strong>${details}<p class="note">${blocked ? `<span class="status-alert">${esc(blocked)}</span>` : "Compare this fingerprint with the one the remote operator reads on their side (Show certificate), by another channel than the file. Trust covers the transport only; it grants no Brique right."}</p><div class="action-row"><button class="btn primary" type="submit" ${blocked || m.busy ? "disabled" : ""}>Fingerprint matches · trust certificate</button><button type="button" class="btn" data-operation="sec-tls-import">Choose another file</button><button type="button" class="btn" data-operation="sec-cancel">Cancel</button></div></form>`;
+    return `<form class="sec-editor" id="sec-editor" data-op="tls-trust"><strong>Verify peer certificate · ${esc(m.editor.file)}</strong>${details}<p class="note">${blocked ? `<span class="status-alert">${esc(blocked)}</span>` : "Compare this fingerprint with the one the remote operator reads on their side (BriqueSec › HTTPS certificates, or brique-sec tls show), by another channel than the file. Trust covers the transport only; it grants no Brique right."}</p><div class="action-row"><button class="btn primary" type="submit" ${blocked || m.busy ? "disabled" : ""}>Fingerprint matches · trust certificate</button><button type="button" class="btn" data-operation="sec-tls-import">Choose another file</button><button type="button" class="btn" data-operation="sec-cancel">Cancel</button></div></form>`;
   }
   if (["destination-add", "destination-edit"].includes(m.editor.op)) {
     const peer = p.peer, editing = m.editor.op === "destination-edit";
@@ -640,7 +686,7 @@ function securityView(i) {
       const destinations = peer ? (peer.endpoints?.length ? peer.endpoints : peer.target ? [{ name: "", target: peer.target, key_ids: [] }] : []) : [];
       const grants = [...p.grants.map((g) => [g, ""]), ...(p.actors || []).flatMap((a) => a.grants.map((g) => [g, a.id]))];
       const keysBody = keyed ? (p.keys.map((k) => { const bound = peer?.endpoints?.some((e) => e.key_ids.includes(k.key_id)); return `<div class="sec-object"><div><code title="${esc(k.public_key)}">${esc(k.description ? k.description + " · " : "")}${esc(shortKey(k.public_key))}</code><p class="note">${esc(k.state === "revoked" ? "revoked" : k.not_before ? "valid from " + k.not_before : "active")}</p></div>${secRow(k.state !== "revoked" ? b("Revoke", "key-revoke:" + k.key_id, m.busy) : "", b("Remove", "key-remove:" + k.key_id, m.busy || bound))}</div>`; }).join("") || secEmpty("No public key")) : `<p class="note">${p.kind === "local" ? "Authenticated locally by the engine; keyless principal." : "Public web access; keyless principal."}</p>`;
-      const destinationsBody = destinations.map((d) => `<div class="sec-object"><div><h3>${esc(d.audience_instance_id || peer.audience_instance_id || "Remote instance not named")}</h3><div class="sec-address">${d.name ? esc(`@ext_${p.id}~${d.name}:/root`) : "Unnamed destination · edit it to give it a name"}</div><p class="note">${esc(d.target || "File exchange only")}</p><p class="note key-reference">${esc(d.key_ids?.length ? d.key_ids.map((id) => { const k = p.keys.find((x) => x.key_id === id); return k?.description || shortKey(k?.public_key || id); }).join(", ") : "All registered keys")}</p><p class="note">Local HTTPS interface: ${esc(d.interface || peer.interface || "—")}</p></div>${secRow(d.name ? b("Copy address", "copy-address:" + d.name) : "", b("Diagnose", "destination-diagnose:" + d.name, m.busy || !d.target || i.remote), b("Edit", "destination-edit:" + d.name), b("Remove", "destination-remove:" + d.name, m.busy))}</div>`).join("") || secEmpty("No remote destination");
+      const destinationsBody = destinations.map((d) => `<div class="sec-object"><div><h3>${esc(d.audience_instance_id || peer.audience_instance_id || "Remote instance not named")}</h3><div class="sec-address">${d.name ? esc(`@ext_${p.id}~${d.name}:/root`) : "Unnamed destination · edit it to give it a name"}</div><p class="note">${esc(d.target || "File exchange only")}</p><p class="note key-reference">${esc(d.key_ids?.length ? d.key_ids.map((id) => { const k = p.keys.find((x) => x.key_id === id); return k?.description || shortKey(k?.public_key || id); }).join(", ") : "All registered keys")}</p><p class="note">Local HTTPS interface: ${esc(d.interface || peer.interface || "—")}</p></div>${secRow(d.name ? b("Copy address", "copy-address:" + d.name) : "", b("Diagnose", "destination-diagnose:" + d.name, m.busy || !d.target), b("Edit", "destination-edit:" + d.name), b("Remove", "destination-remove:" + d.name, m.busy))}</div>`).join("") || secEmpty("No remote destination");
       const rightsBody = grants.map(([g, actor]) => `<div class="sec-object"><code>${esc(`${g.verb} ${g.targets.join(", ")}`)}${g.except?.length ? esc(" · except " + g.except.join(", ")) : ""}${g.as_owner ? esc(" · as " + g.as_owner) : ""}${actor ? esc(" · actor " + actor) : ""}</code>${b("Remove", `right-remove:${g.rank}:${actor}`, m.busy)}</div>`).join("") || secEmpty("No rights configured");
       detail = `<div class="sec-titlebar"><div class="ov-heading heading-accent green"><div><h3>${esc(p.id)}</h3><span class="ov-status ${p.disabled ? "" : "on"}">${p.disabled ? "○ Disabled" : "● Active"} · ${esc(p.kind)}</span></div></div>${secRow(b("Test access", "test-access"), b(p.disabled ? "Enable" : "Disable", "principal-toggle", m.busy), b("Remove principal", "principal-remove", m.busy))}</div>
       <div class="sec-metrics">${secMetric("Public keys", p.keys.length)}${secMetric("Remote destinations", destinations.length)}${secMetric("Rights", grants.length)}</div><div class="sec-grid">
@@ -666,10 +712,14 @@ function securityView(i) {
     const fact = (term, value) => `<div><dt>${term}</dt><dd>${value}</dd></div>`;
     const colons = (hex) => esc(hex.match(/../g).join(":"));
     const day = (t) => esc(new Date(t).toLocaleDateString());
-    const signing = m.keysError ? `<p class="note status-alert">${esc(m.keysError)}</p>` : !k || !id ? '<p class="note">Loading…</p>'
-      : `<div class="signing-identity"><span class="ov-status ${waiting ? "alert status-alert" : "on"}">● ${waiting ? "Installed key · not active in the engine yet" : "Public signing identity"}</span></div><dl class="deployment-checks key-facts">${fact("Instance", `<strong>${esc(id.instance_id)}</strong>`)}${fact("Key identifier", `<code>${esc(k.installed_key.id)}</code>`)}${fact("Public key", `<code>${esc(k.installed_key.public_key)}</code>`)}${fact("Algorithm", "Ed25519 signature")}${fact("Policy generation", `${esc(k.installed_generation)} installed · ${k.active_generation ? esc(k.active_generation) + " active in the engine" : "engine not running"}`)}${fact("Retained keys", k.retained?.length ? `${k.retained.length} · still verify messages signed before a rotation` : "None")}${fact("Key management", k.managed ? "This machine (policy authority key present)" : "Its deployment or offline policy authority")}${fact("Policy authority key", `<code>${esc(id.authority_key_id)}</code>`)}</dl><p class="note">A peer registers this instance with its public key: <code>principal add ${esc(id.instance_id)} --kind instance --key ${esc(k.installed_key.public_key)}</code>. No private key is displayed.</p>${secRow(b("Copy public key", "copy-signing-key"), b("Copy registration command", "copy-registration"), !i.remote && k.managed && !k.prepared ? b("Prepare replacement key", "key-prepare", m.busy) : "", !i.remote && waiting && k.managed ? b("Reload security", "key-reload", m.busy) : "")}` +
+    // A remote deployment whose latest generation signs with a key other than the one this Launcher registered, with no
+    // replacement prepared: its activation stopped before the pin was recorded; activating it again finishes it.
+    const unfinished = i.remote && k && i.fingerprint && k.installed_key.id !== i.fingerprint && !k.prepared;
+    const finish = unfinished ? `<div class="sec-object"><div><strong>Key activation not finished</strong><p class="note">The server signs with <code>${esc(k.installed_key.id)}</code>, but its deployment still pins <code>${esc(i.fingerprint)}</code>. Finishing records the new key, then starts the instance again if it was running.</p></div>${secRow(b("Finish key activation", "key-finish", m.busy))}</div>` : "";
+    const signing = m.keysError ? `<p class="note status-alert">${esc(m.keysError)}</p>${finish}` : !k || !id ? '<p class="note">Loading…</p>'
+      : `<div class="signing-identity"><span class="ov-status ${waiting ? "alert status-alert" : "on"}">● ${waiting ? "Installed key · not active in the engine yet" : "Public signing identity"}</span></div><dl class="deployment-checks key-facts">${fact("Instance", `<strong>${esc(id.instance_id)}</strong>`)}${fact("Key identifier", `<code>${esc(k.installed_key.id)}</code>`)}${fact("Public key", `<code>${esc(k.installed_key.public_key)}</code>`)}${fact("Algorithm", "Ed25519 signature")}${fact("Policy generation", `${esc(k.installed_generation)} installed · ${k.active_generation ? esc(k.active_generation) + " active in the engine" : "engine not running"}`)}${fact("Retained keys", k.retained?.length ? `${k.retained.length} · still verify messages signed before a rotation` : "None")}${fact("Key management", k.managed ? "This machine (policy authority key present)" : "Its deployment or offline policy authority")}${fact("Policy authority key", `<code>${esc(id.authority_key_id)}</code>`)}</dl><p class="note">A peer registers this instance with its public key: <code>principal add ${esc(id.instance_id)} --kind instance --key ${esc(k.installed_key.public_key)}</code>. No private key is displayed.</p>${secRow(b("Copy public key", "copy-signing-key"), b("Copy registration command", "copy-registration"), k.managed && !k.prepared ? b("Prepare replacement key", "key-prepare", m.busy) : "", !i.remote && waiting && k.managed ? b("Reload security", "key-reload", m.busy) : "")}` +
         (k.prepared ? `<div class="sec-object"><div><strong>Prepared replacement</strong><code>${esc(shortKey(k.prepared.public_key))}</code></div>${secRow(b("Copy public key", "key-copy"), b("Activate replacement", "key-activate", m.busy || waiting), b("Discard replacement", "key-discard", m.busy))}</div>` : "") +
-        (k.retained || []).map((r) => `<div class="sec-object"><div><strong>Retained key</strong><code>${esc(r.id)}</code></div>${k.managed && !i.remote ? secRow(b("Revoke retained key", "key-revoke-retained:" + r.id, m.busy || waiting)) : ""}</div>`).join("");
+        (k.retained || []).map((r) => `<div class="sec-object"><div><strong>Retained key</strong><code>${esc(r.id)}</code></div>${k.managed ? secRow(b("Revoke retained key", "key-revoke-retained:" + r.id, m.busy || waiting)) : ""}</div>`).join("");
     const own = tls?.certificate;
     const https = m.keysError ? "" : !tls ? '<p class="note">Loading…</p>'
       : own ? `<div class="signing-identity"><span class="ov-status on">● HTTPS certificate of this machine</span></div><dl class="deployment-checks key-facts">${fact("Names and addresses", esc(own.hosts.join(", ")))}${fact("Valid until", day(own.not_after))}${fact("SHA-256 fingerprint", `<code>${colons(own.fingerprint)}</code>`)}${fact("File to give to peers", `<code>${esc(own.cert_path)}</code>`)}</dl><p class="note">The private key stays on this machine.</p>` + secRow(b("Copy fingerprint", "copy-tls-fingerprint"), b("Replace certificate", "tls-create"))
@@ -710,6 +760,7 @@ async function secOperate(op, i) {
     case "copy-tls-fingerprint": return copy(m.tls.certificate.fingerprint.match(/../g).join(":"), i.alias).then(() => { m.feedback = "Fingerprint copied."; render(); });
     case "key-prepare": return run(i, "key-prepare");
     case "key-copy": return copy(m.keys.prepared.public_key, i.alias);
+    case "key-finish": return run(i, "key-activate", { key: m.keys.installed_key.id }, { confirmText: "Finish the activation of this key? The instance stops, the key is recorded as its pin, and it starts again if it was running." });
     case "key-activate": return run(i, "key-activate", { key: m.keys.prepared.id }, { confirmText: "Activate this key? Other instances must register its public key to keep exchanging messages." });
     case "key-discard": return run(i, "key-discard", { key: m.keys.prepared.id }, { confirmText: "Discard this prepared replacement and its private key?" });
     case "key-revoke-retained": return run(i, "key-revoke", { key: arg }, { confirmText: "Revoke the retained key here? Files encrypted to it may become unreadable." });
@@ -912,7 +963,9 @@ function gitPanel(entry, remote) {
   const button = (text, op, glyph, disabled = false, primary = false) => `<button class="btn ${primary ? "primary" : ""}" data-remote-git="${op}" ${busy || disabled ? "disabled" : ""}>${icon(glyph, 16)}${esc(text)}</button>`;
   const connect = git.connected ? "" : git.transport === "https"
     ? `<form id="remote-git-connect" class="creation-fields"><label>Account name<input name="username" autocomplete="off" required></label><label>Token scoped to this repository<input name="token" type="password" autocomplete="off" required></label><button class="btn primary" type="submit" ${busy ? "disabled" : ""}>${icon("key", 16)}Connect Git</button></form><p class="note">The token is written on the server for this deployment only and never shown again.</p>`
-    : `${git.public_key ? `<p class="note">Add this deploy key, with write access, to the repository on its Git host, then Publish the branch.</p><p><code>${esc(git.public_key)}</code> <button class="btn" data-copy-text="${esc(git.public_key)}">${icon("copy", 14)}Copy</button></p>` : ""}${button(git.public_key ? "Connect again" : "Connect Git", "connect", "key", false, !git.public_key)}`;
+    : git.host_keys?.length
+      ? `<p class="note status-alert">First connection to this Git host: check that its SSH host key is the one the host publishes (for GitHub, GitLab or Codeberg, in their documentation) before trusting it. It is then recorded, and a later change is refused.</p><p>${git.host_keys.map((k) => `<code>${esc(k)}</code>`).join("<br>")}</p>${button("Trust this host key", "trust-host", "check", false, true)}`
+      : `${git.public_key ? `<p class="note">Add this deploy key, with write access, to the repository on its Git host, then Publish the branch.</p><p><code>${esc(git.public_key)}</code> <button class="btn" data-copy-text="${esc(git.public_key)}">${icon("copy", 14)}Copy</button></p>` : ""}${button(git.public_key ? "Connect again" : "Connect Git", "connect", "key", false, !git.public_key)}`;
   const changes = (status.changes || []).length;
   return `<section class="ov-panel"><h2>Git</h2>
     <dl class="deployment-checks key-facts"><div><dt>Branch</dt><dd><code>${esc(git.branch)}</code></dd></div><div><dt>Repository</dt><dd><code>${esc(git.url)}</code></dd></div>
@@ -925,7 +978,10 @@ function gitPanel(entry, remote) {
 async function runRemoteGit(entry, operation, body = {}) {
   const remote = per(entry.id).remote ??= {};
   if (operation === "refresh") { remote.git = null; remote.gitError = ""; render(); return; }
+  // The host key the person checked is sent back: the server records it only if it is still the one offered.
+  if (operation === "trust-host") { body = { host_keys: (remote.git?.host_keys || []).join(",") }; operation = "connect"; }
   if (operation === "push") {
+    if (!confirm(`Push the changes made on ${entry.alias}? It is stopped while they are committed, started again, then the branch is pushed.`)) return;
     const message = prompt("Commit message for the changes made on the server:");
     if (!message || !message.trim()) return;
     body = { message: message.trim() };
@@ -989,14 +1045,17 @@ async function updateRemote(entry) {
 // Forget takes it out of the Remote list only; Remove from server also stops its containers and deletes its directory.
 async function removeRemote(entry, fromServer) {
   const question = fromServer
-    ? `Remove ${entry.alias} from ${entry.host}? Its containers are stopped and ${entry.directory} is deleted with its world, keys and data. This cannot be undone.`
+    ? `Remove ${entry.alias} from ${entry.host}? Its containers are stopped and ${entry.directory} is deleted with its world, keys and data, and with its backups (${entry.directory}/backups). Its images stay in the server's Docker. This cannot be undone.`
     : `Forget ${entry.alias}? It stays installed and running on ${entry.host}; Add remote registers it again.`;
   if (!confirm(question)) return;
-  if (fromServer && prompt(`Type the instance name (${entry.alias}) to confirm the removal.`) !== entry.alias) return;
+  // The backups hold the world, the keys and the data: keeping them moves them beside the directory, on the server.
+  const keepBackups = fromServer && confirm(`Keep the backups of ${entry.alias} on ${entry.host}? OK moves them to ${entry.directory}-backups-<date> before the removal; Cancel deletes them with the instance.`);
+  if (fromServer && prompt(`Type the instance name (${entry.alias}) to confirm the removal${keepBackups ? " (its backups are kept)" : " with its backups"}.`) !== entry.alias) return;
   const remote = per(entry.id).remote ??= {};
   remote.busy = true; remote.error = false; remote.feedback = fromServer ? "Removing it from the server…" : "Forgetting it…"; render();
   try {
-    await api(remotePath(entry.id, "remove"), "POST", { delete_from_server: fromServer });
+    const result = await api(remotePath(entry.id, "remove"), "POST", { delete_from_server: fromServer, keep_backups: keepBackups });
+    if (result?.kept_backups) alert(`The backups of ${entry.alias} are kept on ${entry.host} in ${result.kept_backups}.`);
     await refresh();
     navigate("home");
   } catch (error) { remote.error = true; remote.feedback = error.message; remote.busy = false; render(); }
@@ -1006,6 +1065,8 @@ async function operateRemote(entry, operation) {
   if (operation === "update") return updateRemote(entry);
   if (operation === "forget" || operation === "remove") return removeRemote(entry, operation === "remove");
   if (operation === "backup" || operation === "publish") return runRemoteJob(entry, operation);
+  // A start waits for the containers, the launcher, the engine and the proxy: it runs as a job, then the state is read.
+  if (operation === "start" || operation === "restart") { await runRemoteJob(entry, operation); return operateRemote(entry, "status"); }
   const remote = per(entry.id).remote ??= {};
   if (remote.busy) return;
   if (operation === "stop" && !confirm(`Stop ${entry.alias} on ${entry.host}?`)) return;
@@ -1167,7 +1228,7 @@ async function settingOperate(op) {
 const creationSteps = [
   ["security", "Signing key, local principals & security policy", "Initializing BriqueSec"],
   ["mcp", "MCP authority & private files", "Configuring MCP authority"],
-  ["environments", "Python environments", "Installing Python dependencies"],
+  ["environments", "Environments", "Preparing environments"],
   ["wrappers", "Compiled wrappers", "Compiling wrappers"],
   ["publication", "Web publication", "Publishing the Web UI"],
   ["registration", "Registration", "Registering the instance"],
@@ -1191,7 +1252,7 @@ function creationView() {
     if (phase === 0 || phase === 1 && stageIndex < index) return "Pending";
     if (phase === 1) return stageIndex === index ? "Running…" : "Finished";
     if (key === "mcp") return authority.public_key ? "Done" : authority.skipped ? "Skipped" : "See warnings";
-    if (key === "environments" && !c.result.python_ready || key === "wrappers" && !c.result.wrappers_ready) return "See warnings";
+    if (key === "environments" && !c.result.environments_ready || key === "wrappers" && !c.result.wrappers_ready) return "See warnings";
     if (key === "publication") return c.result.publication === "published" ? "Done" : c.result.publication === "failed" ? "See warnings" : "Skipped";
     return "Done";
   };
@@ -1207,9 +1268,9 @@ function creationView() {
   const left = phase === 0
     ? `<div class="creation-fields"><label>Source<select id="create-source">${opts([["template", "Brique template"], ["folder", "Existing folder"]], c.source)}</select></label><label>${activate ? "Launcher alias" : "Instance name"}<input id="create-name" placeholder="my-brique" value="${esc(c.name)}" autocomplete="off" maxlength="64"></label>${folder}${available ? `<p class="creation-summary">Wrapper setup uses Go, Cargo and Python installed on this computer. The Prolog environment also needs SWI-Prolog.</p>` : `<p class="creation-summary status-alert">Setup unavailable: ${esc(listing.create?.reason || "")}</p>`}</div>`
     : phase === 1 ? `<progress class="creation-progress" aria-label="Initialization stages completed" max="${steps.length}" value="${stageIndex}"></progress><p class="creation-summary" role="status"><strong>${steps[stageIndex][2]}</strong>${c.job?.current ? `<br><code>${esc(c.job.current)}</code> · ${c.job.index}/${c.job.total}` : ""}</p><p class="creation-summary">The first setup can take several minutes while build tools and Python download dependencies.</p>`
-      : `<div class="creation-fields"><p class="creation-summary"><strong>${esc(c.result.alias)}</strong><br>${esc(c.result.root)}</p>${authority.public_key ? `<p class="creation-summary">MCP authority created and authorized for ${esc((authority.wrappers || []).join(", "))}.</p>` : authority.skipped ? `<p class="creation-summary">MCP authority: ${esc(authority.skipped)}.</p>` : ""}${(c.result.warnings || []).map((w) => `<p class="creation-summary status-alert">${esc(w)}</p>`).join("")}<p class="creation-summary">The instance is registered. Open its Models page to add a provider, set its API key and configure Fast, Standard and Deep.</p></div>`;
+      : `<div class="creation-fields"><p class="creation-summary"><strong>${esc(c.result.alias)}</strong><br>${esc(c.result.root)}</p>${authority.public_key ? `<p class="creation-summary">MCP authority created and authorized for ${esc((authority.wrappers || []).join(", "))}.</p>` : authority.skipped ? `<p class="creation-summary">MCP authority: ${esc(authority.skipped)}.</p>` : ""}${(c.result.warnings || []).map((w) => `<p class="creation-summary status-alert">${esc(w)}</p>`).join("")}${c.result.policy_notes?.length ? `<details class="creation-summary"><summary>What the access policy grants (${c.result.policy_notes.length} notes)</summary><p>These are the choices of the template for a local instance: local stays open, and you can restrict it in <code>security/access.json</code>, then apply with <code>brique-sec</code>. Defining capacities and controlling contexts amount to running code on this computer.</p><ul>${c.result.policy_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}<p class="creation-summary">The instance is registered. Open its Models page to add a provider, set its API key and configure Fast, Standard and Deep.</p></div>`;
   const title = ["Instance details", "Initializing instance", preparationWarning ? "Setup completed with warnings" : "Instance ready"][phase];
-  const subtitle = [activate ? "Alias and existing folder" : "Name and parent directory", "Automatic setup", preparationWarning ? "" : webReady ? "Web UI published" : "Wrappers and Python environments prepared"][phase];
+  const subtitle = [activate ? "Alias and existing folder" : "Name and parent directory", "Automatic setup", preparationWarning ? "" : webReady ? "Web UI published" : "Wrappers and environments prepared"][phase];
   const checklist = steps.map(([key, text], index) => {
     const status = stepState(key, index);
     return `<li class="${status === "Running…" ? "active" : status === "Done" ? "done" : ""}">${text}<small>${status}</small></li>`;
@@ -1315,7 +1376,17 @@ async function stopSupervisor() {
   try { await api("/api/shutdown", "POST", {}); } catch (error) { alert(error.message); return; }
   state.stopped = true;
   renderNavigation();
-  document.getElementById("workspace").innerHTML = `<div class="home"><h1>Supervisor stopped</h1><p class="empty-message">${/Electron\//i.test(navigator.userAgent) ? "Choose View › Reconnect to start again." : "Open Brique Launcher to start again."}</p></div>`;
+  document.getElementById("workspace").innerHTML = `<div class="home"><h1>Supervisor stopped</h1><p class="empty-message">${window.briqueDesktop ? "Choose Start supervisor to start it again." : "Open Brique Launcher to start again."}</p></div>`;
+}
+
+// startSupervisor asks the desktop application to start a supervisor and load its page in place of this one.
+async function startSupervisor() {
+  if (!window.briqueDesktop || state.starting) return;
+  state.starting = true;
+  renderNavigation();
+  try { await window.briqueDesktop.startSupervisor(); }
+  catch (error) { alert(error.message); }
+  finally { state.starting = false; renderNavigation(); }
 }
 
 // ---- Rendering and navigation
@@ -1345,12 +1416,39 @@ function render(force = true) {
   const scrollers = ".model-scroll, .sec-scroll, .settings-scroll, .creation-scroll, .deployment-scroll, .overview, .workspace-content";
   const scroll = [...w.querySelectorAll(scrollers)].map((n) => n.scrollTop).concat(w.scrollTop);
   closePicker();
+  const typed = typedFields(w);
   w.innerHTML = html;
   lastHtml = html;
+  restoreTypedFields(w, typed);
+  refreshInferenceEndpoint(w);
   [...w.querySelectorAll(scrollers)].forEach((n, k) => { if (scroll[k]) n.scrollTop = scroll[k]; });
   w.scrollTop = scroll[scroll.length - 1] || 0;
   if (focusKey) w.querySelector(focusKey)?.focus({ preventScroll: true });
   refreshContextHelp();
+}
+
+// What the person typed in a field survives a render that an answer triggers (review F-13): a field keeps its value
+// when the new page renders it with the same value as before, so it was not the state that changed it. Secrets stay
+// in the page only, never in the state.
+function fieldKey(el) {
+  if (el.id) return "#" + el.id;
+  return el.name && el.form?.id ? el.form.id + "/" + el.name : "";
+}
+function typedFields(root) {
+  const typed = new Map();
+  for (const el of root.querySelectorAll("input, textarea")) {
+    if (["checkbox", "radio", "file", "hidden", "submit", "button"].includes(el.type)) continue;
+    const key = fieldKey(el);
+    if (key && el.value !== el.defaultValue) typed.set(key, { value: el.value, rendered: el.defaultValue });
+  }
+  return typed;
+}
+function restoreTypedFields(root, typed) {
+  if (!typed.size) return;
+  for (const el of root.querySelectorAll("input, textarea")) {
+    const kept = typed.get(fieldKey(el));
+    if (kept && el.defaultValue === kept.rendered && el.value === el.defaultValue) el.value = kept.value;
+  }
 }
 
 function leaveModels() {
@@ -1405,7 +1503,7 @@ document.addEventListener("click", async (e) => {
   else if (b.dataset.setting) settingOperate(b.dataset.setting);
   else if (b.dataset.create) createOperate(b.dataset.create);
   else if (b.dataset.register) registerOperate(b.dataset.register);
-  else if (b.dataset.action === "supervisor") stopSupervisor();
+  else if (b.dataset.action === "supervisor") void (b.dataset.label === "Start supervisor" ? startSupervisor() : stopSupervisor());
   else if (b.dataset.action) navigate(b.dataset.action);
 });
 
@@ -1414,7 +1512,7 @@ document.addEventListener("change", async (e) => {
   if (t.id === "create-source") { creation.source = t.value; creation.feedback = ""; creation.error = false; render(); }
   else if (t.matches("[data-model-default]")) { const m = modelState(i); m.draft[t.dataset.modelDefault] = t.value; m.feedback = ""; render(); }
   else if (t.matches("[data-model-effort]")) { const m = modelState(i), route = m.draft.providers[m.selected].levels[t.dataset.modelEffort]; if (t.value) route.effort = t.value; else delete route.effort; m.feedback = ""; render(); }
-  else if (t.matches("[data-model-connection]")) { const m = modelState(i); m.draft.providers[m.selected].connection[t.dataset.modelConnection] = t.value.trim(); m.verified.delete(m.selected); void loadCredentials(i.alias); render(); }
+  else if (t.matches("[data-model-connection]")) { const instance = i || remoteSecurityInstance(); const m = modelState(instance); m.draft.providers[m.selected].connection[t.dataset.modelConnection] = t.value.trim(); m.verified.delete(m.selected); void loadCredentials(instance.alias); render(); }
   else if (t.matches("[data-autostart]")) {
     t.disabled = true;
     try { await api(instancePath(i.alias, "autostart"), "POST", { enabled: t.checked }); i.autostart = t.checked; }
@@ -1429,7 +1527,8 @@ document.addEventListener("change", async (e) => {
 document.addEventListener("input", (e) => {
   if (e.target.id === "instance-alias" && current()) per(state.selected).aliasDraft = e.target.value;
   const t = e.target;
-  if (t.id === "create-directory") creation.directory = t.value;
+  if (t.matches("[data-model-connection]")) refreshInferenceEndpoint(t.closest(".model-provider-detail"));
+  else if (t.id === "create-directory") creation.directory = t.value;
   else if (t.id === "create-name" || t.id === "create-location") { creation[t.id === "create-name" ? "name" : "location"] = t.value; const node = document.getElementById("create-target"); if (node) node.textContent = creation.location.replace(/\/$/, "") + "/" + creation.name; }
   else if (t.dataset.registerField) registration[t.dataset.registerField] = t.type === "checkbox" ? t.checked : t.value;
   else if (t.dataset.deployField) {

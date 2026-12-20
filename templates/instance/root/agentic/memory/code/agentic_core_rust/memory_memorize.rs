@@ -11,7 +11,7 @@ use brique_wrapper::{json, Map, Value};
 use crate::mailbox_read::obj;
 use crate::substrate::errors::{consistency, not_found, Fault, Res};
 use crate::substrate::port::Port;
-use crate::substrate::{event, memory, py, settings};
+use crate::substrate::{event, memory, py};
 
 pub const CAP: &str = "memory.memorize";
 const UNREACHABLE: &[&str] = &["context_unreachable", "unknown_context", "context_not_found"];
@@ -29,8 +29,8 @@ fn reflexive(port: &dyn Port, ctx_id: &str, cap: &str, params: &Value) -> Res<Ma
 /// Is the Document found ready by meaning.query? The projection is refreshed by the instance after an edit: asked again for a bounded time.
 fn discoverable(port: &dyn Port, ctx_id: &str, name: &str) -> Res<bool> {
     let filters = json!([{"path": "objective.name", "op": "EQ", "value": name}, {"path": "objective.memory.state", "op": "EQ", "value": memory::READY}]);
-    let deadline = event::monotonic() + settings::tuned("memory_memorize.INDEX_WAIT_S", 5.0);
-    let mut pause = settings::tuned("memory_memorize.INDEX_FIRST_S", 0.02);
+    let deadline = event::monotonic() + 5.0;
+    let mut pause = 0.02;
     loop {
         let out = port.call_capacity("/root/meaning.query", &json!({"ctx_id": ctx_id, "ctx_mode": "strict", "filters": filters, "limit": 1}), "reflexive", None)?;
         if py::list(out.get("result")).iter().any(|r| r.get("name").and_then(Value::as_str) == Some(name)) {
@@ -40,7 +40,7 @@ fn discoverable(port: &dyn Port, ctx_id: &str, name: &str) -> Res<bool> {
             return Ok(false);
         }
         event::sleep(pause);
-        pause = (pause * 2.0).min(settings::tuned("memory_memorize.INDEX_EVERY_S", 0.2));
+        pause = (pause * 2.0).min(0.2);
     }
 }
 
@@ -99,20 +99,30 @@ fn check_related(port: &dyn Port, relations: &[Value]) -> Res<()> {
     Ok(())
 }
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:import name="/root/agentic/memory/memory.candidate.validate" signature="capacity" resolution="wrapper_internal">
+// <brique:import name="/root/agentic/memory/memory.document.compose" signature="capacity" resolution="wrapper_internal">
+// <brique:capacity name="memory.memorize">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate -------------------------------------------------------------------------------------------------
-    let candidate = memory::check_candidate(params.get("candidate").unwrap_or(&Value::Null))?;
+    let candidate = port.call("/root/agentic/memory/memory.candidate.validate", &json!({"candidate": params.get("candidate")}))?["candidate"].clone();
     let (ctx_id, name) = (py::str_of(&candidate["context"]), py::str_of(&candidate["id"]));
     // --- #relate: every related memory is a ready memory the caller can read; nothing of it is written --------------------
+    // <brique:section id="#relate">
     check_related(port, &py::list(candidate.get("relations")))?;
-    // --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
-    let fingerprint = memory::candidate_hash(&candidate);
-    let descriptor = memory::descriptor(&candidate, &fingerprint, memory::PENDING);
-    let content = memory::substance(&candidate);
+    let composed = port.call("/root/agentic/memory/memory.document.compose", &json!({"candidate": candidate}))?;
+    let fingerprint = py::str_of(&composed["candidate_hash"]);
+    let descriptor = composed["descriptor"].clone();
+    let content = composed["substance"].clone();
     // --- #create, or #reconcile with the Document of the same name ---------------------------------------------------
     let text = py::dumps(&descriptor, py::Dumps { sort_keys: false, ensure_ascii: false, compact: false });
+    // <brique:section id="#calls">
+    // <brique:section id="#create">
     let created = item(&reflexive(port, &ctx_id, "edit.create", &json!({"items": [{"type": "document", "name": name, "content_json": text}]}))?);
     let mut state = json!(memory::PENDING);
+    // <brique:section id="#reconcile">
     if !py::truthy(created.get("ok")) {
         let error = py::obj(created.get("error"));
         let details = py::obj(error.get("details"));
@@ -137,12 +147,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         restore_substance(port, &ctx_id, &name, &content)?;
     } else {
         // --- #write: the path is the engine's, from the architectural identity; the file is replaced at once ----------------
+        // <brique:section id="#write">
         let (found, path) = memory::read_targets(port, &ctx_id, &[name.clone()])?.remove(&name).unwrap_or((false, Value::Null));
         if !found {
             return Err(unresolved(&ctx_id, &name));
         }
         port.file_write(&py::str_of(&path), &content)?;
         // --- #publish: ready, then indexed before ready is reported ----------------------------------------------------------
+        // <brique:section id="#publish">
         let patched = item(&reflexive(port, &ctx_id, "edit.patch_meaning", &json!({"items": [{"type": "document", "name": name,
             "semantic_patch": {"operations": [{"op": "set", "path": ["objective", "memory", "state"], "value": memory::READY}]}}]}))?);
         if !py::truthy(patched.get("ok")) {
@@ -154,6 +166,8 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     }
     let indexed = discoverable(port, &ctx_id, &name)?;
     // --- #confirm ----------------------------------------------------------------------------------------------------
+    // <brique:section id="#confirm">
     Ok(obj(json!({"memory": memory::ref_of(&ctx_id, &name, "document"), "state": if indexed { memory::READY } else { memory::PENDING },
         "created": was_created, "indexed": indexed})))
 }
+// </brique:capacity>

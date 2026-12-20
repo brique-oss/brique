@@ -115,6 +115,7 @@ func TestSealedResponseRoundTrip(t *testing.T) {
 	}
 }
 
+//brique:covers intention.import | The file opens with the recipient's active or retained message key.
 func TestSealedFileKeepsItsProfileAndCanBeOpenedLater(t *testing.T) {
 	fixture := newFixture(t)
 	messageSigner, _ := newBuilderSigner(t, fixture)

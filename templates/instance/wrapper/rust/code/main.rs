@@ -21,7 +21,7 @@ fn main() {
     if let Err(err) = runtime.run(bindings::build_bindings) {
         let message = err.to_string();
         // the engine is gone: nothing to serve
-        if message.contains("Connection refused") || message.contains("connection refused") {
+        if brique_wrapper::is_connection_refused(&err) {
             std::process::exit(0);
         }
         eprintln!("rust wrapper fatal error: {message}");

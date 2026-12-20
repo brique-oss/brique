@@ -9,7 +9,7 @@
   },
   "functional": {
     "format": "json",
-    "schema_ref": "/root/agentic/schema/pilot_definition_data"
+    "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"
   },
   "subjective": {}
 }

@@ -197,7 +197,7 @@ test("WebSocketTransport does not reconnect when the engine says the route was t
   server.closeWithCode(4001);
   await delay(150);
 
-  assert.equal(states[states.length - 1], "disconnected");
+  assert.equal(states[states.length - 1], "replaced");
   assert.equal(states.filter((state) => state === "connected").length, 1, "no second connection was opened");
 
   transport.close();

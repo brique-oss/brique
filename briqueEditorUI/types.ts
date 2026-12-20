@@ -18,6 +18,8 @@ export type ConnectionState =
   | "connected"
   | "reconnecting"
   | "disconnected"
+  // Another window took the editor's connection (close code 4001).
+  | "replaced"
   | "error";
 
 export type OpenLocalPathInput = {

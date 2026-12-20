@@ -6,6 +6,7 @@ from logical_deduction import checks, params as arguments
 
 
 # <brique:capacity name="logic.validate">
+# <brique:section id="#root">
 async def logic_validate(params) -> dict:
     """A candidate logical_deduction value becomes a validation report, without resolving it (capacity/logic.validate.json)."""
     from wrapper.errors import CapacityCallError

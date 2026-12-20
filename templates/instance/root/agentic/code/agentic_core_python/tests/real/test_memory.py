@@ -1,5 +1,5 @@
 """Agentic memory with a real model, the plumbing of automatic evocation (agentic_memory.md part V): a memory associated with a Capacity and a
-Matter of /root/agentic/test is evoked to a pilot that encounters either of them, as one memory_evocation line between the encounter and the
+Matter of /root/atelier/validation_agentic/scenarios is evoked to a pilot that encounters either of them, as one memory_evocation line between the encounter and the
 inference that follows it. The memory is laid down by memory.memorize itself; what is tested is that the encounter evokes it, not whether the
 model would have looked for it on its own.
 
@@ -27,14 +27,14 @@ PILOT = {
     "known_capacities": [
         {"ref": f"{TEST}/world.get_order", "description": "Returns the order record for an order identifier such as A100. Parameters { order_id }."},
         {"ref": f"{TEST}/matter.read", "target_type": "matter",
-         "description": "Reads a Matter of /root/agentic/test. Parameters { matter_id, read_mode: data }."},
+         "description": "Reads a Matter of /root/atelier/validation_agentic/scenarios. Parameters { matter_id, read_mode: data }."},
     ],
     "rules": [],
     "limits": {"max_inferences_per_message": 6, "context_tokens": 200000},
     "memory": {"automatic_evocation": True},
 }
 DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-              "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+              "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
               "objective": {"name": PILOT_ID, "type": "pilot_definition",
                             "description": "Pilot of the real memory test: encounters a Capacity and a Matter that a memory is associated with."},
               "subjective": {}}
@@ -57,6 +57,7 @@ class AutomaticEvocationWithARealModel(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await self.d.reset_world()
         if not await self.d.exists(TEST, PILOT_ID):
             await self.d.call(TEST, "matter.create", "matter", {"matter_id": PILOT_ID, "matter": DESCRIPTOR, "payload": json.dumps(PILOT)})
@@ -126,6 +127,7 @@ class RevisionWithARealModel(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await self.d.reset_world()
         pilot = dict(PILOT, limits={"max_inferences_per_message": 14, "context_tokens": 200000})
         if not await self.d.exists(TEST, PILOT_ID):

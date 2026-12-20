@@ -135,15 +135,86 @@ func shellArgument(value string) string {
 }
 
 func sshScript(ctx context.Context, target deploymentTarget, input io.Reader, script string, args ...string) ([]byte, error) {
+	cmd, err := sshCommand(ctx, target, input, script, args...)
+	if err != nil {
+		return nil, err
+	}
+	return commandOutput(cmd)
+}
+
+// sshScriptTo runs script like sshScript but writes its whole standard output to output, unbounded: for data, which a
+// bounded answer would cut without a word (review F-17).
+func sshScriptTo(ctx context.Context, target deploymentTarget, output io.Writer, script string, args ...string) error {
+	cmd, err := sshCommand(ctx, target, nil, script, args...)
+	if err != nil {
+		return err
+	}
+	stderr := deploymentOutput{limit: 64 << 10}
+	cmd.Stdout, cmd.Stderr = output, &stderr
+	if err := cmd.Run(); err != nil {
+		if detail := strings.TrimSpace(string(stderr.bytes)); detail != "" {
+			return fmt.Errorf("%s: %w", detail, err)
+		}
+		return err
+	}
+	return nil
+}
+
+func sshCommand(ctx context.Context, target deploymentTarget, input io.Reader, script string, args ...string) (*exec.Cmd, error) {
 	if err := target.validate(); err != nil {
 		return nil, err
+	}
+	if target.pinned != "" {
+		if !remoteFingerprint.MatchString(target.pinned) {
+			return nil, errors.New("invalid remote identity")
+		}
+		script = pinnedDeploymentCheck(target.pinned) + script
 	}
 	command := deploymentSSHCommand(script, target.Directory, args...)
 	cmd := exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 		"-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "--", target.Host, command)
 	cmd.Stdin = input
 	cmd.WaitDelay = 2 * time.Second
-	return commandOutput(cmd)
+	return cmd, nil
+}
+
+// sshStream runs producer and sends its output to script on the destination. When ssh returns, the end it read from
+// is closed so that a producer still writing (the destination stopped reading, or failed) ends at once instead of
+// blocking until the job's deadline (review F-01).
+func sshStream(ctx context.Context, target deploymentTarget, producer *exec.Cmd, script string, args ...string) error {
+	output, err := producer.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := producer.Start(); err != nil {
+		return err
+	}
+	_, sendErr := sshScript(ctx, target, output, script, args...)
+	_ = output.Close()
+	waitErr := producer.Wait()
+	if sendErr != nil {
+		return sendErr // the producer's broken pipe follows from it
+	}
+	return waitErr
+}
+
+// sshPipe sends what produce writes to script on the destination. When ssh returns, the pipe is closed so that the
+// producer ends at once (review F-01).
+func sshPipe(ctx context.Context, target deploymentTarget, produce func(io.Writer) error, script string, args ...string) error {
+	reader, writer := io.Pipe()
+	produced := make(chan error, 1)
+	go func() {
+		err := produce(writer)
+		writer.CloseWithError(err)
+		produced <- err
+	}()
+	_, sendErr := sshScript(ctx, target, reader, script, args...)
+	reader.CloseWithError(errors.New("the destination stopped reading"))
+	produceErr := <-produced
+	if sendErr != nil {
+		return sendErr
+	}
+	return produceErr
 }
 
 func deploymentSSHCommand(script, directory string, args ...string) string {
@@ -233,6 +304,25 @@ fi
 exec ./admin "$@"
 `
 
+// target is where the deployment is, with the identity it must still pin.
+func (entry remoteDeployment) target() deploymentTarget {
+	target := entry.deploymentTarget
+	target.pinned = entry.Fingerprint
+	return target
+}
+
+// pinnedDeploymentCheck stops a script sent to a registered deployment unless the deployment still pins the signing
+// key this Launcher registered, the check ./admin gets from remoteAdminScript. $1 is the deployment directory. The
+// fingerprint alphabet excludes shell and regular-expression metacharacters.
+func pinnedDeploymentCheck(fingerprint string) string {
+	return `if ! (cd -- "$1" && test "$(pwd -P)" = "$1" && test -f deployment.json && test ! -L deployment.json &&
+  grep -Eq '"expected_public_key_fingerprint"[[:space:]]*:[[:space:]]*"` + fingerprint + `"' deployment.json); then
+  echo "the deployment pins a signing key other than the one this Launcher registered: if it was rotated elsewhere, forget it and add it again" >&2
+  exit 1
+fi
+`
+}
+
 func (entry remoteDeployment) admin(ctx context.Context, input io.Reader, args ...string) (string, error) {
 	// The fingerprint alphabet excludes shell and regular-expression metacharacters.
 	if !remoteFingerprint.MatchString(entry.Fingerprint) {
@@ -278,13 +368,16 @@ func (ui *WebUI) remoteAction(r *http.Request) (any, int, error) {
 	if action == "publish" {
 		return ui.remotePublish(r, entry)
 	}
-	if action != "status" && action != "logs" && action != "start" && action != "stop" && action != "restart" {
+	if action == "start" || action == "restart" {
+		return ui.remoteStart(r, entry, action)
+	}
+	if action != "status" && action != "logs" && action != "stop" {
 		return nil, http.StatusBadRequest, errors.New("unknown remote operation")
 	}
 	if r.Method == http.MethodGet && action != "status" && action != "logs" {
 		return nil, http.StatusMethodNotAllowed, errors.New("use POST to change the remote runtime")
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	out, err := entry.admin(ctx, nil, action)
 	if err != nil {
@@ -299,6 +392,32 @@ func (ui *WebUI) remoteAction(r *http.Request) (any, int, error) {
 	}
 	status.WebURL = entry.WebURL
 	return status, 0, nil
+}
+
+// remoteStart starts or restarts a deployment as a job (review F-15): compose up, the wait for its launcher, the
+// engine's start and the proxy take longer than a page request may wait, and an SSH session cut midway would leave
+// the proxy down. POST starts it, GET on the same route reports it.
+func (ui *WebUI) remoteStart(r *http.Request, entry remoteDeployment, action string) (any, int, error) {
+	if r.Method == http.MethodGet {
+		ui.deploymentMu.Lock()
+		defer ui.deploymentMu.Unlock()
+		return ui.deployments[updateJobPrefix+entry.ID], 0, nil
+	}
+	first := "Starting (containers, launcher, engine, then the Web UI proxy)"
+	if action == "restart" {
+		first = "Restarting (stop, then containers, launcher, engine and the Web UI proxy)"
+	}
+	return ui.remoteJob(entry, first, func(ctx context.Context, _ func(string)) (string, error) {
+		out, err := entry.admin(ctx, nil, action)
+		if err != nil {
+			return "", err
+		}
+		var status Status
+		if json.Unmarshal([]byte(out), &status) != nil || status.Alias != entry.Alias || status.State == "" {
+			return "", errors.New("remote administration returned an invalid runtime state")
+		}
+		return "Instance " + string(status.State), nil
+	})
 }
 
 // remoteModels is the Models of a deployment: read and write (GET and PUT on models), restart and probe (POST on
@@ -381,35 +500,73 @@ func (s Store) forgetRemote(id string) error {
 }
 
 // removeRemoteDeployment stops the containers of a deployment, deletes its directory on the server and forgets it.
-// Its images stay in the server's Docker.
+// Its images stay in the server's Docker. With $2 = keep, its backups/ is first moved beside the directory, under
+// <directory>-backups-<UTC time>, whose path is printed: they hold the world, the keys and the data of the instance.
 const removeRemoteDeployment = `set -eu
 cd -- "$1"
 test -f deployment.json && test -x admin
 project=$(sed -n "s/^export BRIQUE_PROJECT='\\(.*\\)'$/\\1/p" admin)
 ./admin stop >/dev/null 2>&1 || true
+# The removal waits for any ./admin operation still running (a backup, a switch) and holds its lock: nothing starts on
+# a directory being deleted (review F-12).
+exec 9>>admin.lock
+if ! flock -w 60 -x 9; then
+    echo "an operation is still running on this deployment: try again when it ends" >&2
+    exit 1
+fi
 if [ -n "$project" ]; then
     docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker rm -f >/dev/null
 fi
 cd /
+if [ "${2:-}" = keep ] && [ -d "$1/backups" ] && [ ! -L "$1/backups" ]; then
+    kept="${1%/}-backups-$(date -u +%Y%m%dT%H%M%SZ)"
+    test ! -e "$kept"
+    mv -- "$1/backups" "$kept"
+    printf '%s\n' "$kept"
+fi
 rm -rf -- "$1"
 `
 
 func (ui *WebUI) remoteRemove(r *http.Request, entry remoteDeployment) (any, int, error) {
 	var request struct {
 		DeleteFromServer bool `json:"delete_from_server"`
+		KeepBackups      bool `json:"keep_backups"`
 	}
 	if err := decodeWebUIBody(r, &request); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
+	keptBackups := ""
 	if request.DeleteFromServer {
+		// Never under a running operation of this Launcher (review F-12).
+		ui.deploymentMu.Lock()
+		for _, job := range ui.deployments {
+			if job.Running {
+				ui.deploymentMu.Unlock()
+				return nil, http.StatusConflict, inProgress("an operation on a deployment is running: remove it when it ends")
+			}
+		}
+		key := updateJobPrefix + entry.ID
+		ui.deployments[key] = deployJob{Target: &entry.deploymentTarget, Step: "Removing from the server", Running: true}
+		ui.deploymentMu.Unlock()
+		defer func() {
+			ui.deploymentMu.Lock()
+			delete(ui.deployments, key)
+			ui.deploymentMu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		if _, err := sshScript(ctx, entry.deploymentTarget, nil, removeRemoteDeployment); err != nil {
+		keep := ""
+		if request.KeepBackups {
+			keep = "keep"
+		}
+		output, err := sshScript(ctx, entry.target(), nil, removeRemoteDeployment, keep)
+		if err != nil {
 			return nil, 0, fmt.Errorf("remove the deployment from the server: %w", err)
 		}
+		keptBackups = strings.TrimSpace(string(output))
 	}
 	if err := ui.options.Store.forgetRemote(entry.ID); err != nil {
 		return nil, 0, err
 	}
-	return map[string]bool{"removed": request.DeleteFromServer, "forgotten": true}, 0, nil
+	return map[string]any{"removed": request.DeleteFromServer, "forgotten": true, "kept_backups": keptBackups}, 0, nil
 }

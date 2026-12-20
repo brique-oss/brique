@@ -12,9 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
-	"brique_engine/platform/filesystem"
+	"brique_engine/engine/circulation"
 )
 
 const matterTransactionSuffix = ".matter-txn.json"
@@ -82,6 +83,13 @@ func commitMatterTransaction(root, matterID, op string, steps []matterTransactio
 	} else if pending {
 		return fmt.Errorf("matter %s has a recovery-pending transaction", matterID)
 	}
+	// With durable writes, what the journal names is on disk before the journal is: a recovery never rolls
+	// forward a staged file that a power cut emptied.
+	for _, step := range steps {
+		if err := flushMatterFile(filepath.Join(root, step.Temporary)); err != nil {
+			return err
+		}
+	}
 	record := matterTransaction{Version: 1, MatterID: matterID, Op: op, Steps: steps}
 	encoded, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -92,11 +100,11 @@ func commitMatterTransaction(root, matterID, op string, steps []matterTransactio
 	if err := os.WriteFile(journalTmp, encoded, 0o600); err != nil {
 		return err
 	}
-	if err := filesystem.AtomicReplace(journalTmp, journal); err != nil {
+	if err := publishMatterFile(journalTmp, journal); err != nil {
 		return err
 	}
 	for _, step := range steps {
-		if err := filesystem.AtomicReplace(filepath.Join(root, step.Temporary), filepath.Join(root, step.Final)); err != nil {
+		if err := publishMatterFile(filepath.Join(root, step.Temporary), filepath.Join(root, step.Final)); err != nil {
 			return err
 		}
 	}
@@ -107,69 +115,148 @@ func commitMatterTransaction(root, matterID, op string, steps []matterTransactio
 }
 
 func recoverMatterTransactions(root string) error {
+	failed, err := recoverMatterTransactionsEach(root)
+	if err != nil {
+		return err
+	}
+	for _, failure := range failed {
+		return failure
+	}
+	return nil
+}
+
+// recoverMatterTransactionsEach completes or rolls back the transaction journal of each Matter. A journal it cannot
+// recover is left in place, as evidence, and reported by Matter id: only that Matter is quarantined (D-02). The error
+// is for the directory itself.
+func recoverMatterTransactionsEach(root string) (map[string]error, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return nil, nil
 		}
-		return err
+		return nil, err
 	}
+	failed := map[string]error{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), matterTransactionSuffix) {
 			continue
 		}
-		journal := filepath.Join(root, entry.Name())
-		encoded, err := os.ReadFile(journal)
-		if err != nil {
+		if err := recoverMatterTransaction(root, entry.Name()); err != nil {
+			failed[strings.TrimSuffix(strings.TrimPrefix(entry.Name(), "."), matterTransactionSuffix)] = err
+		}
+	}
+	return failed, nil
+}
+
+// offlineTemporary is the name os.CreateTemp gives an offline write (matter_offline.go: "."+id+"-*").
+var offlineTemporary = regexp.MustCompile(`^\..+-[0-9]+$`)
+
+// removeMatterTemporaries removes, at start and after the journals were recovered, the temporaries an interrupted
+// engine left in matter/ (X1-06): lease and write temporaries (*.tmp, journals being written included), append blocks
+// and offline writes. Only the names the Matter code produces are touched, and none of a quarantined Matter, whose
+// journal may still name them. It returns how many were removed.
+func removeMatterTemporaries(root string, quarantined map[string]string) int {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		// Append blocks and offline writes are hidden names; a visible name is only ever a .tmp write or lease file.
+		hidden := strings.HasPrefix(name, ".")
+		if !strings.HasSuffix(name, tmpSuffix) && !(hidden && (strings.HasSuffix(name, ".append.block") || offlineTemporary.MatchString(name))) {
+			continue
+		}
+		owned := false
+		for matterID := range quarantined {
+			if strings.HasPrefix(name, matterID+".") || strings.HasPrefix(name, "."+matterID+".") || strings.HasPrefix(name, "."+matterID+"-") {
+				owned = true
+				break
+			}
+		}
+		if owned || isLiveSubstance(root, name) {
+			continue
+		}
+		if os.Remove(filepath.Join(root, name)) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// isLiveSubstance tells whether a visible name ending in .tmp is the substance of a Matter whose format is "tmp": an
+// element name may hold dots, so <id>.tmp is a real file when <id>.matter.json says so. A hidden name (a leading
+// dot) is never a Matter file: element names start with a letter or a digit.
+func isLiveSubstance(root, name string) bool {
+	if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, tmpSuffix) {
+		return false
+	}
+	descriptor, err := readJSONMapFile(filepath.Join(root, strings.TrimSuffix(name, tmpSuffix)+matterDescriptorSuffix))
+	if err != nil {
+		// A descriptor that exists but cannot be read keeps the file: removing it is never a guess.
+		_, statErr := os.Stat(filepath.Join(root, strings.TrimSuffix(name, tmpSuffix)+matterDescriptorSuffix))
+		return !os.IsNotExist(statErr)
+	}
+	functional, _ := descriptor[circulation.KeyFunctional].(map[string]any)
+	return extensionFromFunctional(functional) == strings.TrimPrefix(tmpSuffix, ".")
+}
+
+func recoverMatterTransaction(root, name string) error {
+	journal := filepath.Join(root, name)
+	encoded, err := os.ReadFile(journal)
+	if err != nil {
+		return err
+	}
+	var record matterTransaction
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		return fmt.Errorf("decode %s: %w", name, err)
+	}
+	if record.Version != 1 || strings.TrimSpace(record.MatterID) == "" || (len(record.Steps) == 0 && record.Append == nil && len(record.Deletes) == 0) {
+		return fmt.Errorf("invalid matter transaction %s", name)
+	}
+	if record.Append != nil {
+		if err := applyAppendTransaction(root, record.Append); err != nil {
+			return fmt.Errorf("recover append %s: %w", name, err)
+		}
+	}
+	for _, step := range record.Steps {
+		if err := validateTransactionBase(step.Temporary); err != nil {
 			return err
 		}
-		var record matterTransaction
-		if err := json.Unmarshal(encoded, &record); err != nil {
-			return fmt.Errorf("decode %s: %w", entry.Name(), err)
-		}
-		if record.Version != 1 || strings.TrimSpace(record.MatterID) == "" || (len(record.Steps) == 0 && record.Append == nil && len(record.Deletes) == 0) {
-			return fmt.Errorf("invalid matter transaction %s", entry.Name())
-		}
-		if record.Append != nil {
-			if err := applyAppendTransaction(root, record.Append); err != nil {
-				return fmt.Errorf("recover append %s: %w", entry.Name(), err)
-			}
-		}
-		for _, step := range record.Steps {
-			if err := validateTransactionBase(step.Temporary); err != nil {
-				return err
-			}
-			if err := validateTransactionBase(step.Final); err != nil {
-				return err
-			}
-			temporary := filepath.Join(root, step.Temporary)
-			final := filepath.Join(root, step.Final)
-			if _, err := os.Stat(temporary); err == nil {
-				if err := filesystem.AtomicReplace(temporary, final); err != nil {
-					return err
-				}
-				continue
-			} else if !os.IsNotExist(err) {
-				return err
-			}
-			if _, err := os.Stat(final); err != nil {
-				return fmt.Errorf("transaction %s lost both %s and %s", entry.Name(), step.Temporary, step.Final)
-			}
-		}
-		for _, name := range record.Deletes {
-			if err := validateTransactionBase(name); err != nil {
-				return err
-			}
-			if err := os.Remove(filepath.Join(root, name)); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-		if record.Append != nil {
-			_ = os.Remove(filepath.Join(root, record.Append.Block))
-		}
-		if err := os.Remove(journal); err != nil && !os.IsNotExist(err) {
+		if err := validateTransactionBase(step.Final); err != nil {
 			return err
 		}
+		temporary := filepath.Join(root, step.Temporary)
+		final := filepath.Join(root, step.Final)
+		if _, err := os.Stat(temporary); err == nil {
+			if err := publishMatterFile(temporary, final); err != nil {
+				return err
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := os.Stat(final); err != nil {
+			return fmt.Errorf("transaction %s lost both %s and %s", name, step.Temporary, step.Final)
+		}
+	}
+	for _, name := range record.Deletes {
+		if err := validateTransactionBase(name); err != nil {
+			return err
+		}
+		if err := os.Remove(filepath.Join(root, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if record.Append != nil {
+		_ = os.Remove(filepath.Join(root, record.Append.Block))
+	}
+	if err := os.Remove(journal); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }
@@ -210,7 +297,7 @@ func writeMatterTransactionRecord(root string, record matterTransaction) error {
 	if err := os.WriteFile(journalTmp, encoded, 0o600); err != nil {
 		return err
 	}
-	return filesystem.AtomicReplace(journalTmp, journal)
+	return publishMatterFile(journalTmp, journal)
 }
 
 func applyAppendTransaction(root string, appendStep *matterAppendStep) error {
@@ -275,6 +362,11 @@ func commitMatterAppendTransaction(root, matterID string, appendStep matterAppen
 	if err := validateTransactionBase(descriptorStep.Final); err != nil {
 		return err
 	}
+	for _, staged := range []string{appendStep.Block, descriptorStep.Temporary} {
+		if err := flushMatterFile(filepath.Join(root, staged)); err != nil {
+			return err
+		}
+	}
 	record := matterTransaction{
 		Version: 1, MatterID: matterID, Op: "append",
 		Append: &appendStep, Steps: []matterTransactionStep{descriptorStep},
@@ -285,7 +377,7 @@ func commitMatterAppendTransaction(root, matterID string, appendStep matterAppen
 	if err := applyAppendTransaction(root, &appendStep); err != nil {
 		return err
 	}
-	if err := filesystem.AtomicReplace(filepath.Join(root, descriptorStep.Temporary), filepath.Join(root, descriptorStep.Final)); err != nil {
+	if err := publishMatterFile(filepath.Join(root, descriptorStep.Temporary), filepath.Join(root, descriptorStep.Final)); err != nil {
 		return err
 	}
 	_ = os.Remove(filepath.Join(root, appendStep.Block))

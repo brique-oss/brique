@@ -65,10 +65,12 @@
           "Successful cloning writes a new target structure descriptor and registers it in the local catalog."
         ],
         "failure": [
-          "The capacity fails when source_structure_id is missing.",
-          "The capacity fails when source_structure_id and target_structure_id are identical and the clone is within the same context.",
-          "The capacity refuses cloning when the source structure is absent or the destination structure_id already exists in the runtime catalog.",
-          "The capacity fails when the source descriptor is unreadable, invalid JSON, or cannot be committed for the target."
+          "code invalid, reason \"structure id is missing\": the structure identifier is missing.",
+          "code invalid, reason \"payload is invalid\" or \"invalid patch for meaning update\": source and target are identical within the same context, or the target patch is invalid.",
+          "code refused, reason \"structure id is unknown\": the structure is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code not_found, reason destination_not_found: destination_ctx_id does not resolve to a Context.",
+          "code internal, reason \"failure during IO operation\": the structure cannot be written."
         ],
         "notes": [
           "If target_structure_id is omitted, the engine generates a fresh local destination identifier.",

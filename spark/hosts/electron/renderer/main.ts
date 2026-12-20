@@ -19,6 +19,7 @@ import type { PulseAdapterRenderer } from "../../../../pulse/adapters/renderer.j
 import type { SerializedTransportBridge } from "../../../../pulse/runtime/index.js";
 import type { SparkRendererPayload } from "../../rendererPayload.js";
 import { createRendererPulse } from "../../rendererTransport.js";
+import { installReplacedNotice } from "../../replacedNotice.js";
 
 type DesktopBridge = {
   payload(): Promise<SparkRendererPayload>;
@@ -43,6 +44,7 @@ async function bootstrap() {
   const container = document.getElementById("root");
   if (!container) throw new Error("The Spark renderer root is unavailable.");
 
+  installReplacedNotice(pulse, document, payload.rootViewName);
   window.addEventListener("pagehide", () => pulse.teardown(), { once: true });
   await adapter.mountPulseRoot({
     container, pulse,

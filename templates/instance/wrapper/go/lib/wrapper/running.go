@@ -15,7 +15,7 @@ import (
 
 // NotifyRunning sends one "running" response for the capacity call these parameters belong to. It does nothing outside a capacity call.
 func (p *Params) NotifyRunning() error {
-	if p == nil || p.origin == nil || p.runtime == nil || p.runtime.router == nil || p.runtime.transport == nil {
+	if p == nil || p.origin == nil || p.runtime == nil || p.runtime.router == nil || p.runtime.transport == nil || p.call.over() {
 		return nil
 	}
 	return p.runtime.transport.SendWithDelegation(Envelope{Kind: KindResponse, Ts: utcNow(), Response: p.runtime.router.runningResponse(p.origin, p.delegation)}, p.delegation)

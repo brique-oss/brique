@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,15 +65,6 @@ var contextTestAuthority = junction.MustLocalAuthority("test:context")
 
 func contextTestDelivery(msg circulation.Message) junction.Delivery {
 	return junction.MustLocalDelivery(contextTestAuthority, msg)
-}
-
-func contextTestMessage(t *testing.T, delivery junction.Delivery) circulation.Message {
-	t.Helper()
-	msg, ok := delivery.Message()
-	if !ok {
-		t.Fatal("received invalid delivery")
-	}
-	return msg
 }
 
 func contextDeliveryBridge(out chan<- circulation.Message, size int) chan junction.Delivery {
@@ -845,5 +837,29 @@ func TestContextLoop_N1_CL_18_ParseControlChildrenVariants(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// orderedFamily records the order in which the families of a context stop.
+type orderedFamily struct {
+	spyFamilyLoop
+	name    shared.FamilyName
+	stopped *[]shared.FamilyName
+}
+
+func (f *orderedFamily) Stop() { *f.stopped = append(*f.stopped, f.name) }
+
+func TestContextLoopStopsExecutionFirstAndCommLast(t *testing.T) {
+	for range 20 { // a map would give another order sooner or later
+		c := newContextLoopHarness(shared.ContextRunning)
+		var stopped []shared.FamilyName
+		for _, name := range []shared.FamilyName{shared.FamilyComm, shared.FamilyMatter, shared.FamilyExecution, shared.FamilyTrace, shared.FamilyReflexive} {
+			c.families[name] = &orderedFamily{spyFamilyLoop: *newSpyFamily(shared.FamilyRunning), name: name, stopped: &stopped}
+		}
+		c.Stop()
+		want := []shared.FamilyName{shared.FamilyExecution, shared.FamilyMatter, shared.FamilyReflexive, shared.FamilyTrace, shared.FamilyComm}
+		if !slices.Equal(stopped, want) {
+			t.Fatalf("families stopped in the order %v, want %v", stopped, want)
+		}
 	}
 }

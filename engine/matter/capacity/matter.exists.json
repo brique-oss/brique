@@ -42,8 +42,8 @@
           "The response remains successful whether the catalog contains the matter or not."
         ],
         "failure": [
-          "The capacity fails when matter_id is missing.",
-          "The capacity fails only when the runtime cannot evaluate the local catalog lookup."
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "matter.exists does not fail otherwise: an absent Matter is a successful exist=false."
         ],
         "notes": [
           "An absent matter is reported as exist=false, not as a refused business outcome.",

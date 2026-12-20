@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use brique_wrapper::{json, Address, CallError, HandlerResult, MatterClient, Params, Runtime};
+use brique_wrapper::{json, CallError, MatterClient, Params, Runtime};
 use serde_json::{Map, Value};
 
 const LEVELS: [&str; 3] = ["fast", "standard", "deep"];
@@ -20,14 +20,14 @@ pub struct Configuration {
     revision: i64,
 }
 
-fn problem(message: &str, reason: &str, details: &[(&str, &str)]) -> CallError {
+pub(crate) fn problem(message: &str, reason: &str, details: &[(&str, &str)]) -> CallError {
     let mut fields = Map::new();
     fields.insert("reason".into(), json!(reason));
     fields.extend(details.iter().map(|(key, value)| ((*key).into(), json!(value))));
     CallError::new("configuration", message, fields)
 }
 
-fn invalid(message: &str) -> CallError {
+pub(crate) fn invalid(message: &str) -> CallError {
     problem(message, "invalid_model_selection", &[])
 }
 
@@ -39,9 +39,11 @@ fn validate(mut content: Map<String, Value>, revision: i64) -> Result<Configurat
     if content.is_empty() {
         return Err(problem("Configure a provider and a default model in Models", "model_configuration_missing", &[]));
     }
+    if content.keys().any(|key| !matches!(key.as_str(), "default_provider" | "default_level" | "providers")) {
+        return Err(problem("Invalid model configuration", MATTER_ID, &[]));
+    }
     let default_error = || problem("Invalid default provider, level or providers map", MATTER_ID, &[]);
-    let provider =
-        content.remove("default_provider").and_then(|value| value.as_str().map(str::to_owned)).ok_or_else(default_error)?;
+    let provider = content.remove("default_provider").and_then(|value| text(&value).map(str::to_owned)).ok_or_else(default_error)?;
     let level = match content.remove("default_level") {
         None => "fast".into(),
         Some(Value::String(level)) => level,
@@ -51,19 +53,26 @@ fn validate(mut content: Map<String, Value>, revision: i64) -> Result<Configurat
     if !LEVELS.contains(&level.as_str()) || !content.is_empty() {
         return Err(default_error());
     }
+    let no_levels = Map::new();
     for (name, entry) in &providers {
-        let Some(mappings) = entry.get("levels").and_then(Value::as_object) else {
+        // As in Python: a provider is an object of `levels` and `connection`; a null connection is none, and a provider
+        // with a connection may have no levels (X4-07).
+        let Some(fields) = entry.as_object().filter(|fields| {
+            crate::provider_sdk::valid_provider(name) && fields.keys().all(|key| matches!(key.as_str(), "levels" | "connection"))
+        }) else {
             return Err(problem("Invalid configured provider", MATTER_ID, &[("provider", name)]));
         };
-        if !crate::provider_sdk::valid_provider(name)
-            || entry.as_object().is_none_or(|entry| entry.keys().any(|key| !matches!(key.as_str(), "levels" | "connection")))
-            || (entry.get("connection").is_none() && mappings.is_empty())
-        {
-            return Err(problem("Invalid configured provider", MATTER_ID, &[("provider", name)]));
-        }
-        if let Some(connection) = entry.get("connection") {
+        let connection = fields.get("connection").filter(|connection| !connection.is_null());
+        if let Some(connection) = connection {
             crate::provider_sdk::Connection::parse(connection)?;
         }
+        let mappings = match fields.get("levels") {
+            None => Some(&no_levels),
+            Some(levels) => levels.as_object(),
+        };
+        let Some(mappings) = mappings.filter(|mappings| connection.is_some() || !mappings.is_empty()) else {
+            return Err(problem("Provider must configure at least one level", MATTER_ID, &[("provider", name)]));
+        };
         for (key, route) in mappings {
             let valid = LEVELS.contains(&key.as_str())
                 && route.get("model").and_then(text).is_some()
@@ -111,7 +120,7 @@ pub fn start(runtime: &Runtime, snapshot: &Snapshot) {
 
 impl Configuration {
     pub fn connection(&self, provider: &str) -> Option<&Value> {
-        self.providers.get(provider)?.get("connection")
+        self.providers.get(provider)?.get("connection").filter(|connection| !connection.is_null())
     }
 
     fn route(&self, provider: &str, level: &str) -> Option<&Map<String, Value>> {
@@ -132,14 +141,16 @@ impl Configuration {
             .map_or(Some(self.level.as_str()), text)
             .filter(|level| LEVELS.contains(level))
             .ok_or_else(|| problem("Unsupported inference level", "invalid_model_selection", &[("provider", provider)]))?;
-        let mut route = self.route(provider, level).cloned().ok_or_else(|| {
+        let mapped = self.route(provider, level).ok_or_else(|| {
             problem(
                 "Provider has no mapping for the requested level",
                 "model_level_unavailable",
                 &[("provider", provider), ("level", level)],
             )
         })?;
-        route.insert("provider".into(), json!(provider));
+        // the order of Python's answer: provider, model, effort, level, configuration_revision, protocol
+        let mut route = Map::from_iter([("provider".into(), json!(provider))]);
+        route.extend(mapped.iter().map(|(key, value)| (key.clone(), value.clone())));
         route.insert("level".into(), json!(level));
         route.insert("configuration_revision".into(), json!(self.revision));
         if let Some(protocol) = self.connection(provider).and_then(|connection| connection.get("protocol")) {
@@ -157,51 +168,13 @@ pub fn connection<'a>(params: &Params, snapshot: &'a Snapshot, provider: &str) -
     })
 }
 
-fn select(params: &Params, snapshot: &Snapshot) -> Result<Map<String, Value>, CallError> {
+pub(crate) fn select(params: &Params, snapshot: &Snapshot) -> Result<Map<String, Value>, CallError> {
     let _slot = params.yield_slot();
     let config = snapshot.get_or_init(|| load(params.runtime())).as_ref().map_err(Clone::clone)?;
     config.select(params.get("provider"), params.get("level"))
 }
 
-pub fn infer_resolve(params: &Params, snapshot: &Snapshot) -> HandlerResult {
-    Ok(Value::Object(select(params, snapshot)?))
-}
 
-pub fn infer_configured(params: &Params, snapshot: &Snapshot) -> HandlerResult {
-    let Value::Object(mut request) = params.value("request")? else { return Err(invalid("request must be an object").into()) };
-    let mut requirements = match request.remove("requirements") {
-        None => Map::new(),
-        Some(Value::Object(requirements)) => requirements,
-        Some(_) => return Err(invalid("request requirements must be an object").into()),
-    };
-    if request.get("model").into_iter().chain(requirements.get("model")).any(|value| !value.is_null()) {
-        return Err(invalid("An explicit model requires the direct provider selection").into());
-    }
-    let route = select(params, snapshot)?;
-    let provider = &route["provider"];
-    if request.get("provider").into_iter().chain(requirements.get("provider")).any(|value| !value.is_null() && value != provider)
-    {
-        return Err(problem(
-            "Requested provider conflicts with the configured provider",
-            "invalid_model_selection",
-            &[("provider", provider.as_str().unwrap_or_default())],
-        )
-        .into());
-    }
-    for field in ["provider", "model"] {
-        requirements.insert(field.into(), route[field].clone());
-        request.insert(field.into(), route[field].clone());
-    }
-    requirements.remove("reasoning");
-    if let Some(effort) = route.get("effort") {
-        requirements.insert("reasoning".into(), effort.clone());
-    }
-    request.insert("requirements".into(), Value::Object(requirements));
-    let _keepalive = params.keepalive();
-    let result =
-        params.call(&Address::user(params.runtime().ctx_id(), "infer"), json!({"provider": provider, "request": request}))?;
-    Ok(json!({"response": result.value("response")?}))
-}
 
 #[cfg(test)]
 mod tests {

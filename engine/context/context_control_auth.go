@@ -94,7 +94,7 @@ func (c *ContextLoop) admitRestrictedControl(delivery junction.Delivery, msg cir
 	if in.To.Cap != "stop" { // "stop" alone stops the addressed context itself
 		var err error
 		if children, err = parseControlChildren(in.Params); err != nil {
-			c.respondControlError(in, circulation.ValueCodeInvalid, err.Error(), nil)
+			c.respondControlError(in, circulation.ValueCodeInvalid, err.Error(), map[string]any{circulation.KeyReason: reasonInvalidChild})
 			return circulation.Message{}, nil, false
 		}
 	}

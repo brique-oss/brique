@@ -163,7 +163,7 @@ func (admission Admission) Ceiling() string { return admission.ceiling }
 // withinCeiling reports whether contextPath is the ceiling or below it.
 func (admission Admission) withinCeiling(contextPath string) bool {
 	c := admission.ceiling
-	return c == "" || contextPath == c || (len(contextPath) > len(c) && contextPath[:len(c)] == c && contextPath[len(c)] == '/') || (c == "/root" && strings.HasPrefix(contextPath, "/root"))
+	return c == "" || contextPath == c || (len(contextPath) > len(c) && contextPath[:len(c)] == c && contextPath[len(c)] == '/')
 }
 
 // ActorID is the actor the sender wrote in the signed header, or "". It is a

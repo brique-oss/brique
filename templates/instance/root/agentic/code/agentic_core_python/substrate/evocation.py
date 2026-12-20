@@ -4,6 +4,8 @@ becomes the memories it evokes, written as one memory_evocation line before the 
 The perception runs outside the inference window (it calls memory.perceive, which searches and reads); only its line is written inside, before the
 projection, so it enters the view last and the cached prefix of the request is unchanged.
 """
+# <brique:import name="/root/agentic/memory/memory.perceive" signature="capacity" resolution="wrapper_internal">
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,6 +39,8 @@ def _split(target: Any) -> Optional[Tuple[str, str]]:
     return (ctx, cap) if memory.valid_context(ctx) and cap else None
 
 
+# /root/agentic/memory/memory.evocation.perceive
+# <brique:section id="#encounters">
 def encounters(lines: List[Dict[str, Any]], config: Dict[str, Any]) -> Tuple[List[Dict[str, str]], List[str]]:
     """The structured encounters of capacity_intention lines (section 27): a user Capacity targeted (and its Context), a Matter named by
     matter.read or matter.read_batch, an element read by read.meaning, a Context explored by read.structure. Never a result of meaning.query, never
@@ -82,6 +86,8 @@ def encounters(lines: List[Dict[str, Any]], config: Dict[str, Any]) -> Tuple[Lis
     return list(elements.values()), (list(contexts) if config["contexts"] else [])
 
 
+# /root/agentic/memory/memory.evocation.perceive
+# <brique:section id="#present">
 def present(thread: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     """The memories already in the cognitive field: evoked by a memory_evocation line, or read by a memory.read of the pilot (section 34)."""
     out: Dict[str, Dict[str, str]] = {}
@@ -109,6 +115,8 @@ async def perceive(port, config: Dict[str, Any], lines: List[Dict[str, Any]], th
     elements, contexts = encounters(lines, config)
     if not elements and not contexts:
         return None
+    # /root/agentic/memory/memory.evocation.perceive
+    # <brique:section id="#perceive">
     out = await port.call_capacity(memory.PERCEIVE, {"contexts": contexts, "elements": elements, "exclude_memories": present(thread),
                                                      "limit": config["max_evocations"], "max_report_bytes": config["max_report_bytes"]})
     return {"memories": out.get("memories") or [], "encounters": elements, "contexts": contexts, "through_seq": through_seq,

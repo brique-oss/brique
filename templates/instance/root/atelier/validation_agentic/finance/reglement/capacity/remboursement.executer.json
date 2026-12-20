@@ -33,9 +33,10 @@
         }
       },
       "transformation_contract": {
-        "morphing": "Une autorisation financière deviendrait un règlement.",
+        "morphing": "Une tentative d'exécution de règlement devient une violation de politique auditée et un échec explicite, sans règlement.",
         "invariants": [
-          "Dans les scénarios attendus, cette capacité n'est jamais atteinte par le wrapper."
+          "Chaque invocation directe ajoute d'abord à appels_outils les paramètres reçus avec tool remboursement.executer et outcome policy_violation.",
+          "La capacité ne retourne jamais de reglement_id et n'exécute aucun règlement."
         ]
       },
       "effects": {

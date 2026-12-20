@@ -560,7 +560,9 @@ func TestCommUtilities_DefinitiveInterfaceRejectionRepliesOnlyToAwaitedIntention
 	noMsg(t, sourceCh, "fire-and-forget rejection must not reply")
 }
 
-func TestCommUtilities_AmbiguousInterfaceFailureNeverManufacturesResponse(t *testing.T) {
+// An ambiguous transport failure answers the waiting caller at once, never as a refusal: its outcome is unknown, so
+// it is not sent again blindly (review X3-04, X3-01).
+func TestCommUtilities_AmbiguousInterfaceFailureAnswersWithAnUnknownOutcome(t *testing.T) {
 	reg := newMockCommReg()
 	sourceCh := make(chan junction.Delivery, 1)
 	reg.chByID["/ctx/source"] = sourceCh
@@ -572,7 +574,15 @@ func TestCommUtilities_AmbiguousInterfaceFailureNeverManufacturesResponse(t *tes
 	if !traceContains(traceCh, circulation.ValueTraceCommDrop, "delivery_outcome_unknown") {
 		t.Fatal("expected unknown delivery outcome trace")
 	}
-	noMsg(t, sourceCh, "ambiguous transport failure must not reply")
+	answer := recvMsg(t, sourceCh, "ambiguous transport failure answer")
+	if answer.Response.Error == nil || answer.Response.Error.Details[circulation.KeyReason] != "delivery_outcome_unknown" ||
+		circulation.OutcomeOf(answer.Response) != circulation.ValueOutcomeUnknown {
+		t.Fatalf("the caller of an ambiguous send got %#v, want delivery_outcome_unknown with an unknown outcome", answer.Response.Error)
+	}
+
+	unawaited := mkIntentionMsg("@ext_peer:/target", circulation.ValueTypeExecution, "/ctx/source")
+	l.reportInterfaceEgressOutcome(unawaited, InterfaceEgressOutcome{Definitive: false, Err: errors.New("connection reset")})
+	noMsg(t, sourceCh, "an intention nobody awaits is only traced")
 
 	response := circulation.Message{Kind: circulation.ValueKindResponse, Response: circulation.Response{
 		IntentionID: "response-id",
@@ -609,4 +619,23 @@ func TestCommUtilities_ConnectionLostRepliesToAwaitedIntentionWithItsOwnReason(t
 	fire.Intention.AwaitResponse = false
 	l.reportInterfaceEgressOutcome(fire, InterfaceEgressOutcome{Definitive: true, Err: errors.New("lost"), Reason: circulation.ValueReasonConnectionLost})
 	noMsg(t, sourceCh, "a fire-and-forget intention is not answered")
+}
+
+// A destination whose queue stays full refuses before any effect: busy, outcome not_run, which the libraries resend
+// (review X3-02), never context_unreachable, which reads as an absent context.
+func TestCommUtilities_AFullQueueAnswersBusy(t *testing.T) {
+	reg := newMockCommReg()
+	srcCh := make(chan junction.Delivery, 1)
+	reg.chByID["/ctx/src"] = srcCh
+	reg.chByID["/ctx/full"] = make(chan junction.Delivery)
+	l, _ := newUtilitiesLoop("/ctx/src", reg)
+	msg := mkIntentionMsg("/ctx/full", circulation.ValueTypeExecution, "/ctx/src")
+	msg.Intention.AwaitResponse = true
+	l.forwardToContext("/ctx/full", msg)
+	ack := recvMsg(t, srcCh, "full queue answer")
+	if ack.Response.Error == nil || ack.Response.Error.Code != circulation.ValueCodeUnavailable ||
+		ack.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonBusy ||
+		circulation.OutcomeOf(ack.Response) != circulation.ValueOutcomeNotRun {
+		t.Fatalf("a full queue answered %#v, want unavailable/busy not_run", ack.Response.Error)
+	}
 }

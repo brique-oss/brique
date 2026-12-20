@@ -13,10 +13,61 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDeploymentUsesDeclaredPythonRequirements(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux builder shell fixture")
+	}
+	instance, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"root/context.json":          `{"brique":{"engine_config":{"execution":{"wrappers":[{"wrapper_name":"demo","mode":"interpreted","run":{"cmd":["python3","main.py"],"env_name":"demo"}}]}}}}`,
+		"root/code/demo/main.py":     "pass\n",
+		"envs/demo/environment.json": `{"prepare":{"type":"python-venv","requirements":"dependencies.txt"}}`,
+		"envs/demo/dependencies.txt": "declared-dependency\n",
+		"envs/demo/requirements.txt": "unused-dependency\n",
+	} {
+		file := filepath.Join(instance, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := t.TempDir()
+	// Stand in for pip so this experiment checks the selected input without using the network.
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(`#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target) target=$2; shift;;
+    -r) requirements=$2; shift;;
+  esac
+  shift
+done
+mkdir -p "$target"
+cp "$requirements" "$target/installed.txt"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, artifacts, err := PrepareDeploymentWrappersHere(t.Context(), filepath.Join(instance, "root"), "linux/arm64", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := os.ReadFile(filepath.Join(artifacts, "envs", "demo", "installed.txt"))
+	if err != nil || string(installed) != "declared-dependency\n" {
+		t.Fatalf("deployment did not use the declared dependency file: %q, %v", installed, err)
+	}
+}
 
 // The template's definition is the one every new instance receives: it must be complete and pinned.
 func TestTheTemplateDeploymentDefinitionIsPinnedAndComplete(t *testing.T) {
@@ -149,6 +200,10 @@ func TestTheDeployedRootListensBehindCaddyAndKeepsEverythingElse(t *testing.T) {
 		if outer.Name != "outerCtx" || outer.Driver != "https" || outer.Config["addr"] != "127.0.0.1:18443" || outer.Config["path"] != "/brique" {
 			t.Fatalf("%s: outerCtx = %+v", name, outer)
 		}
+		// Caddy relays from 127.0.0.1 and names the client address for the per-address budget.
+		if proxies, _ := outer.Config["trusted_proxy"].([]any); len(proxies) != 1 || proxies[0] != "127.0.0.1" {
+			t.Fatalf("%s: trusted_proxy = %v", name, outer.Config["trusted_proxy"])
+		}
 	}
 	if _, err := deployedRootDescriptor([]byte(`{"brique":{"engine_config":{"communication":{"interfaces":[{"name":"outerCtx","driver":"ws"}]}}}}`)); err == nil {
 		t.Fatal("a non-HTTPS outerCtx was accepted")
@@ -165,6 +220,7 @@ func TestTheDeploymentArchiveCarriesTheBuildInputsButNoBuildOutput(t *testing.T)
 		"root/llm/code/llm_core_rust/main.rs":       "fn main(){}",
 		"root/llm/code/llm_core_rust/target/x/big":  "artifact",
 		"envs/env1/requirements.txt":                "httpx",
+		"envs/env1/environment.json":                pythonEnvironmentDescriptor,
 		"envs/env1/venv/lib/site.py":                "venv",
 		"wrapper/python/brique/__init__.py":         "",
 		"wrapper/python/brique/__pycache__/a.pyc":   "cache",
@@ -196,7 +252,7 @@ func TestTheDeploymentArchiveCarriesTheBuildInputsButNoBuildOutput(t *testing.T)
 		}
 		names[header.Name] = true
 	}
-	for _, name := range []string{"instance/root/context.json", "instance/root/llm/code/llm_core_rust/main.rs", "instance/envs/env1/requirements.txt", "instance/wrapper/python/brique/__init__.py"} {
+	for _, name := range []string{"instance/root/context.json", "instance/root/llm/code/llm_core_rust/main.rs", "instance/envs/env1/requirements.txt", "instance/envs/env1/environment.json", "instance/wrapper/python/brique/__init__.py"} {
 		if !names[name] {
 			t.Errorf("%s is missing", name)
 		}
@@ -205,21 +261,5 @@ func TestTheDeploymentArchiveCarriesTheBuildInputsButNoBuildOutput(t *testing.T)
 		if strings.Contains(name, "/target/") || strings.Contains(name, "/venv/") || strings.Contains(name, "__pycache__") {
 			t.Errorf("build output %s was archived", name)
 		}
-	}
-}
-
-func TestGitSSHHostReadsBothURLForms(t *testing.T) {
-	for raw, want := range map[string]string{
-		"ssh://git@codeberg.org/me/world.git":      "codeberg.org:22",
-		"ssh://git@git.example.org:2222/world.git": "git.example.org:2222",
-		"git@github.com:me/world.git":              "github.com:22",
-	} {
-		host, port, err := gitSSHHost(raw)
-		if err != nil || host+":"+port != want {
-			t.Errorf("%s = %s:%s, %v; want %s", raw, host, port, err, want)
-		}
-	}
-	if _, _, err := gitSSHHost("https://github.com/me/world.git"); err == nil {
-		t.Error("an HTTPS URL was read as SSH")
 	}
 }

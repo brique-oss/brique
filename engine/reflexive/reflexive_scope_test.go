@@ -493,6 +493,7 @@ func (f *scopeFixture) expectedStructure(principal string) map[string]string {
 	return want
 }
 
+//brique:covers read.structure | An external caller sees only what its read right allows
 func TestScopedReadStructureShowsOnlyReadableContextsAndElements(t *testing.T) {
 	f := newScopeFixture(t)
 	params := map[string]any{configuration.KeyDepth: 8, configuration.KeyMaxPerPath: 100}
@@ -552,6 +553,7 @@ func (f *scopeFixture) callHandlerOnly(principal, capability string, params map[
 	return f.response()
 }
 
+//brique:covers read.structure | An external caller sees only what its read right allows
 func TestScopedReadStructurePromotesReadableContextsUnderTheirFullPath(t *testing.T) {
 	f := newScopeFixture(t)
 	resp := f.callHandlerOnly("promoted", "read.structure", map[string]any{configuration.KeyDepth: 8}, f.loop.capReadStructure)
@@ -602,6 +604,7 @@ func TestScopedReadStructureCountsAndTruncationFollowTheReadableSet(t *testing.T
 	}
 }
 
+//brique:covers read.state | An external caller receives the reduced state
 func TestScopedReadStateIsReduced(t *testing.T) {
 	f := newScopeFixture(t)
 	local := scopeMap(t, f.local("read.state", map[string]any{}, f.loop.capReadState).Payload)
@@ -618,6 +621,8 @@ func TestScopedReadStateIsReduced(t *testing.T) {
 	}
 }
 
+//brique:covers trace.inspect | An external caller without the trace payload right
+//brique:covers trace.inspect | code unauthorized, reason payloads_not_authorized
 func TestScopedTraceInspectWithholdsMessageContentWithoutThePayloadsRight(t *testing.T) {
 	f := newScopeFixture(t)
 	base := time.Now().UTC().Add(-2 * time.Second)
@@ -652,8 +657,9 @@ func TestScopedTraceInspectWithholdsMessageContentWithoutThePayloadsRight(t *tes
 	}
 	// ...and by the handler, even if the door were bypassed.
 	refused := f.callHandlerOnly("catalog", "trace.inspect", params(true), f.loop.capTraceInspect)
-	if refused.Status == circulation.ValueStatusOK {
-		t.Fatalf("the handler served message content without the right: %#v", refused)
+	if refused.Status == circulation.ValueStatusOK || refused.Error == nil || refused.Error.Code != circulation.ValueCodeUnauthorized ||
+		refused.Error.Details[circulation.KeyReason] != "payloads_not_authorized" {
+		t.Fatalf("the handler did not refuse message content as unauthorized/payloads_not_authorized: %#v", refused)
 	}
 }
 

@@ -38,6 +38,7 @@
               "cmd": []
             },
             "run": {
+              "inherit_env": ["E2E_NODE"],
               "shell": false,
               "cmd": [
                 "python3",

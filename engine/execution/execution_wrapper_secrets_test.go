@@ -186,15 +186,16 @@ func TestWrapperSecrets_AGrantedWrapperGetsTheValueInsteadOfAnInheritedOne(t *te
 	}
 }
 
-// A wrapper that declares no secret is launched as it always was: it inherits the environment of
-// the engine. The mechanism adds to what a wrapper is given, it does not scrub what it inherits.
-func TestWrapperSecrets_AWrapperWithoutDeclarationIsLaunchedAsBefore(t *testing.T) {
+// A wrapper that declares no secret does not see a key exported in the engine's environment either: it starts from
+// the minimal environment (execution_wrapper_env.go), so the key reaches it neither by declaration nor by
+// inheritance.
+func TestWrapperSecrets_AWrapperWithoutDeclarationDoesNotInheritAnExportedKey(t *testing.T) {
 	t.Setenv("MYKEY", "inherited-value")
 	l, _, machine, out := secretsLoop(t, 0, nil, activeSecretsRuntime(t, grantW1("anthropic")))
 	storeSecret(t, machine, "anthropic", secretTestValue)
 	spawnTracked(t, l, true)
-	if got := readWhenWritten(t, out); got != "inherited-value" {
-		t.Fatalf("an undeclared wrapper saw %q, want what it inherits", got)
+	if got := readWhenWritten(t, out); got != "unset" {
+		t.Fatalf("an undeclared wrapper saw %q, want nothing", got)
 	}
 }
 

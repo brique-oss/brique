@@ -86,6 +86,10 @@ async function buildReactContextUI(
 ): Promise<ContextUIBuildOutput> {
   const outputDir = path.resolve(input.contextDir, ".spark", "dist", "ui");
   const rootViewBuiltPath = path.join(outputDir, `${input.rootViewName}.js`);
+  // H-08: the output stays in .spark/dist/ui, whatever the caller passed as root view.
+  if (path.dirname(rootViewBuiltPath) !== outputDir) {
+    throw new Error("The root view must be a plain component name.");
+  }
 
   await mkdir(outputDir, { recursive: true });
 

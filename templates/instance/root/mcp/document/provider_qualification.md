@@ -31,7 +31,7 @@ The table records the original live qualification. Current inference SDK wrapper
 
 ## How the Anthropic probes were run
 
-The script [probe_anthropic_tools.py](../../agentic/code/agentic_core/tests/provider/qualification/probe_anthropic_tools.py) sends about thirty small requests to the Messages API with the real `pilot_output` schema of a Matter pilot (the `optional` style that Anthropic gets), a test tool `get_weather`, and `output_config.format` set to `json_schema` as the adapter does. It records only status codes, error messages, stop reasons, and block types. The key comes from the environment and is never printed. The operator approved the run.
+The script [probe_anthropic_tools.py](../../agentic/code/agentic_core_python/tests/provider/qualification/probe_anthropic_tools.py) sends about thirty small requests to the Messages API with the real `pilot_output` schema of a Matter pilot (the `optional` style that Anthropic gets), a test tool `get_weather`, and `output_config.format` set to `json_schema` as the adapter does. It records only status codes, error messages, stop reasons, and block types. The key comes from the environment and is never printed. The operator approved the run.
 
 ```text
 ANTHROPIC_API_KEY=... python3 probe_anthropic_tools.py <results.json>

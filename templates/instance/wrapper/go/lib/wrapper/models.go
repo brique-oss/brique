@@ -33,7 +33,8 @@ type Params struct {
 	mu         sync.Mutex
 	resolved   map[string]any
 	consumed   map[string]bool
-	held       []*Params // results of the calls made by this call, released with it
+	held       []*Params  // results of the calls made by this call, released with it
+	call       *callState // the capacity call these parameters belong to; nil outside one
 }
 
 func newParams(values map[string]any, runtime *Runtime, origin *IntentionMsg, delegation ...string) *Params {
@@ -60,6 +61,9 @@ func (p *Params) Raw() map[string]any { return p.values }
 // Context is cancelled when the wrapper stops or loses its connection to the engine. A handler that waits on long external work
 // watches it so that it can stop before the engine's stop timeout forces the process down. It carries no deadline of its own.
 func (p *Params) Context() context.Context {
+	if p != nil && p.call != nil {
+		return p.call.ctx
+	}
 	if p == nil || p.runtime == nil || p.runtime.work == nil {
 		return context.Background()
 	}

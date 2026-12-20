@@ -34,3 +34,40 @@ func (git *Git) Transport() (string, error) {
 	}
 	return "", errors.New("Git URL must use HTTPS without credentials or SSH with an explicit user")
 }
+
+// NormalizeGitURL is the URL a deployment records for an origin, the one parser of Git URLs (review F-03, X7-02).
+// The scp form Git hosts offer by default, user@host:owner/repository.git, becomes
+// ssh://user@host/owner/repository.git: a Git host reads the path as the repository either way; a server where the
+// path is relative to the account's home needs the full ssh:// URL. The result is accepted by Transport.
+func NormalizeGitURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		user, rest, hasUser := strings.Cut(raw, "@")
+		host, repository, found := strings.Cut(rest, ":")
+		if !hasUser || !found || host == "" || repository == "" || strings.ContainsAny(host, "/@[]") {
+			return "", errors.New("Git URL must use HTTPS without credentials or SSH with an explicit user (user@host:path or ssh://user@host/path)")
+		}
+		raw = "ssh://" + user + "@" + host + "/" + strings.TrimPrefix(repository, "/")
+	}
+	if _, err := (&Git{URL: raw}).Transport(); err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+// SSHHost is the host and port an SSH Git URL connects to.
+func (git *Git) SSHHost() (string, string, error) {
+	transport, err := git.Transport()
+	if err != nil {
+		return "", "", err
+	}
+	if transport != "ssh" {
+		return "", "", errors.New("the Git URL is not an SSH URL")
+	}
+	target, _ := url.Parse(git.URL)
+	port := target.Port()
+	if port == "" {
+		port = "22"
+	}
+	return target.Hostname(), port, nil
+}

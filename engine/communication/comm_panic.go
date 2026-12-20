@@ -48,6 +48,11 @@ func (l *CommLoop) answerPanic(msg circulation.Message) func(string) {
 // family, so that its sender does not wait for its timeout. Anything else gets no answer. The answer must not take the loop down: a panic while sending
 // it is swallowed (it may run from the code that just panicked).
 func (l *CommLoop) answerIntentionError(msg circulation.Message, code, reason, text string) {
+	l.answerIntentionDetails(msg, code, map[string]any{circulation.KeyReason: reason}, text)
+}
+
+// answerIntentionDetails answers an intention with an error whose details are given (a reason and an outcome).
+func (l *CommLoop) answerIntentionDetails(msg circulation.Message, code string, details map[string]any, text string) {
 	if msg.Kind != circulation.ValueKindIntention {
 		return
 	}
@@ -71,7 +76,7 @@ func (l *CommLoop) answerIntentionError(msg circulation.Message, code, reason, t
 				Origin:  circulation.ValueOriginCommunication,
 				Code:    code,
 				Message: text,
-				Details: map[string]any{circulation.KeyReason: reason},
+				Details: details,
 			},
 		},
 	}

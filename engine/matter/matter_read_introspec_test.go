@@ -49,8 +49,8 @@ func TestMatterReadIntrospec_N1_MRI_02_CapMatterReadMaterJSON(t *testing.T) {
 	l, _, _ := newMatterLoopHarness(t)
 
 	_, _, _, ok, code, reason, _ := l.capMatterReadMaterJSON("missing")
-	if ok || code != circulation.ValueCodeInternal || reason[circulation.KeyReason] != circulation.ValueReasonReadFailed {
-		t.Fatalf("missing matter.json should fail with internal/read_failed, got ok=%v code=%q reason=%#v", ok, code, reason)
+	if ok || code != circulation.ValueCodeInternal || reason[circulation.KeyReason] != circulation.ValueReasonIOFailure {
+		t.Fatalf("missing matter.json should fail with internal/IO failure, got ok=%v code=%q reason=%#v", ok, code, reason)
 	}
 
 	dir, err := l.ensureMatterRootExists()
@@ -61,8 +61,8 @@ func TestMatterReadIntrospec_N1_MRI_02_CapMatterReadMaterJSON(t *testing.T) {
 		t.Fatalf("write invalid matter.json: %v", err)
 	}
 	_, _, _, ok, code, reason, _ = l.capMatterReadMaterJSON("m1")
-	if ok || code != circulation.ValueCodeInternal || reason[circulation.KeyReason] != circulation.ValueReasonJSONInvalid {
-		t.Fatalf("invalid json should fail with internal/json_invalid, got ok=%v code=%q reason=%#v", ok, code, reason)
+	if ok || code != circulation.ValueCodeInternal || reason[circulation.KeyReason] != circulation.ValueReasonAlgoFailure {
+		t.Fatalf("invalid json should fail with internal/algorithm_robustness_failed, got ok=%v code=%q reason=%#v", ok, code, reason)
 	}
 
 	valid := `{"objective":{"a":1},"subjective":{"b":2},"functional":{"f":3},"brique":{"substance_mode":"brique"}}`

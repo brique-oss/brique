@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "read.structure",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_read.go",
+    "file": "engine/reflexive/reflexive_read_structure.go",
     "function": "capReadStructure"
   },
   "objective": {
@@ -21,11 +21,11 @@
           },
           "depth": {
             "type": "integer",
-            "_comment": "Optional traversal depth. 0 (default) returns only context nodes recursively without content. A positive value N includes context contents and descends at most N context levels."
+            "_comment": "Optional traversal depth, 1 by default, at most 16. A positive value N includes context contents and descends at most N context levels: the default lists the addressed context with its content and its direct child contexts. 0 returns only the context nodes, recursively, without content."
           },
           "max_per_path": {
             "type": "integer",
-            "_comment": "Optional maximum number of items returned per directory node. Defaults to an engine limit when absent."
+            "_comment": "Optional maximum number of items returned per directory node, 50 by default, at most 1000."
           },
           "format": {
             "type": "string",
@@ -75,7 +75,8 @@
           "Directory container nodes (capacity/, matter/, structure/, document/, schema/, code/, ui/) always have kind='dir'. Their children have specific kinds (capacity, matter_item, structure_item, document, schema, file).",
           "matter and structure directory nodes are only included when their directory physically exists on disk.",
           "code/ and ui/ directories are scanned recursively; files within them use kind: 'file'.",
-          "build/, tmp/, trace/ and other non-Brique directories are excluded from traversal."
+          "build/, tmp/, trace/ and other non-Brique directories are excluded from traversal.",
+          "An external caller sees only what its read right allows: a Context it may not read never appears (neither its name nor its elements); its readable descendants are placed under the nearest readable ancestor, with their own relative path."
         ],
         "success": [
           "On success, read.structure returns a root navigation node plus the effective normalized query parameters.",
@@ -83,8 +84,9 @@
           "Successful traversal returns deterministic sibling ordering and per-path truncation metadata when child lists exceed max_per_path."
         ],
         "failure": [
-          "The capacity fails when scope is invalid, missing on disk, or does not designate a context child.",
-          "The capacity fails when local descriptor or filesystem access needed for traversal cannot be completed."
+          "code invalid, reason \"invalid params\" (details.field format): format is neither full nor compact; reason invalid_scope: scope is not a relative path inside the Context. A depth, max_per_path or max_nodes that is not a number is ignored and its default applies; out-of-range values are clamped.",
+          "code not_found, reason scope_not_found: scope does not exist on disk; reason scope_not_a_context: it does not designate a child Context.",
+          "A directory that cannot be listed during traversal is left out of the result rather than failing the call."
         ],
         "notes": [
           "The payload is a structural navigation snapshot, not a runtime state snapshot.",

@@ -6,8 +6,6 @@ from __future__ import annotations
 
 # The thread of the LLM: kept by default in the continuity.
 THREAD_KINDS = ("framework", "user", "pilot", "capacity_intention", "capacity_response", "memory_evocation", "continuity", "summary", "prompt", "completion")
-# The follow-up of the machinery: kept in the journal, outside the continuity by default.
-FOLLOW_UP_KINDS = ("event", "projection", "error", "control")
 # Written only by agentic_core: never accepted from outside, never reach a mailbox.
 HISTORY_ONLY_KINDS = ("framework", "summary", "prompt", "completion", "memory_evocation", "event", "projection", "error")
 # Written first, at creation, from a Matter: the cognitive frame of the continuity. A projection always carries these lines, whatever its

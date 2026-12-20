@@ -57,6 +57,47 @@ func TestTraceLoop_N1_TL_01_NewTraceLoopInitializes(t *testing.T) {
 	}
 }
 
+func TestTraceRecordingResourcesFollowLifecycle(t *testing.T) {
+	frame := &junction.ContextRegistry{}
+	disabled := NewTraceLoop(frame, map[string]any{configuration.KeyTraceInCap: 4096})
+	if disabled.ring != nil || disabled.flushReq != nil || disabled.freeBatches != nil || cap(disabled.InChan()) != traceControlInboxSize {
+		t.Fatal("disabled Trace allocated recording resources")
+	}
+	disabled.Start()
+	disabled.Stop()
+
+	enabled := NewTraceLoop(frame, map[string]any{configuration.KeyTraceEnabled: true, configuration.KeyTraceInCap: 32})
+	if enabled.ring == nil || enabled.flushReq == nil || enabled.freeBatches == nil || cap(enabled.InChan()) != 32 {
+		t.Fatal("enabled Trace is missing configured recording resources")
+	}
+	enabled.Start()
+	enabled.Stop()
+	if enabled.ring != nil || enabled.flushReq != nil || enabled.freeBatches != nil {
+		t.Fatal("stopped Trace retained recording resources")
+	}
+}
+
+func TestEventRingClearsDrainedAndDiscardedReferences(t *testing.T) {
+	ring := newEventRing(3)
+	for _, keep := range []bool{true, false} {
+		ring.push(circulation.TraceWire{UserText: "first"})
+		ring.push(circulation.TraceWire{UserText: "second"})
+		var batch []circulation.TraceWire
+		if keep {
+			batch = make([]circulation.TraceWire, 0, 3)
+		}
+		batch = ring.drainAll(batch)
+		if keep && (len(batch) != 2 || batch[0].UserText != "first" || batch[1].UserText != "second") {
+			t.Fatalf("drained events are out of order: %v", batch)
+		}
+		for _, event := range ring.buf {
+			if event.UserText != "" {
+				t.Fatal("ring retained a consumed event")
+			}
+		}
+	}
+}
+
 func TestTraceLoop_N1_TL_02_03_StartStopLifecycle(t *testing.T) {
 	frame := &junction.ContextRegistry{ContextDir: t.TempDir()}
 	l := NewTraceLoop(frame, map[string]any{configuration.KeyTraceEnabled: false})

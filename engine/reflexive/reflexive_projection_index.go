@@ -114,8 +114,13 @@ func scanAllContextsForElements(rootCtxDir string, ctxFilter []string) ([]Scanne
 	}
 	filtered := len(want) > 0
 
-	var walk func(dir, ctxID, name string)
-	walk = func(dir, ctxID, name string) {
+	selection := newProjectionSelection(rootCtxDir)
+	var walk func(dir, ctxID, name string) error
+	walk = func(dir, ctxID, name string) error {
+		excluded, err := selection.excludedAncestor(ctxID)
+		if err != nil || excluded != "" {
+			return err
+		}
 		if !filtered || hasKey(want, ctxID) {
 			out = append(out, ScannedElement{
 				CtxID:         ctxID,
@@ -129,11 +134,16 @@ func scanAllContextsForElements(rootCtxDir string, ctxFilter []string) ([]Scanne
 			}
 		}
 		for _, child := range childContextDirs(dir) {
-			walk(filepath.Join(dir, child), ctxID+"/"+child, child)
+			if err := walk(filepath.Join(dir, child), ctxID+"/"+child, child); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
 	if _, err := os.Stat(filepath.Join(rootCtxDir, ContextDescriptorFilename)); err == nil {
-		walk(rootCtxDir, shared.RootContextID, "")
+		if err := walk(rootCtxDir, shared.RootContextID, ""); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

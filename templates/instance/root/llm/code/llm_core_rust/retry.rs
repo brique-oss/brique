@@ -8,7 +8,7 @@
 //! (408) or a broken connection is asked again, waiting longer each time (the Retry-After of the provider when it gives one).
 //! Any other answer is returned at once: a refusal (400, 401, 403...) will not change by waiting.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brique_wrapper::{Error, Value};
 
@@ -73,17 +73,27 @@ pub fn post_with_retry(
 }
 
 /// The providers over HTTPS.
+/// Every attempt ends by `deadline`: the whole exchange, attempts included, is bounded. A proxy of the environment given to
+/// this wrapper (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, by `run.inherit_env`) is followed, as in Python (X4-14); the
+/// certificate bundle of `SSL_CERT_FILE` replaces the system's roots (rustls-native-certs).
 pub struct Https {
-    pub timeout: Duration,
+    pub deadline: Instant,
+}
+
+impl Https {
+    /// The time left before the deadline, None once it has passed.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+    }
 }
 
 impl Poster for Https {
     fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Answer, Transport> {
+        let left = self.remaining().ok_or_else(|| Transport("timed out".into()))?;
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
-            .timeout_connect(self.timeout)
-            .timeout_read(self.timeout)
-            .timeout_write(self.timeout)
+            .timeout(left)
+            .try_proxy_from_env(true)
             .build();
         let mut request = agent.post(url);
         for (name, value) in headers {

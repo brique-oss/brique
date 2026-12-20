@@ -29,6 +29,7 @@ import (
 	"brique_engine/engine/security/policysrc"
 	"brique_engine/engine/security/trust"
 	"brique_engine/engine/shared"
+	"brique_engine/platform/filesystem"
 	"brique_engine/platform/protectedfile"
 )
 
@@ -98,8 +99,12 @@ type ApplyResult struct {
 	Hash       string
 	Unchanged  bool
 	Warnings   []string
+	// Reloaded means the engine was signalled; Adopted that it then ran this generation.
 	Reloaded   bool
+	Adopted    bool
 	ReloadNote string
+	// Pruned lists the old generations removed after the install.
+	Pruned []string
 }
 
 // Apply compiles the source, checks that the engine would accept the successor,
@@ -114,6 +119,13 @@ func (d *Dir) Apply(options ApplyOptions) (*ApplyResult, error) {
 	if compiled.Head != nil && !options.Force && sameAccess(compiled.Head.Policy, compiled.Result.Policy) {
 		result.Unchanged = true
 		result.Generation, result.Revision, result.Hash = compiled.Head.Name, compiled.Head.Revision, compiled.Head.Hash
+		// Nothing new to install, but the engine may still run an older generation (a reload it
+		// refused, a restart): the reload is then still owed.
+		if options.Reload {
+			if active, err := d.ActiveGeneration(); err == nil && active != nil && active.Revision < compiled.Head.Revision {
+				d.reloadAndWait(result)
+			}
+		}
 		return result, nil
 	}
 
@@ -170,16 +182,9 @@ func (d *Dir) Apply(options ApplyOptions) (*ApplyResult, error) {
 		return nil, err
 	}
 	result.Generation, result.Revision, result.Hash = name, compiled.Revision, decoded.PolicyHash()
-	// The engine adopts exactly one successor per reload, so generations that
-	// were installed but never adopted need one reload each.
-	if active, err := d.ActiveGeneration(); err == nil && active != nil && compiled.Revision > active.Revision+1 {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"%d generations are waiting to be adopted (the engine runs %s): the engine takes one per reload, so reload it %d times",
-			compiled.Revision-active.Revision, active.Name, compiled.Revision-active.Revision))
-	}
-	if options.Reload {
-		result.Reloaded, result.ReloadNote = d.signalEngine()
-	}
+	// A reload adopts every installed successor in order, so generations installed while the
+	// engine was stopped are adopted together.
+	d.finishInstall(result, options.Reload)
 	return result, nil
 }
 
@@ -233,7 +238,23 @@ func (d *Dir) install(name string, bootstrapBytes, envelope []byte) error {
 	if _, err := os.Stat(d.abs(path.Join(GenerationsDir, name))); err == nil {
 		return fmt.Errorf("generation %s already exists", name)
 	}
-	return os.Rename(d.abs(staging), d.abs(path.Join(GenerationsDir, name)))
+	if err := os.Rename(d.abs(staging), d.abs(path.Join(GenerationsDir, name))); err != nil {
+		return err
+	}
+	return flushGeneration(name, d.abs(GenerationsDir))
+}
+
+var syncGenerationDirectory = filesystem.SyncDirectory
+
+// flushGeneration makes an installed generation survive a crash: its folder entry, and the generations folder itself
+// when this install created it (review A1-07). A generation whose name may be lost is reported, not taken as applied.
+func flushGeneration(name, generations string) error {
+	for _, directory := range []string{generations, filepath.Dir(generations)} {
+		if err := syncGenerationDirectory(directory); err != nil {
+			return fmt.Errorf("generation %s is installed but could not be flushed to disk: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // installInInstance publishes the signed policy of a generation in the instance's security
@@ -252,7 +273,10 @@ func (d *Dir) installInInstance(name string, envelope []byte) error {
 	if _, err := os.Stat(d.generationsAbs(path.Join(GenerationsDir, name))); err == nil {
 		return fmt.Errorf("generation %s already exists", name)
 	}
-	return os.Rename(d.generationsAbs(staging), d.generationsAbs(path.Join(GenerationsDir, name)))
+	if err := os.Rename(d.generationsAbs(staging), d.generationsAbs(path.Join(GenerationsDir, name))); err != nil {
+		return err
+	}
+	return flushGeneration(name, d.generationsAbs(GenerationsDir))
 }
 
 // SignPolicy signs a policy document with an authority key and returns the

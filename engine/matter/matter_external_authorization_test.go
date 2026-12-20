@@ -215,7 +215,7 @@ func TestMatterExternalAuthorizedRequestReachesReviewedHandler(t *testing.T) {
 	loop := fixture.loop()
 	loop.frame.ContextDir = t.TempDir()
 	called := make(chan struct{}, 1)
-	loop.caps["matter.read"] = func(*MatterLoop, circulation.Message) {
+	loop.testCapTable()["matter.read"] = func(*MatterLoop, circulation.Message) {
 		called <- struct{}{}
 	}
 

@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"brique_engine/platform/filesystem"
 )
 
 func maintenanceKey(index int) Key {
@@ -296,5 +298,79 @@ func TestAnUnfinishedEntryIsForgottenOnlyADayAfterItsRetention(t *testing.T) {
 		if _, droppable, _ := ledger.Footprint(test.at); droppable != test.want {
 			t.Errorf("%s: droppable=%d, want %d", test.name, droppable, test.want)
 		}
+	}
+}
+
+// A request whose envelope expires leaves no proof once its entry is dropped: the journal does not
+// grow with every admission. An intention file, which never expires, keeps its proof (A2-01).
+func TestExpiringRequestsLeaveNoProofAfterCompaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay.journal")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := OpenKeepingIntentionIDs(file, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	now := time.Now().UTC()
+	for index, expiring := range []bool{true, false} {
+		key := maintenanceKey(index + 1)
+		result := ledger.reserveBatch([]reserveRequest{{key: key, requestHash: testHash(byte(index + 1)),
+			expiresAt: now.Add(-time.Hour), retainUntil: now.Add(-time.Minute), expiring: expiring}})[0]
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		_ = ledger.MarkDispatched(key, testHash(byte(index+1)))
+		if err := ledger.Complete(key, testHash(byte(index+1)), []byte("answer")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replacement, err := os.OpenFile(path+".compact", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := ledger.CompactDropping(replacement, func() error { return os.Rename(path+".compact", path) }, now); err != nil || dropped != 2 {
+		t.Fatalf("compact: dropped %d, err=%v", dropped, err)
+	}
+	if _, remembered := ledger.remembered[maintenanceKey(1)]; remembered {
+		t.Fatal("an expiring request left a proof")
+	}
+	if _, remembered := ledger.remembered[maintenanceKey(2)]; !remembered {
+		t.Fatal("an intention file lost its proof")
+	}
+}
+
+// A compaction whose directory cannot be flushed leaves the ledger on the compacted
+// journal (the name on disk) and stops it: the reservations made after it would be lost
+// if the old journal came back after a crash (review A2-09).
+func TestACompactionThatCannotBeMadeDurableStopsTheLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay.journal")
+	limits := DefaultLimits()
+	limits.MaxEntries = 40
+	ledger := openAt(t, path, limits)
+	service := newService(t, ledger)
+	now := time.Now().UTC()
+	past := now.Add(-2 * time.Hour)
+	for index := 1; index <= limits.MaxEntries; index++ {
+		finish(t, ledger, index, past, past.Add(time.Hour))
+	}
+	flushFailure := errors.New("flush refused")
+	syncJournalDirectory = func(string) error { return flushFailure }
+	t.Cleanup(func() { syncJournalDirectory = filesystem.SyncDirectory })
+	var last int64
+	if _, _, err := service.Maintain(path, now, &last); !errors.Is(err, ErrInstallNotDurable) {
+		t.Fatalf("Maintain = %v, want ErrInstallNotDurable", err)
+	}
+	if _, err := ledger.Reserve(maintenanceKey(1000), testHash(1), now.Add(time.Minute), now.Add(time.Hour)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("the ledger kept admitting after an undurable compaction: %v", err)
+	}
+	active, err := ledger.file.Stat()
+	if err != nil {
+		t.Fatalf("the ledger lost its journal: %v", err)
+	}
+	if onDisk, err := os.Stat(path); err != nil || !os.SameFile(active, onDisk) {
+		t.Fatalf("the ledger does not hold the journal named on disk: %v", err)
 	}
 }

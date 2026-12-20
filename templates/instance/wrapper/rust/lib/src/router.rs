@@ -7,10 +7,12 @@
 //! wrapper can still make progress; capacity and Matter work goes through it.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
+use crate::duration::{max_duration, CallState};
 use crate::errors::public;
 use crate::matters::{write_value, Subscription};
 use crate::registry::normalize_context;
@@ -135,12 +137,37 @@ pub(crate) fn wire_reference(entry: &Map<String, Value>) -> Option<Value> {
 }
 
 fn handle(runtime: &Runtime, intention: Arc<Intention>, delegation: &str, lease: Arc<Lease>) {
+    let call = Arc::new(CallState::default());
     // A panic of hosted code answers the caller with a bounded internal failure instead of leaving it waiting for a response
     // that would never come.
     let outcome = catch_unwind(AssertUnwindSafe(|| match intention.to.r#type.as_str() {
         TYPE_USER => {
-            let result = execute(runtime, &intention, delegation, &lease);
-            send_result(runtime, &intention, delegation, result);
+            let limit = max_duration(&relative_context(runtime, &intention.to.context), &intention.to.cap);
+            // Past its maximum duration the caller is answered at once; the hosted code keeps its slot until it returns.
+            let (stop, stopped) = channel::<()>();
+            let (watch_runtime, watch_intention, watch_delegation, watch_call) =
+                (runtime.clone(), intention.clone(), delegation.to_string(), call.clone());
+            let watcher = std::thread::Builder::new().name("brique-max-duration".into()).spawn(move || {
+                if let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(limit) {
+                    if watch_call.claim() {
+                        let timeout = public("timeout", "capacity exceeded its maximum duration", "max_duration_exceeded");
+                        send_failure(&watch_runtime, &watch_intention, &watch_delegation, timeout);
+                    }
+                }
+            });
+            let result = execute(runtime, &intention, delegation, &lease, &call);
+            drop(stop);
+            if let Ok(watcher) = watcher {
+                let _ = watcher.join();
+            }
+            if call.claim() {
+                send_result(runtime, &intention, delegation, result);
+            } else {
+                runtime.log(&format!(
+                    "event=late_result_dropped intention_id={} cap={}",
+                    intention.intention_id, intention.to.cap
+                ));
+            }
         }
         TYPE_MATTER => handle_matter(runtime, &intention, delegation, &lease),
         _ => {
@@ -153,7 +180,9 @@ fn handle(runtime: &Runtime, intention: Arc<Intention>, delegation: &str, lease:
             .map(|text| text.to_string())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "panic".into());
-        send_failure(runtime, &intention, delegation, format!("handler panic: {what}").into());
+        if call.claim() {
+            send_failure(runtime, &intention, delegation, format!("handler panic: {what}").into());
+        }
     }
 }
 
@@ -162,6 +191,7 @@ fn execute(
     intention: &Arc<Intention>,
     delegation: &str,
     lease: &Arc<Lease>,
+    call: &Arc<CallState>,
 ) -> Result<Map<String, Value>, Error> {
     let context = relative_context(runtime, &intention.to.context);
     let binding = runtime
@@ -173,7 +203,8 @@ fn execute(
     if !matters.is_empty() {
         values.insert("@matter".into(), Value::Object(matters));
     }
-    let params = Params::new(values, runtime.clone(), intention.clone(), delegation.to_string(), Some(lease.clone()));
+    let params = Params::new(values, runtime.clone(), intention.clone(), delegation.to_string(), Some(lease.clone()))
+        .with_call(call.clone());
     let value = (binding.handler)(&params)?;
     Ok(normalize_result(value))
 }
@@ -322,8 +353,7 @@ fn send_failure(runtime: &Runtime, intention: &Intention, delegation: &str, err:
         (public.code.clone(), public.message.clone())
     } else if let Some(transit) = err.downcast_ref::<crate::TransitError>() {
         details.insert("reason".into(), json!(transit.reason));
-        let code = if transit.reason == "not_found" { "not_found" } else { "invalid" };
-        (code.to_string(), transit.message.clone())
+        (transit.code().to_string(), transit.message.clone())
     } else {
         let error_id = crate::ids::new_id();
         let (message, reason) = if intention.to.r#type == TYPE_MATTER {

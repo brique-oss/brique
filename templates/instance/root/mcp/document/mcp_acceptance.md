@@ -26,15 +26,16 @@ Status: **covered** (a test asserts the required result), **partial** (part of i
 |---|---|---|
 | G | gateway (`client_mcp_gateway`) | `cd root/mcp/client/code/client_mcp_gateway && go test -race ./gateway/` |
 | S | inbound MCP servers (`mcp_server_go`) | `cd root/mcp/code/mcp_server_go && go test -race .`; against the running instance: `go test -tags live .` (see `live_test.go`) |
-| A | Agentic contract | `cd root/agentic/code && python3 -m unittest discover -s agentic_core/tests/contract -t .` |
-| P | provider adapters | `cd root/agentic/code && python3 -m unittest discover -s agentic_core/tests/provider -t .` |
-| I | Agentic integration (real engine, fake model) | `cd root/agentic/code && BRIQUE_IT=1 BRIQUE_IT_WS=ws://127.0.0.1:<port>/agentic/test/ws python3 -m unittest discover -s agentic_core/tests -t .` |
-| R | real model (Anthropic) | `BRIQUE_REAL_LLM=1 BRIQUE_IT_WS=... python3 -m unittest agentic_core.tests.real.test_mcp_tool_pilot agentic_core.tests.real.test_native_tools` (the MCP one needs `go run ./testserver` in the gateway module) |
+| A | Agentic implementation-level scenarios cited in the original acceptance matrix | Historical Python tests in `root/agentic/code/agentic_core_python/tests/contract/` and the corresponding Rust implementation tests. |
+| V | Agentic Capacity contracts (current) | Invoke `/root/validation/capacity.validate` with `capacity_ref` (for example `/root/agentic/runtime/pilot.activate`). The tests in the declaring Context run with the descriptor-selected wrapper. |
+| P | provider adapters | `cd root/agentic/code/agentic_core_python && ../../../../envs/env1/venv/bin/python3 -m unittest discover -s tests/provider -t .` |
+| I | Agentic integration (real engine, fake model) | From `root/agentic/code/agentic_core_python`, set `BRIQUE_IT=1` and `BRIQUE_IT_WS=ws://127.0.0.1:<port>/atelier/validation_agentic/scenarios/ws`, then run `../../../../envs/env1/venv/bin/python3 -m unittest discover -s tests/integration -t .`. |
+| R | real model (Anthropic) | From `root/agentic/code/agentic_core_python`, set `BRIQUE_REAL_LLM=1` and `BRIQUE_IT_WS` to the scenario endpoint, then run `../../../../envs/env1/venv/bin/python3 -m unittest tests.real.test_mcp_tool_pilot tests.real.test_native_tools`. The MCP scenario requires the gateway test server. |
 | E | engine (repository `brique`) | `go test ./engine/... ./cmd/... ./platform/...` |
-| M | policy matrix | `BRIQUE_SEC=<brique-sec> sh security/check_mcp_policy.sh` |
+| M | template policy matrix (repository `brique`) | `go test ./engine/security/secadmin -run TestInstanceTemplateMCPPolicy` |
 | Q | SDK qualification | `cd root/mcp/code/mcp_sdk_qualification && go test .` |
 
-The Python suites run with `envs/env1/venv/bin/python3`.
+The Python suites run with `envs/env1/venv/bin/python3`. The real-engine scenarios address Capacities, independently of whether Rust or Python serves them. The acceptance matrix below records its original evidence and test identifiers. For current contractual observations use V, including `test_pilot_activate_contract.py` in `root/agentic/runtime/test/`. The later real-model qualification covered the public MCP plan and model-selected calls, OAuth renewal and revocation, and downstream-secret scanning in the Rust configuration.
 
 ## Scenarios
 

@@ -23,8 +23,7 @@ package reflexive
 // Split out of reflexive_sqlite.go; same package, no behavior of its own.
 
 import (
-	"brique_engine/engine/circulation"
-	"brique_engine/engine/shared"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -35,6 +34,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"brique_engine/engine/circulation"
+	"brique_engine/engine/shared"
 )
 
 // vocabularyPath
@@ -288,67 +290,76 @@ func (l *ReflexiveLoop) capSQLiteVocabularyPatch(msg circulation.Message) {
 	patch, _ = stripProjectionIgnoredKeys(patch).(map[string]any)
 	valuePatch, hasValuePatch := parseVocabularyValuePatch(patch)
 
-	// 1) Load existing overlay (if any)
-	cur, _ := loadVocabulary(l.frame.ContextDir)
-
-	// 2) Apply patch (deterministic deep-merge)
-	mergePatch := patch
-	if hasValuePatch {
-		mergePatch = buildVocabularyAddPatch(valuePatch.add)
-	}
-	var next map[string]any
-	if hasValuePatch {
-		next = normalizeVocabularyLeafLists(cur)
-		for _, op := range valuePatch.add {
-			addVocabularyLeafValue(next, op.Path, op.Value)
-		}
-	} else {
-		next = normalizeVocabularyLeafLists(deepMergeJSON(cur, mergePatch))
-	}
-	for _, op := range valuePatch.remove {
-		removeVocabularyLeafValue(next, op.Path, op.Value)
-	}
-	next = filterVocabulary(normalizeVocabularyLeafLists(next))
-	mergePatch = filterVocabulary(normalizeVocabularyLeafLists(mergePatch))
-
-	// 3) Atomic write overlay file
-	if err := writeVocabularyFiles(l.frame.ContextDir, next, 0o644); err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: "write_failed"},
-			err.Error(),
-		))
+	if err := ensureProjectionDir(l.frame.ContextDir); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "mkdir_failed"}, err.Error()))
 		return
 	}
-
-	// 4) Apply patch to projection (add-only, no full rebuild)
 	db, err := l.projection()
 	if err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable,
-			map[string]any{circulation.KeyReason: "db_open_failed"},
-			err.Error(),
-		))
+		l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable, map[string]any{circulation.KeyReason: "db_open_failed"}, err.Error()))
 		return
 	}
-
+	if err := createMeaningSchema(db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration, map[string]any{circulation.KeyReason: "schema_create_failed"}, err.Error()))
+		return
+	}
 	if err := createVocabularySchema(db); err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
-			map[string]any{circulation.KeyReason: "vocab_schema_failed"},
-			err.Error(),
-		))
+		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration, map[string]any{circulation.KeyReason: "vocab_schema_failed"}, err.Error()))
 		return
 	}
-
-	// Insert-only from patch additions. Value removals are explicit deletes.
-	added, err := vocabularyApplyAddOnly(db, mergePatch)
+	if err := ensureVocabularySources(l.frame.ContextDir, db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: "vocab_patch_apply_failed"},
-			err.Error(),
-		))
+		l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable, map[string]any{circulation.KeyReason: "tx_begin_failed"}, err.Error()))
 		return
 	}
+	defer tx.Rollback()
+	sources, err := normalizedVocabularySources(tx)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	selection := newProjectionSelection(l.frame.ContextDir)
+
+	// 2) Apply patch (deterministic deep-merge)
 	if hasValuePatch {
-		_ = vocabularyApplyValueRemoves(db, valuePatch.remove)
+		for _, op := range valuePatch.add {
+			addVocabularyLeafValue(sources.Manual, op.Path, op.Value)
+		}
+	} else {
+		sources.Manual = mergeVocabulary(sources.Manual, normalizeVocabularyLeafLists(patch))
+	}
+	for _, op := range valuePatch.remove {
+		removeVocabularyLeafValue(sources.Manual, op.Path, op.Value)
+		removeVocabularyLeafValue(sources.Legacy, op.Path, op.Value)
+		for _, observed := range sources.Observed {
+			removeVocabularyLeafValue(observed, op.Path, op.Value)
+		}
+	}
+	sources.Manual = filterVocabulary(normalizeVocabularyLeafLists(sources.Manual))
+	if _, err := sources.pruneExcluded(selection); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "scan_failed"}, err.Error()))
+		return
+	}
+	_, added, err := replaceVocabularySources(tx, sources)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_patch_apply_failed"}, err.Error()))
+		return
+	}
+	if err := markVocabularyPending(tx, true); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "meta_failed"}, err.Error()))
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_patch_apply_failed"}, err.Error()))
+		return
+	}
+	if err := finalizeVocabularyState(l.frame.ContextDir, db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "write_failed"}, err.Error()))
+		return
 	}
 
 	l.emitResponseOK(in, map[string]any{
@@ -403,33 +414,59 @@ func (l *ReflexiveLoop) capSQLiteVocabularyDeletePath(msg circulation.Message) {
 		return
 	}
 
+	if err := createMeaningSchema(db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration, map[string]any{circulation.KeyReason: "schema_create_failed"}, err.Error()))
+		return
+	}
+	if err := ensureVocabularySources(l.frame.ContextDir, db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
 	nodeID, err := resolveVocabNodeID(db, pathStr)
-	if err != nil || nodeID == nil {
-		l.emitResponseError(errorResp(in,
-			circulation.ValueCodeNotFound,
-			map[string]any{"reason": "path_not_found"},
-			"vocabulary path not found",
-		))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable, map[string]any{circulation.KeyReason: "query_failed"}, err.Error()))
 		return
 	}
-
-	if _, err := db.Exec(`DELETE FROM vocab_nodes WHERE node_id=?`, *nodeID); err != nil {
-		l.emitResponseError(errorResp(in,
-			circulation.ValueCodeInternal,
-			map[string]any{"reason": "delete_failed"},
-			err.Error(),
-		))
+	if nodeID == nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeNotFound, map[string]any{"reason": "path_not_found"}, "vocabulary path not found"))
 		return
 	}
-
-	// ------------------------
-	// 2) Delete from vocabulary.json
-	// ------------------------
-
-	vocab, _ := loadVocabulary(l.frame.ContextDir)
-	if vocab != nil {
-		removePathFromVocabularyJSON(vocab, pathStr)
-		_ = writeVocabularyFiles(l.frame.ContextDir, vocab, 0o644)
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable, map[string]any{circulation.KeyReason: "tx_begin_failed"}, err.Error()))
+		return
+	}
+	defer tx.Rollback()
+	sources, err := normalizedVocabularySources(tx)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	normalizedPath := strings.ReplaceAll(strings.Trim(pathStr, "/"), "/", ".")
+	removePathFromVocabularyJSON(sources.Manual, normalizedPath)
+	removePathFromVocabularyJSON(sources.Legacy, normalizedPath)
+	for _, observed := range sources.Observed {
+		removePathFromVocabularyJSON(observed, normalizedPath)
+	}
+	if _, err := sources.pruneExcluded(newProjectionSelection(l.frame.ContextDir)); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "scan_failed"}, err.Error()))
+		return
+	}
+	if _, _, err := replaceVocabularySources(tx, sources); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "delete_failed"}, err.Error()))
+		return
+	}
+	if err := markVocabularyPending(tx, true); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "meta_failed"}, err.Error()))
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "delete_failed"}, err.Error()))
+		return
+	}
+	if err := finalizeVocabularyState(l.frame.ContextDir, db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "write_failed"}, err.Error()))
+		return
 	}
 
 	l.emitResponseOK(in, map[string]any{
@@ -794,286 +831,6 @@ func normalizeVocabularyLeafValue(value any) any {
 	}
 }
 
-// rebuildVocabularyFromJSON
-//
-// Functional role (Brique DSL):
-// - rebuild full SQLite vocabulary projection from merged vocabulary JSON document.
-//
-//
-// Expected Message Fields:
-// - none.
-//
-// Expected Params Keys/values:
-// - none.
-//
-// Produced Response Fields:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Response Payload Keys/values:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Trace:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Outbound Message:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// State/Storage Effects:
-// - clears and repopulates SQLite `vocab_nodes`.
-//
-// Inputs:
-// - exec any, vocab map[string]any.
-//
-//
-// Outputs:
-// - returns (int, error).
-//
-//
-// Contract:
-// - Reports failure via returned `error`; callers convert it to the appropriate circulation response semantics.
-
-func rebuildVocabularyFromJSON(exec any, vocab map[string]any) (int, error) {
-	// exec can be *sql.DB or *sql.Tx; we only need Query/Exec.
-	q, ok := exec.(interface {
-		Exec(string, ...any) (sql.Result, error)
-		Query(string, ...any) (*sql.Rows, error)
-		QueryRow(string, ...any) *sql.Row
-	})
-	if !ok {
-		return 0, errors.New("invalid exec")
-	}
-	vocab = filterVocabulary(normalizeVocabularyLeafLists(vocab))
-
-	// Clear table
-	if _, err := q.Exec(`DELETE FROM vocab_nodes;`); err != nil {
-		return 0, err
-	}
-
-	// Root node is implicit: parent_id NULL queries use NULL.
-	// This function projects the provided vocabulary JSON into vocab_nodes.
-
-	insertSeg := func(parentID *int64, seg string) (int64, error) {
-		_, err := q.Exec(
-			`INSERT OR IGNORE INTO vocab_nodes(parent_id, kind, seg) VALUES(?, 'seg', ?)`,
-			parentID, seg,
-		)
-		if err != nil {
-			return 0, err
-		}
-
-		var id int64
-		err = q.QueryRow(
-			`SELECT node_id FROM vocab_nodes WHERE parent_id IS ? AND kind='seg' AND seg=?`,
-			parentID, seg,
-		).Scan(&id)
-		return id, err
-	}
-
-	ensureSegPath := func(path string) (*int64, error) {
-		path = strings.TrimSpace(path)
-		if path == "" {
-			return nil, nil
-		}
-		segs := strings.Split(path, ".")
-		var parent *int64 = nil
-		var pid int64
-		for _, s := range segs {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				continue
-			}
-			id, err := insertSeg(parent, s)
-			if err != nil {
-				return nil, err
-			}
-			pid = id
-			parent = &pid
-		}
-		return parent, nil
-	}
-
-	applyVocab := func() error {
-		if vocab == nil {
-			return nil
-		}
-
-		// Helper: ensure seg path and return node_id (int64) of the leaf segment.
-		ensureSegPathID := func(segPath string) (int64, error) {
-			p, err := ensureSegPath(segPath) // your existing helper returns *int64
-			if err != nil {
-				return 0, err
-			}
-			if p == nil {
-				// empty path (root) has no node_id
-				return 0, fmt.Errorf("empty seg path")
-			}
-			return *p, nil
-		}
-
-		// Value inserts (same as you had, but parentID is int64)
-		insertValText := func(parentID int64, s string) error {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				return nil
-			}
-			_, err := q.Exec(
-				`INSERT OR IGNORE INTO vocab_nodes(parent_id, kind, vtype, v_text) VALUES(?, 'val', 'text', ?)`,
-				parentID, s,
-			)
-			return err
-		}
-
-		insertValNum := func(parentID int64, n float64) error {
-			_, err := q.Exec(
-				`INSERT OR IGNORE INTO vocab_nodes(parent_id, kind, vtype, v_num) VALUES(?, 'val', 'num', ?)`,
-				parentID, n,
-			)
-			return err
-		}
-
-		// walkOverlay:
-		// - baseSegPath is the current segment path ("brique.objective", etc.)
-		// Rules:
-		// - map keys ALWAYS declare segments (even if value is null)
-		// - scalar values declare vocab values under baseSegPath
-		// - array declares a set of values (scalars) and/or unions of nested objects
-		var walkOverlay func(v any, baseSegPath string) error
-		walkOverlay = func(v any, baseSegPath string) error {
-			switch x := v.(type) {
-
-			case map[string]any:
-				// Deterministic key order
-				keys := make([]string, 0, len(x))
-				for k := range x {
-					k = strings.TrimSpace(k)
-					if k != "" && !isProjectionIgnoredKey(k) {
-						keys = append(keys, k)
-					}
-				}
-				sort.Strings(keys)
-
-				for _, k := range keys {
-					segPath := k
-					if baseSegPath != "" {
-						segPath = baseSegPath + "." + k
-					}
-
-					// Always declare the segment path (key), even if the value is null.
-					if _, err := ensureSegPath(segPath); err != nil {
-						return err
-					}
-
-					// Now interpret the value under this key.
-					val := x[k]
-					if err := walkOverlay(val, segPath); err != nil {
-						return err
-					}
-				}
-				return nil
-
-			case []any:
-				// Array = set of possibilities at THIS baseSegPath.
-				// - Scalars => values under baseSegPath
-				// - Objects => merge their declared segments under baseSegPath
-				// - Nested arrays => flatten recursively
-				for _, it := range x {
-					if err := walkOverlay(it, baseSegPath); err != nil {
-						return err
-					}
-				}
-				return nil
-
-			case string:
-				if baseSegPath == "" {
-					return nil // root scalar doesn't define a location
-				}
-				parentID, err := ensureSegPathID(baseSegPath)
-				if err != nil {
-					return err
-				}
-				return insertValText(parentID, x)
-
-			case float64:
-				if baseSegPath == "" {
-					return nil
-				}
-				parentID, err := ensureSegPathID(baseSegPath)
-				if err != nil {
-					return err
-				}
-				return insertValNum(parentID, x)
-
-			case json.Number:
-				f, err := x.Float64()
-				if err != nil {
-					return err
-				}
-				return walkOverlay(f, baseSegPath)
-
-			case int:
-				if baseSegPath == "" {
-					return nil
-				}
-				parentID, err := ensureSegPathID(baseSegPath)
-				if err != nil {
-					return err
-				}
-				return insertValNum(parentID, float64(x))
-
-			case int64:
-				if baseSegPath == "" {
-					return nil
-				}
-				parentID, err := ensureSegPathID(baseSegPath)
-				if err != nil {
-					return err
-				}
-				return insertValNum(parentID, float64(x))
-
-			case nil:
-				// nil means "segment declared, no values declared"
-				return nil
-
-			default:
-				// permissive coercion for json.Number or other types
-				b, err := json.Marshal(x)
-				if err != nil {
-					return nil
-				}
-				var y any
-				if err := json.Unmarshal(b, &y); err != nil {
-					return nil
-				}
-				return walkOverlay(y, baseSegPath)
-			}
-		}
-
-		// Start walking at root: top-level keys become top-level segments.
-		return walkOverlay(vocab, "")
-	}
-
-	if err := applyVocab(); err != nil {
-		return 0, err
-	}
-
-	// Count nodes
-	var total int
-	_ = q.QueryRow(`SELECT COUNT(1) FROM vocab_nodes`).Scan(&total)
-	return total, nil
-}
-
 // buildObservedVocabularyJSON
 //
 // Functional role (Brique DSL):
@@ -1167,7 +924,7 @@ func buildObservedVocabularyForRows(db interface {
 		if err != nil {
 			return out, err
 		}
-		out = deepMergeJSON(out, part)
+		out = mergeVocabulary(out, part)
 	}
 	return out, nil
 }
@@ -1451,74 +1208,6 @@ func numericVocabularyValue(value any) (float64, bool) {
 	}
 }
 
-// addObservedPathsToVocabularyJSON
-//
-// Functional role (Brique DSL):
-// - merge multiple observed dotted paths into current vocabulary JSON view.
-//
-//
-// Expected Message Fields:
-// - none.
-//
-// Expected Params Keys/values:
-// - none.
-//
-// Produced Response Fields:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Response Payload Keys/values:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Trace:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Outbound Message:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// State/Storage Effects:
-// - allocates a new top-level map and reuses nested branches from `current`.
-//
-// Inputs:
-// - current map[string]any, dottedPaths []string.
-//
-//
-// Outputs:
-// - returns map[string]any.
-//
-//
-// Contract:
-// - Shallow-copies top-level map before adding observed paths.
-
-func addObservedPathsToVocabularyJSON(current map[string]any, dottedPaths []string) map[string]any {
-	if current == nil {
-		current = map[string]any{}
-	}
-	out := make(map[string]any, len(current))
-	for k, v := range current {
-		out[k] = v
-	}
-	for _, p := range dottedPaths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		addObservedPath(out, p)
-	}
-	return out
-}
-
 func writeVocabularyFiles(rootCtxDir string, vocab map[string]any, perm os.FileMode) error {
 	filtered := filterVocabulary(normalizeVocabularyLeafLists(vocab))
 	if err := atomicWriteJSON(vocabularyPath(rootCtxDir), filtered, perm); err != nil {
@@ -1617,7 +1306,7 @@ func isVocabularyEligiblePath(path string) bool {
 	}
 	if segments[0] == circulation.KeyBrique && len(segments) > 1 {
 		switch segments[1] {
-		case "revision", "cap_name", "rel_ctx", "wrapper", "wrapper_name", "file",
+		case "revision", "cap_name", "rel_ctx", "wrapper", "wrapper_name", "file", "max_duration_s", "projection",
 			circulation.KeySubstanceFraming, circulation.KeySubstanceSizeBytes, circulation.KeySubstanceLineCount:
 			return false
 		}
@@ -1817,201 +1506,6 @@ func vocabEnsureSegPath(exec any, dotted string) (*int64, error) {
 	return parent, nil
 }
 
-// vocabularyApplyAddOnly
-//
-// Functional role (Brique DSL):
-// - apply add-only vocabulary overlay patch into SQLite vocabulary projection.
-//
-//
-// Expected Message Fields:
-// - none.
-//
-// Expected Params Keys/values:
-// - none.
-//
-// Produced Response Fields:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Response Payload Keys/values:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Trace:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Outbound Message:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// State/Storage Effects:
-// - inserts missing segment and value rows into SQLite `vocab_nodes`.
-//
-// Inputs:
-// - exec any, patch map[string]any.
-//
-//
-// Outputs:
-// - returns (int, error).
-//
-//
-// Contract:
-// - Reports failure via returned `error`; callers convert it to the appropriate circulation response semantics.
-
-func vocabularyApplyAddOnly(exec any, patch map[string]any) (int, error) {
-	if patch == nil {
-		return 0, nil
-	}
-	patch = filterVocabulary(normalizeVocabularyLeafLists(patch))
-	q, ok := exec.(interface {
-		Exec(string, ...any) (sql.Result, error)
-		QueryRow(string, ...any) *sql.Row
-	})
-	if !ok {
-		return 0, errors.New("invalid exec")
-	}
-
-	ensureSegPathID := func(segPath string) (int64, error) {
-		p, err := vocabEnsureSegPath(exec, segPath)
-		if err != nil {
-			return 0, err
-		}
-		if p == nil {
-			return 0, fmt.Errorf("empty seg path")
-		}
-		return *p, nil
-	}
-
-	insSeg := func(segPath string) error {
-		_, err := vocabEnsureSegPath(exec, segPath)
-		return err
-	}
-
-	added := 0
-	tryCount := func(res sql.Result) {
-		if res == nil {
-			return
-		}
-		// With SQLite, RowsAffected on INSERT OR IGNORE is 1 if inserted, 0 if ignored.
-		if n, err := res.RowsAffected(); err == nil && n > 0 {
-			added += int(n)
-		}
-	}
-
-	var walk func(v any, baseSegPath string) error
-	walk = func(v any, baseSegPath string) error {
-		switch x := v.(type) {
-		case map[string]any:
-			keys := make([]string, 0, len(x))
-			for k := range x {
-				k = strings.TrimSpace(k)
-				if k != "" && !isProjectionIgnoredKey(k) {
-					keys = append(keys, k)
-				}
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				segPath := k
-				if baseSegPath != "" {
-					segPath = baseSegPath + "." + k
-				}
-				// declare segment
-				if err := insSeg(segPath); err != nil {
-					return err
-				}
-				// recurse
-				if err := walk(x[k], segPath); err != nil {
-					return err
-				}
-			}
-			return nil
-
-		case []any:
-			for _, it := range x {
-				if err := walk(it, baseSegPath); err != nil {
-					return err
-				}
-			}
-			return nil
-
-		case string:
-			if baseSegPath == "" {
-				return nil
-			}
-			parentID, err := ensureSegPathID(baseSegPath)
-			if err != nil {
-				return err
-			}
-			res, err := q.Exec(`INSERT OR IGNORE INTO vocab_nodes(parent_id, kind, vtype, v_text) VALUES(?, 'val', 'text', ?)`, parentID, strings.TrimSpace(x))
-			if err != nil {
-				return err
-			}
-			tryCount(res)
-			return nil
-
-		case float64:
-			if baseSegPath == "" {
-				return nil
-			}
-			parentID, err := ensureSegPathID(baseSegPath)
-			if err != nil {
-				return err
-			}
-			res, err := q.Exec(`INSERT OR IGNORE INTO vocab_nodes(parent_id, kind, vtype, v_num) VALUES(?, 'val', 'num', ?)`, parentID, x)
-			if err != nil {
-				return err
-			}
-			tryCount(res)
-			return nil
-
-		case json.Number:
-			f, err := x.Float64()
-			if err != nil {
-				return err
-			}
-			return walk(f, baseSegPath)
-
-		case int:
-			return walk(float64(x), baseSegPath)
-		case int64:
-			return walk(float64(x), baseSegPath)
-
-		case nil:
-			return nil
-
-		default:
-			// permissive coercion
-			b, err := json.Marshal(x)
-			if err != nil {
-				return nil
-			}
-			var y any
-			if err := json.Unmarshal(b, &y); err != nil {
-				return nil
-			}
-			return walk(y, baseSegPath)
-		}
-	}
-
-	// We want segment insert counts too (approx):
-	// easiest: after ensuring seg path, do a SELECT; but that’s costly.
-	// We'll just count only value inserts as "updated_nodes" approx, and still succeed.
-	// If you want exact added nodes, we can add a COUNT before/after.
-	if err := walk(patch, ""); err != nil {
-		return 0, err
-	}
-	return added, nil
-}
-
 type vocabularyValuePatchOperation struct {
 	Path  []string
 	Value any
@@ -2082,27 +1576,6 @@ func parseVocabularyStringPath(value any) []string {
 	return out
 }
 
-func buildVocabularyAddPatch(ops []vocabularyValuePatchOperation) map[string]any {
-	root := map[string]any{}
-	for _, op := range ops {
-		if len(op.Path) == 0 {
-			continue
-		}
-		cur := root
-		for _, seg := range op.Path[:len(op.Path)-1] {
-			next, _ := cur[seg].(map[string]any)
-			if next == nil {
-				next = map[string]any{}
-				cur[seg] = next
-			}
-			cur = next
-		}
-		leaf := op.Path[len(op.Path)-1]
-		cur[leaf] = append(asAnySlice(cur[leaf]), op.Value)
-	}
-	return root
-}
-
 func removeVocabularyLeafValue(root map[string]any, path []string, value any) {
 	if root == nil || len(path) == 0 {
 		return
@@ -2167,30 +1640,6 @@ func addVocabularyLeafValue(root map[string]any, path []string, value any) {
 		}
 	}
 	cur[leaf] = append(items, value)
-}
-
-func vocabularyApplyValueRemoves(db *sql.DB, ops []vocabularyValuePatchOperation) error {
-	for _, op := range ops {
-		parentID, err := resolveVocabNodeID(db, strings.Join(op.Path, "."))
-		if err != nil || parentID == nil {
-			continue
-		}
-		switch value := op.Value.(type) {
-		case string:
-			_, _ = db.Exec(`DELETE FROM vocab_nodes WHERE parent_id=? AND kind='val' AND vtype='text' AND v_text=?`, *parentID, value)
-		case float64:
-			_, _ = db.Exec(`DELETE FROM vocab_nodes WHERE parent_id=? AND kind='val' AND vtype='num' AND v_num=?`, *parentID, value)
-		case json.Number:
-			if numeric, err := value.Float64(); err == nil {
-				_, _ = db.Exec(`DELETE FROM vocab_nodes WHERE parent_id=? AND kind='val' AND vtype='num' AND v_num=?`, *parentID, numeric)
-			}
-		case int:
-			_, _ = db.Exec(`DELETE FROM vocab_nodes WHERE parent_id=? AND kind='val' AND vtype='num' AND v_num=?`, *parentID, float64(value))
-		case int64:
-			_, _ = db.Exec(`DELETE FROM vocab_nodes WHERE parent_id=? AND kind='val' AND vtype='num' AND v_num=?`, *parentID, float64(value))
-		}
-	}
-	return nil
 }
 
 func asAnySlice(value any) []any {

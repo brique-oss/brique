@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,8 @@ func TestRestrictedControlIsDecidedPerContextOnTheControlVerb(t *testing.T) {
 }
 
 // A child the caller may not control and a child that does not exist get one answer.
+//
+//brique:covers context.restart | A caller whose control is restricted to some children
 func TestARefusedChildAndAnAbsentChildAreAnsweredAlike(t *testing.T) {
 	w := newControlWorld(t)
 	_, scope, ok := w.loop.controlRequest(w.restricted(t, "pilot", "context.restart", map[string]any{"child": []any{"a", "b"}}))
@@ -190,6 +193,26 @@ func TestARefusedChildAndAnAbsentChildAreAnsweredAlike(t *testing.T) {
 		if entry[circulation.KeyOK] != false || entry[circulation.KeyReason] != notFoundReason {
 			t.Errorf("entry %v does not read as plain absence", entry)
 		}
+	}
+}
+
+// The absence of a child is known by the operation, not read in its words: an
+// invalid name that happens to contain "not found" stays an invalid name.
+func TestAnInvalidChildNameIsNotTakenForAnAbsentChild(t *testing.T) {
+	w := newControlWorld(t)
+	_, scope, ok := w.loop.controlRequest(w.restricted(t, "pilot", "context.restart", map[string]any{"child": []any{"a"}}))
+	if !ok {
+		t.Fatal("not admitted")
+	}
+	in := circulation.Intention{IntentionID: "i2", To: circulation.Address{Context: "/root/ctl", Type: circulation.ValueTypeControl, Cap: "context.restart"}, From: circulation.Address{Context: "/root/ctl/w"}}
+	w.loop.runChildOpScoped(childOpRestart, []string{"not found/x"}, in, scope)
+	resp := w.answer(t)
+	results, _ := resp.Error.Details[circulation.KeyResult].([]map[string]any)
+	if len(results) != 1 {
+		t.Fatalf("results = %#v", resp.Error.Details)
+	}
+	if reason, _ := results[0][circulation.KeyReason].(string); !strings.HasPrefix(reason, "invalid child name") {
+		t.Fatalf("an invalid name was answered %q", reason)
 	}
 }
 
@@ -249,6 +272,8 @@ func (w *controlWorld) signedExternal(t *testing.T) junction.Delivery {
 }
 
 // A child the caller may not control is not merely reported absent: it is not touched.
+//
+//brique:covers context.stop | A caller whose control is restricted to some children
 func TestARefusedChildIsNeverActedOn(t *testing.T) {
 	w := newControlWorld(t)
 	stub := &ContextLoop{frame: junction.ContextRegistry{CtxId: "/root/ctl/b"}, done: make(chan struct{}), childLoops: map[string]*ContextLoop{}, state: shared.ContextRunning}

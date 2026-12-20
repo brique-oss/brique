@@ -67,6 +67,7 @@ func TestByteBudgetConfiguration(t *testing.T) {
 	}
 }
 
+//brique:covers MG-3
 func TestExternalCallerIsMeteredAndLocalCallerIsNot(t *testing.T) {
 	w := newSubscriptionWorld(t)
 	w.loop.subHTTP.byteBudget = newOwnerByteBudget(8, 0)
@@ -102,6 +103,7 @@ func TestLeaseUploadIsChargedToTheOpeningPrincipal(t *testing.T) {
 	}
 }
 
+//brique:covers MG-3
 func TestHeavyOperationBudgetConfigurationAndMetering(t *testing.T) {
 	defaults := NewMatterLoopWithConfig(nil, map[string]any{}).subHTTP.heavyBudget
 	if defaults == nil || defaults.burst != 40 || defaults.perSecond != 20 {

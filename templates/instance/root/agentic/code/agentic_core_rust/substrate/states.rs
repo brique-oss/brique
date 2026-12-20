@@ -27,7 +27,8 @@ pub fn data_schema(kind: &str) -> Option<&'static str> {
 }
 
 pub fn schema_ref(kind: &str) -> Res<String> {
-    data_schema(kind).map(|name| format!("{CONTEXT}/schema/{name}")).ok_or_else(|| Fault::other("KeyError", py::repr_str(kind)))
+    let name = data_schema(kind).ok_or_else(|| Fault::other("KeyError", py::repr_str(kind)))?;
+    super::schemas::schema_reference(name)
 }
 
 /// Descriptor seed for matter.create: a brique-mode Matter whose substance is one JSON document; the journal is line-framed.
@@ -95,15 +96,6 @@ pub fn find_entry_index(entries: &[Value], message_id: &str) -> Option<usize> {
 
 pub fn find_entry(entries: &[Value], message_id: &str) -> Option<Value> {
     find_entry_index(entries, message_id).map(|i| entries[i].clone())
-}
-
-pub fn find_message(messages: &[Value], message_id: &str) -> Option<Value> {
-    messages.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(message_id)).cloned()
-}
-
-/// seq derives exclusively from continuity.messages: 1 when empty, otherwise max(seq) + 1.
-pub fn next_seq(messages: &[Value]) -> i64 {
-    messages.iter().map(|m| m.get("seq").and_then(py::int_of).unwrap_or(0)).max().map_or(1, |m| m + 1)
 }
 
 /// Canonical reference of a continuity inside the continuities Structure.

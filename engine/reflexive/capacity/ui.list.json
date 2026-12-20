@@ -26,11 +26,24 @@
       "transformation_contract": {
         "morphing": "The active UIs of the instance become the list of those whose Context the caller may read.",
         "invariants": [
-          "The static Spark catalog grants no access.",
+          "The catalog is served from /root only.",
+          "A UI is listed only when its Context is active, it belongs to the web publication associated with the instance, and the Context's ui_config still matches the published name and URL.",
+          "A web UI is a Context whose ui_config has a non-empty root_view other than BriqueEditorRoot and the react adapter; its uiName is ui_config.name, or main when blank.",
+          "The static Spark catalog grants no access: an external caller sees only the UIs whose Context it may read; a local caller sees them all.",
           "Internal editor UIs and inactive Contexts are absent.",
-          "No filesystem path is returned."
+          "No filesystem path is returned. The result is sorted by contextPath, then uiName."
+        ],
+        "success": [
+          "The response payload carries result, possibly empty."
+        ],
+        "failure": [
+          "code unavailable, reason ui_catalog_unavailable: the call is not addressed to /root, no web publication is associated with the instance, or a Context descriptor cannot be read."
+        ],
+        "notes": [
+          "The capacity is served by /root: an external caller needs the capacity granted on /root before any UI is filtered or opened."
         ]
-      }
+      },
+      "effects": {}
     }
   },
   "subjective": {}

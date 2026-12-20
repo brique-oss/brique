@@ -1,4 +1,4 @@
-"""One answer per message even when its run dies between the last answer and the acknowledgement (document/capacity_pilot_activate.md, S86).
+"""One answer per message even when its run dies between the last answer and the acknowledgement (/root/agentic/runtime/document/capacity_pilot_activate, S86).
 
 S44 kills the wrapper at random moments and hits that window only by chance (never, with the engine as fast as it is now). This one puts the state of
 such a death exactly where it is, on the real engine, and lets the real takeover find it."""

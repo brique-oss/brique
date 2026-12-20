@@ -16,6 +16,7 @@
 
 import type { ExecuteInput } from "../types/index.js";
 import type { PulseBridge } from "./bridge.js";
+import { NATIVE_CAPACITIES } from "../capability/nativeCapacityCatalog.generated.js";
 
 export type PreparedPulseIntention = {
   intentionId: string;
@@ -86,17 +87,17 @@ export function toPulseUIIntentionInput(
   };
 }
 
-function resolveCapabilityAddressType(capability: string): string {
-  if (capability === "intention.export" || capability === "intention.import") return "communication";
-  if (capability.startsWith("matter.") || capability.startsWith("structure.")) return "matter";
-  if (
-    capability.startsWith("read.") ||
-    capability.startsWith("edit.") ||
-    capability.startsWith("trace.") ||
-    capability.startsWith("meaning.") ||
-    capability.startsWith("vocabulary.")
-  ) return "reflexive";
-  if (capability === "restart" || capability === "stop") return "control";
-  if (capability.startsWith("wrapper.")) return "execution";
+// The family of a native capacity is the one the generated catalog carries
+// (X7-12, I-11): no second list to drift from the engine's descriptors.
+const NATIVE_FAMILY: ReadonlyMap<string, string> = new Map(
+  NATIVE_CAPACITIES.map((capacity) => [capacity.name, capacity.family])
+);
+// The short names the engine's Control family also accepts (context.<name>).
+const CONTROL_SHORT_NAMES: ReadonlySet<string> = new Set(["start", "stop", "restart"]);
+
+export function resolveCapabilityAddressType(capability: string): string {
+  const family = NATIVE_FAMILY.get(capability);
+  if (family) return family;
+  if (CONTROL_SHORT_NAMES.has(capability)) return "control";
   return "user";
 }

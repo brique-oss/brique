@@ -20,7 +20,7 @@ class S30PlanWithPromptsActivationAndLookups(Scenario):
             {"when": {"step": "conclude"}, "then": {"output": {"answer": "A300 is held at customs: expect a delay."}}},
             # the sub-continuity is a pilot_definition driven by the fake model: it uses a tool, waits, then answers
             {"when": {"continuity": kid, "stimulus": "none"},
-             "then": {"output": {"intentions": [{"id": "look_{{call}}", "target_capacity": "/root/agentic/test/test.echo",
+             "then": {"output": {"intentions": [{"id": "look_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo",
                                                  "parameters": {"payload": "checking the customs file"}, "await_response": True}],
                                  "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "look_{{call}}"}]}}}},
             {"when": {"continuity": kid, "stimulus": "active_wait_result"},

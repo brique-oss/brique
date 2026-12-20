@@ -21,7 +21,7 @@
           },
           "context": {
             "type": "array",
-            "_comment": "Optional list of context ids (absolute paths from /root) to restrict filesystem scanning. When absent, all contexts are scanned. When present and a projection already exists (modes full and meaning-only), only the rows of these contexts are replaced in place; the other contexts stay as they were."
+            "_comment": "Optional list of absolute Context ids. With an existing projection, full and meaning-only rebuilds replace the listed Context rows in place. A listed Context under an excluded ancestor causes that entire excluded subtree to be removed."
           }
         }
       },
@@ -41,7 +41,7 @@
           },
           "total_vocab_nodes": {
             "type": "integer",
-            "_comment": "Number of vocabulary nodes written. Zero in meaning-only mode."
+            "_comment": "Number of vocabulary nodes written. Zero in meaning-only mode unless exclusion requires vocabulary retraction."
           },
           "duration_ms": {
             "type": "integer",
@@ -55,29 +55,33 @@
       },
       "effects": {
         "projection_db": "The root projection database is rebuilt into a new generation file (projection/meaning.<N>.sqlite) and published by updating projection/meaning.current; the previous generation file is removed.",
-        "vocabulary_overlay": "The root vocabulary overlay may be rebuilt and atomically swapped."
+        "vocabulary_overlay": "Retained vocabulary observations and explicit enrichment are represented by associations to shared SQLite vocabulary nodes. A new generation carries these associations forward, and vocabulary artifacts are regenerated when required."
       },
       "transformation_contract": {
         "morphing": "A root rebuild request becomes a freshly staged and swapped meaning projection state, with explicit rebuild statistics for the selected rebuild mode.",
         "invariants": [
           "meaning.rebuild is root-only and treats filesystem descriptors as the authoritative source during projection rebuild.",
           "Projection database replacement is staged and atomically swapped on success.",
-          "Vocabulary overlay rebuild deep-merges observed projected vocabulary with the current overlay, letting the current overlay win.",
-          "Vocabulary materialization applies one shared filter to both vocabulary files and SQLite nodes, while the complete meaning index remains unfiltered."
+          "Vocabulary provenance is retained per Context and separately for explicit enrichment; disabling a Context retracts its observations, retaining shared terms and explicit enrichment.",
+          "Vocabulary materialization applies one shared filter to both vocabulary files and SQLite nodes, while the meaning index retains all semantic axes of participating elements.",
+          "A Context with brique.projection.enable=false and all its descendants are excluded from meaning indexing, independently of runtime activation."
         ],
         "success": [
           "On success, meaning.rebuild returns rebuild counters plus the effective mode and duration_ms.",
           "Successful execution may rebuild meaning rows, vocabulary rows, or both depending on the requested mode."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails when mode is invalid, the projection directory cannot be prepared, the temporary database cannot be built, or the final atomic swap fails."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason invalid_mode: mode is not one of the supported modes.",
+          "code configuration, reason schema_create_failed or vocab_schema_failed: the projection schema cannot be created.",
+          "code internal, with the failing step as reason (including scan_failed, vocab_source_failed, vocab_stage_failed, vocab_finalize_failed and index_failed): a failure before publication preserves the previous projection generation. An interrupted vocabulary finalization leaves a repair marker for subsequent maintenance."
         ],
         "notes": [
           "meaning.rebuild operates on derived projection state and never mutates source descriptors.",
           "A vocabulary-only rebuild can succeed without reindexing meaning rows.",
           "The vocabulary retains reusable semantic paths under brique, objective, functional, and subjective, but excludes generic identity/control/locator/prose fields and non-compact locator-like values. Excluded fields remain available to meaning.query.",
-          "No engine capability ever calls meaning.rebuild automatically — not at process startup, not on any schedule, not as a side effect of edit.create/edit.patch_meaning/matter.write or any other descriptor-mutating capacity. This is a deliberate absence, not a gap: descriptor JSON files are not required to be edited only through engine capacities — a human or a wrapper may legitimately write matter.json/capacity JSON/etc. directly to disk, outside any edit.*/matter.* call, and the engine must not assume otherwise. Auto-triggering a rebuild from capacity calls alone would give a false sense of freshness while missing exactly that class of edit. vocabulary.get/vocabulary.query and meaning.query only ever see whatever the most recent meaning.rebuild (or meaning.update, for the elements it targeted) has told the projection, however old that is relative to the current filesystem — there is no engine-side freshness guarantee or default cadence. Keeping the projection current is an operational hygiene concern left to the caller/instance, not a fixed policy — what cadence or trigger makes sense (per edit, on a timer, only before navigation-heavy work) depends on the instance's actual editing patterns, particularly how much direct filesystem editing it does outside capacities. Before relying on vocabulary/meaning queries to navigate an unfamiliar or long-lived world, run meaning.rebuild (mode=vocabulary-only is enough when only vocabulary.get/vocabulary.query matter) unless you already have recent evidence the projection is current — a sparse-looking vocabulary is far more often a stale projection than a sparse world."
+          "The root Engine maintains the meaning projection through incremental synchronization. By default it checks descriptor changes every 5 seconds, verifies files every 5 minutes, and refreshes after edits. The first synchronization creates the projection from the Context tree. The instance can configure or disable the synchronization. For a disabled or deliberately stale projection, invoke meaning.update with sync:true or request an explicit meaning.rebuild before navigation.",
+          "Meaning-only rebuilds also retract excluded vocabulary provenance when needed. Vocabulary-only rebuilds do not change meaning rows and observe only participating Contexts."
         ]
       }
     }

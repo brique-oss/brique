@@ -55,6 +55,8 @@ type SDKOptions struct {
 	Origins    []string    // browser origins the operator accepts; none by default
 	Tokens     *tokenStore // bearer authentication; nil: none (the local profiles)
 	TokenRate  float64     // requests per second for one token (burst twice that)
+	// OptionalTokens asks for a token only while the operator keeps a token list (tokenStore.enabled).
+	OptionalTokens bool
 }
 
 // SDKServer is the MCP server on the SDK.
@@ -121,8 +123,20 @@ func (s *SDKServer) Handler() http.Handler {
 	}
 	var handler http.Handler = s.boundSessions(mux)
 	if s.opts.Tokens != nil {
-		handler = auth.RequireBearerToken(s.opts.Tokens.verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(
+		open := handler
+		required := auth.RequireBearerToken(s.opts.Tokens.verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(
 			newTokenRate(s.opts.TokenRate).limit(handler))
+		handler = required
+		if s.opts.OptionalTokens {
+			tokens := s.opts.Tokens
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tokens.enabled() {
+					required.ServeHTTP(w, r)
+				} else {
+					open.ServeHTTP(w, r)
+				}
+			})
+		}
 	}
 	return s.protect(handler)
 }
@@ -215,15 +229,14 @@ func (s *SDKServer) bootstrap(_ context.Context, _ *mcp.CallToolRequest) (*mcp.C
 }
 
 // <brique:capacity name="brique.intention">
-// <brique:section id="#extract_intention">
-// <brique:section id="#dispatch">
-// <brique:section id="#wrap_response">
+// <brique:section id="#root">
 func (s *SDKServer) intention(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	release, ok := s.admit(req.Session)
 	if !ok {
 		return nil, errTooManyInFlight
 	}
 	defer release()
+	// <brique:section id="#extract_intention">
 	var intention map[string]any
 	if len(req.Params.Arguments) > 0 {
 		if err := json.Unmarshal(req.Params.Arguments, &intention); err != nil {
@@ -240,6 +253,7 @@ func (s *SDKServer) intention(ctx context.Context, req *mcp.CallToolRequest) (*m
 	}
 	var result map[string]any
 	var err error
+	// <brique:section id="#dispatch">
 	if forwarder, ok := s.outbound.(ProgressForwarder); ok && onRunning != nil {
 		result, err = forwarder.ForwardIntentionWithProgress(intention, onRunning)
 	} else {
@@ -248,6 +262,7 @@ func (s *SDKServer) intention(ctx context.Context, req *mcp.CallToolRequest) (*m
 	if err != nil {
 		return nil, err
 	}
+	// <brique:section id="#wrap_response">
 	return &mcp.CallToolResult{Content: contentOf(result)}, nil
 }
 

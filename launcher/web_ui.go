@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"brique_engine/platform/diagnostic"
+	"brique_engine/platform/filesystem"
 )
 
 //go:embed web_ui_static
@@ -87,6 +89,11 @@ type WebUI struct {
 	// diagnosing allows one connection diagnosis at a time.
 	diagnosing sync.Mutex
 	publisher  *publisher
+	// bundledRuntime caches the identity of the runtime package this Launcher carries (Creation.runtime).
+	bundledRuntime struct {
+		once sync.Once
+		id   string
+	}
 }
 
 // webUIPage is the page with its icon addressed by content ("favicon.svg?v=<hash>"): a browser keeps icons in a
@@ -206,8 +213,22 @@ func StartWebUI(options WebUIOptions) (*WebUI, error) {
 	ui.server = &http.Server{Handler: ui.guard(mux), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	ui.workspaceContext, ui.cancelWorkspaces = context.WithCancel(context.Background())
+	recoverInterruptedCreations(options.Store)
 	go func() { _ = ui.server.Serve(listener) }()
 	return ui, nil
+}
+
+// recoverInterruptedCreations removes what a creation the previous Launcher did not finish left behind (review A1-05,
+// X1-06).
+func recoverInterruptedCreations(store Store) {
+	if store.Directory == "" {
+		return
+	}
+	if recovered, err := store.RecoverInterruptedCreations(); err != nil {
+		fmt.Fprintf(os.Stderr, "brique-launcher: %v\n", err)
+	} else if len(recovered) > 0 {
+		fmt.Fprintf(os.Stderr, "brique-launcher: removed interrupted creations: %s\n", strings.Join(recovered, ", "))
+	}
 }
 
 func newWebUIToken() (string, error) {
@@ -244,11 +265,7 @@ func LoadOrCreateWebUIToken(dataDirectory string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, []byte(token+"\n"), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(temporary, path); err != nil {
+	if err := filesystem.WriteFileAtomic(path, []byte(token+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -260,7 +277,7 @@ func PublishWebUIAddress(dataDirectory, address string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(address+"\n"), 0o600)
+	return filesystem.WriteFileAtomic(path, []byte(address+"\n"), 0o600)
 }
 
 // RetractWebUIAddress removes the recorded address when the page stops.
@@ -332,30 +349,135 @@ func (ui *WebUI) guard(next http.Handler) http.Handler {
 type webUIHandler func(r *http.Request) (any, int, error)
 
 // api wraps an API handler: token, JSON content type on writes, bounded body, JSON reply.
+// webUIHandlerWriteDeadline is above the longest budget of an API handler (the 4-minute security procedure).
+const webUIHandlerWriteDeadline = 5 * time.Minute
+
 func (ui *WebUI) api(handler webUIHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		supplied := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(supplied), []byte(ui.token)) != 1 {
-			writeWebUIJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			writeWebUIJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized", "code": webUICodeUnauthorized})
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			if mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); strings.TrimSpace(mediaType) != "application/json" {
-				writeWebUIJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "application/json required"})
+				writeWebUIJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "application/json required", "code": webUICodeInvalid})
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, webUIMaxBody)
 		}
+		// An API handler may work for minutes (a security procedure, a remote start): its answer must still reach the
+		// page, so its write deadline is past the longest handler budget instead of the server's 45 s (review F-05).
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(webUIHandlerWriteDeadline))
 		value, status, err := handler(r)
 		if err != nil {
 			if status == 0 {
 				status = http.StatusBadGateway
 			}
-			writeWebUIJSON(w, status, map[string]string{"error": err.Error()})
+			writeWebUIJSON(w, status, map[string]string{"error": err.Error(), "code": webUIErrorCode(err, status)})
 			return
 		}
 		writeWebUIJSON(w, http.StatusOK, value)
 	}
+}
+
+// The code of a refused or failed API call (review X3-11): the page decides on it, never on the words of
+// "error", which are for people.
+const (
+	webUICodeInvalid      = "invalid"
+	webUICodeUnauthorized = "unauthorized"
+	webUICodeNotFound     = "not_found"
+	webUICodeConflict     = "conflict"
+	webUICodeRefused      = "refused"
+	webUICodeInProgress   = "in_progress"
+	webUICodeBusy         = "busy"
+	webUICodeUnavailable  = "unavailable"
+	webUICodeInternal     = "internal"
+	webUICodeFailed       = "failed"
+)
+
+// webUIError is an API error that says its code itself; any other error gets the code of its HTTP status.
+type webUIError struct {
+	code string
+	err  error
+}
+
+func (e *webUIError) Error() string { return e.err.Error() }
+func (e *webUIError) Unwrap() error { return e.err }
+
+// inProgress is the refusal of an action because another operation is running: nothing was done, and the
+// same action can be asked again when it ends.
+func inProgress(message string) error {
+	return &webUIError{code: webUICodeInProgress, err: errors.New(message)}
+}
+
+// engineControlRefusal is the engine's refusal of a local control operation, with the engine's error_code in the
+// message and its meaning in the code of the API answer (review X3-11).
+func engineControlRefusal(what, engineCode string) error {
+	code := webUICodeFailed
+	switch engineCode {
+	case "invalid_request":
+		code = webUICodeInvalid
+	case "stale_generation":
+		code = webUICodeConflict
+	case "unsupported_operation", "unknown_operation", "security_control_unavailable":
+		code = webUICodeUnavailable
+	case "security_activation_refused":
+		code = webUICodeRefused
+	}
+	if engineCode == "" {
+		engineCode = "no error_code"
+	}
+	return &webUIError{code: code, err: fmt.Errorf("the engine refused %s (%s)", what, engineCode)}
+}
+
+// engineIntentionRefusal is an error answer of the engine to an intention the Launcher sent: the engine's code
+// becomes the code of the API answer, and a busy refusal (reason busy, nothing done) is busy.
+func engineIntentionRefusal(capability string, problem any) error {
+	fields, _ := problem.(map[string]any)
+	engineCode, _ := fields["code"].(string)
+	message, _ := fields["message"].(string)
+	details, _ := fields["details"].(map[string]any)
+	reason, _ := details["reason"].(string)
+	code := webUICodeFailed
+	switch {
+	case reason == "busy" || reason == "loop busy":
+		code = webUICodeBusy
+	case engineCode == "invalid", engineCode == "not_found", engineCode == "conflict", engineCode == "unavailable",
+		engineCode == "unauthorized", engineCode == "refused", engineCode == "internal":
+		code = engineCode
+	}
+	text := strings.TrimSpace(message)
+	if text == "" {
+		text = engineCode
+	}
+	return &webUIError{code: code, err: fmt.Errorf("%s refused by the engine: %s", capability, text)}
+}
+
+func webUIErrorCode(err error, status int) string {
+	var coded *webUIError
+	if errors.As(err, &coded) {
+		return coded.code
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return webUICodeInvalid
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return webUICodeUnauthorized
+	case http.StatusNotFound:
+		return webUICodeNotFound
+	case http.StatusConflict:
+		return webUICodeConflict
+	case http.StatusLocked:
+		return webUICodeInProgress
+	case http.StatusTooManyRequests:
+		return webUICodeBusy
+	case http.StatusServiceUnavailable:
+		return webUICodeUnavailable
+	case http.StatusInternalServerError:
+		return webUICodeInternal
+	}
+	return webUICodeFailed
 }
 
 func writeWebUIJSON(w http.ResponseWriter, status int, value any) {
@@ -378,11 +500,15 @@ type WebUIInstance struct {
 	Alias       string `json:"alias"`
 	RootPath    string `json:"root_path"`
 	RuntimePath string `json:"runtime_path,omitempty"`
-	EnginePath  string `json:"engine_path"`
-	Supervision string `json:"supervision"`
-	Autostart   bool   `json:"autostart"`
-	Prepared    bool   `json:"prepared,omitempty"`
-	State       State  `json:"state"`
+	RuntimeID   string `json:"runtime_id,omitempty"`
+	// RuntimeUpdate is true when this Launcher carries a runtime package other than the one the instance runs from,
+	// or the instance runs from a bare engine: POST /api/instances/{alias}/use-runtime moves it to the Launcher's.
+	RuntimeUpdate bool   `json:"runtime_update,omitempty"`
+	EnginePath    string `json:"engine_path"`
+	Supervision   string `json:"supervision"`
+	Autostart     bool   `json:"autostart"`
+	Prepared      bool   `json:"prepared,omitempty"`
+	State         State  `json:"state"`
 	// Owned is false for an engine that was already running: the launcher shows it but does not stop it.
 	Owned  bool   `json:"owned"`
 	WebURL string `json:"web_url,omitempty"`
@@ -435,7 +561,7 @@ func (ui *WebUI) listInstances(_ *http.Request) (any, int, error) {
 	}
 	for _, instance := range registry.Instances {
 		item := WebUIInstance{Alias: instance.Alias, RootPath: instance.RootPath, RuntimePath: instance.RuntimePath,
-			EnginePath: instance.EnginePath, Supervision: instance.Supervision,
+			RuntimeID: instance.RuntimeID, RuntimeUpdate: ui.runtimeUpdateAvailable(instance), EnginePath: instance.EnginePath, Supervision: instance.Supervision,
 			Autostart: instance.Autostart, Prepared: instance.Prepared != nil, State: "unknown", Browser: instanceBrowsers[instance.Alias],
 			Publishing: ui.publisher.status(instance.Alias)}
 		item.Publication, item.ChangedInterfaces = ui.publicationState(instance)
@@ -455,6 +581,20 @@ func (ui *WebUI) call(request LauncherControlRequest) (LauncherControlResponse, 
 	return CallLauncherControl(ui.options.DataDirectory, ui.options.ControlRuntimeDirectory, request)
 }
 
+// errOperationInProgress answers a user action on an instance while another operation holds it: the action is not
+// queued, so it never runs minutes after the page gave up on it (review X2-08).
+var errOperationInProgress = inProgress("another operation on this instance is in progress; try again when it finishes")
+
+// tryEngineLock takes the instance's lock for a request handler, or says at once that it is busy (answered 423, so
+// that it is not mistaken for a 409 conflict of the configuration).
+func (ui *WebUI) tryEngineLock(alias string) (*sync.Mutex, error) {
+	lock := ui.engineLock(alias)
+	if !lock.TryLock() {
+		return nil, errOperationInProgress
+	}
+	return lock, nil
+}
+
 func (ui *WebUI) engineLock(alias string) *sync.Mutex {
 	lock, _ := ui.engineLocks.LoadOrStore(alias, &sync.Mutex{})
 	return lock.(*sync.Mutex)
@@ -470,8 +610,10 @@ func (ui *WebUI) control(r *http.Request) (any, int, error) {
 	default:
 		return nil, http.StatusNotFound, errors.New("unknown action")
 	}
-	lock := ui.engineLock(alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	response, err := ui.call(LauncherControlRequest{Operation: action, Alias: alias})
 	if err != nil {
@@ -500,7 +642,7 @@ func (ui *WebUI) changeAlias(r *http.Request) (any, int, error) {
 	}
 	lock := ui.engineLock(alias)
 	if !lock.TryLock() {
-		return nil, http.StatusConflict, errors.New("wait for the current instance operation to finish")
+		return nil, http.StatusConflict, inProgress("wait for the current instance operation to finish")
 	}
 	defer lock.Unlock()
 	ui.workspaceMu.Lock()
@@ -508,11 +650,11 @@ func (ui *WebUI) changeAlias(r *http.Request) (any, int, error) {
 	ui.deploymentMu.Lock()
 	defer ui.deploymentMu.Unlock()
 	if ui.workspaces[alias].State == "running" || ui.publisher.status(alias).State == "running" || ui.deployments[alias].Running {
-		return nil, http.StatusConflict, errors.New("wait for the current instance operation to finish")
+		return nil, http.StatusConflict, inProgress("wait for the current instance operation to finish")
 	}
 	for _, job := range ui.deployments {
 		if job.Running && job.sourceAlias == alias {
-			return nil, http.StatusConflict, errors.New("wait for the remote publication to finish")
+			return nil, http.StatusConflict, inProgress("wait for the remote publication to finish")
 		}
 	}
 	response, err := ui.call(request)
@@ -668,7 +810,7 @@ func (ui *WebUI) diagnose(r *http.Request) (any, int, error) {
 		return nil, http.StatusBadRequest, errors.New("invalid peer name")
 	}
 	if !ui.diagnosing.TryLock() {
-		return nil, http.StatusTooManyRequests, errors.New("a diagnosis is already running")
+		return nil, http.StatusTooManyRequests, inProgress("a diagnosis is already running")
 	}
 	defer ui.diagnosing.Unlock()
 	return diagnostic.Run(r.Context(), diagnostic.Input{PeerID: request.Name, Target: target,
@@ -701,7 +843,7 @@ func (ui *WebUI) mcpStates(r *http.Request) (any, int, error) {
 	}
 	lock := ui.engineLock(instance.Alias)
 	if !lock.TryLock() {
-		return nil, http.StatusConflict, errors.New("an MCP operation is already in progress")
+		return nil, http.StatusConflict, inProgress("an MCP operation is already in progress")
 	}
 	defer lock.Unlock()
 	states, err := ReadMCPStates(r.Context(), instance, address)
@@ -747,7 +889,7 @@ func (ui *WebUI) mcpSet(r *http.Request) (any, int, error) {
 	}
 	lock := ui.engineLock(instance.Alias)
 	if !lock.TryLock() {
-		return nil, http.StatusConflict, errors.New("an MCP operation is already in progress")
+		return nil, http.StatusConflict, inProgress("an MCP operation is already in progress")
 	}
 	defer lock.Unlock()
 	if err := SetMCP(r.Context(), instance, address, request.Profile, request.Action, request.Confirmed); err != nil {
@@ -808,8 +950,10 @@ func (ui *WebUI) publish(r *http.Request) (any, int, error) {
 	if !validAlias(alias) {
 		return nil, http.StatusBadRequest, errors.New("invalid alias")
 	}
-	lock := ui.engineLock(alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	instance, err := ui.options.Store.Get(alias)
 	if err != nil {
@@ -830,6 +974,11 @@ func (ui *WebUI) useRuntimeHandler(r *http.Request) (any, int, error) {
 	if !validAlias(alias) {
 		return nil, http.StatusBadRequest, errors.New("invalid alias")
 	}
+	lock, busy := ui.tryEngineLock(alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
+	defer lock.Unlock()
 	if err := ui.useRuntime(alias); err != nil {
 		return nil, http.StatusBadRequest, err
 	}

@@ -128,7 +128,7 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.Secrets == nil {
 		cfg.Secrets = map[string]string{}
 	}
-	j, err := openJournal(cfg.StoreDir, cfg.JournalRetention, cfg.Now())
+	j, err := openJournal(cfg.StoreDir, cfg.JournalRetention, cfg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +364,15 @@ func (g *Gateway) Call(ctx context.Context, req CallRequest) (map[string]any, er
 	}
 	if req.Origin != OriginAgentic && req.Origin != OriginPlan {
 		return nil, invalid(`origin must be "agentic" or "plan"`)
+	}
+	// Shape errors are caller errors independently of the machine's registry state.
+	// Validate them before the fail-closed registry lookup so a missing registry
+	// cannot turn a malformed request into an apparently valid refusal.
+	if req.Origin == OriginAgentic && (req.Envelope == "" || req.ProjectionID == "" || req.Tool == "" || req.ArgumentsJSON == "") {
+		return nil, invalid("origin agentic needs envelope, projection_id, tool and arguments_json")
+	}
+	if req.Origin == OriginPlan && (req.Server == "" || req.Tool == "" || req.Arguments == nil) {
+		return nil, invalid("origin plan needs server, tool and arguments")
 	}
 	reg, err := g.registry.get()
 	if err != nil {

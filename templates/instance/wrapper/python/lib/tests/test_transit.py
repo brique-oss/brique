@@ -258,12 +258,15 @@ class EmitTests(unittest.TestCase):
             self.assertEqual(svc.resolve(ref), large)
             self.assertFalse(Path(ref[MARK_FILE]).exists())
 
-    def test_inline_limit_uses_the_actual_ascii_escaped_wire_size(self) -> None:
+    def test_inline_limit_measures_compact_utf8_json(self) -> None:
+        # the measure every runtime shares (Wrapper.md section 17.3): 50 bytes in UTF-8, 130 once ASCII-escaped
         with tempfile.TemporaryDirectory() as tmp:
             svc = service(tmp, limit=64)
-            ref = svc.emit({"text": "é" * 20}, target=INSTANCE)
+            small = {"text": "é" * 20}
+            self.assertIs(svc.emit(small, target=INSTANCE), small)
+            ref = svc.emit({"text": "é" * 40}, target=INSTANCE)
             self.assertEqual(reference_kind(ref), "file")
-            self.assertEqual(svc.resolve(ref), {"text": "é" * 20})
+            self.assertEqual(svc.resolve(ref), {"text": "é" * 40})
 
     def test_large_text_is_transit_even_though_it_is_a_scalar(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

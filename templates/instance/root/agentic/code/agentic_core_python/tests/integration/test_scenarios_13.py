@@ -5,10 +5,10 @@ from .driver import AGENTIC, PILOT_REF, TEST, wrapper_of
 from .scenarios_base import SKIP, SKIP_REASON, Scenario, say
 from .test_scenarios_10 import slow_child
 
-CREATE = "/root/agentic/continuity.create"
-SEND = "/root/agentic/mailbox.send"
-ACTIVATE = "/root/agentic/pilot.activate"
-SLOW = "/root/agentic/test/test.slow"
+CREATE = "/root/agentic/continuity/continuity.create"
+SEND = "/root/agentic/mailbox/mailbox.send"
+ACTIVATE = "/root/agentic/runtime/pilot.activate"
+SLOW = "/root/atelier/validation_agentic/scenarios/test.slow"
 
 REVIEW = {"context": TEST, "capacity": "review_orders"}
 INVESTIGATE = {"context": TEST, "capacity": "investigate_orders"}
@@ -244,14 +244,14 @@ class S36TreeCrash(Scenario):
         await asyncio.sleep(4)
         await d.open_gate(f"g_{k1}")
         await d.open_gate(f"g_{g}")
-        out = await d.call(AGENTIC, "pilot.activate", "user", {"continuity_id": root}, timeout=90)
+        out = await d.call(f"{AGENTIC}/runtime", "pilot.activate", "user", {"continuity_id": root}, timeout=90)
         self.assertEqual(out["status"], "idle")
         lost = [m for m in await d.journal(root) if m["kind"] == "capacity_response" and m["correlation"].get("intention_id") in ("ac1", "ac3")]
         self.assertEqual([m["content"]["response"]["status"] for m in lost], ["error", "error"])       # the lost activations are not replayed
         # the root's takeover does not wake its children: each orphan is taken over by its own activation, and the plan
         # of k3 re-activates its own grandchild when it is replayed
         for cid in (k1, k3):
-            self.assertEqual((await d.call(AGENTIC, "pilot.activate", "user", {"continuity_id": cid}, timeout=90))["status"], "idle")
+            self.assertEqual((await d.call(f"{AGENTIC}/runtime", "pilot.activate", "user", {"continuity_id": cid}, timeout=90))["status"], "idle")
         try:
             await d.quiet(*self.cids(), timeout=30)
         except AssertionError:

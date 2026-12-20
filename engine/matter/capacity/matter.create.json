@@ -51,7 +51,7 @@
       },
       "effects": {
         "matter_descriptor": "A new local matter.json is written.",
-        "matter_substance": "A brique-managed substance file (matter/<id>.<format>, extension data when functional.format is absent) may be created when the selected substance mode allows payload materialization.",
+        "matter_substance": "A brique-managed substance file (matter/<id>.<format>, extension data when functional.format is absent; functional.format is one segment of 1 to 32 letters, digits, '_' or '-', and any other is refused with code invalid) may be created when the selected substance mode allows payload materialization.",
         "catalog": "The local matter catalog gains a new entry."
       },
       "transformation_contract": {
@@ -68,10 +68,12 @@
           "Successful creation writes matter.json, updates the runtime catalog, and may seed brique-managed substance bytes when payload is allowed."
         ],
         "failure": [
-          "The capacity refuses creation when the designated or generated matter_id already exists in the runtime catalog.",
-          "The capacity fails when payload or matter metadata cannot be marshaled or committed to disk.",
-          "The capacity refuses payload writes when the supplied matter metadata resolves to a non-brique substance mode.",
-          "The capacity refuses an initial payload above inline_max_bytes with reason=payload_too_large."
+          "code invalid, reason \"payload is invalid\": the declared substance framing is invalid, or the payload cannot be encoded or does not fit its framing. A matter parameter that is not an object is ignored.",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code refused, reason \"invalid matter mode no payload allowed\": a payload is supplied for a Matter whose substance mode is not brique.",
+          "code refused, reason payload_too_large: inline data above inline_max_bytes (256 KiB by default); use http_data=true.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": the commit cannot be written; a failure before the recovery journal is durable leaves the Matter untouched, a later one is rolled forward at the next start.",
+          "The Matter write guards of engine/README.md (Engine capacity contract) apply: quarantine, pending recovery, disk floor, byte budget, heavy-operation rate and lease quota."
         ],
         "notes": [
           "The created matter identity is local to the current context.",

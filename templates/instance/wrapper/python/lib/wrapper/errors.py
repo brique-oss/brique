@@ -27,6 +27,8 @@ class CapacityCallError(Exception):
         super().__init__(message)
         self.code = code
         self.details = details or {}
+        if self.details.get("outcome") == "unknown":
+            self.outcome_unknown = True      # the engine says the call may have been executed (review X3-01)
 
     @property
     def reason(self) -> str:

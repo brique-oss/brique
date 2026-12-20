@@ -42,6 +42,12 @@ func TestMatterDiskGuardConfiguration(t *testing.T) {
 	}
 }
 
+//brique:covers matter.write | The Matter write guards of engine/README.md
+//brique:covers MG-3
+//brique:covers matter.create | The Matter write guards
+//brique:covers matter.derive | The Matter write guards
+//brique:covers matter.clone | The Matter write guards
+//brique:covers matter.append | The Matter write guards
 func TestMatterDiskGuardRefusesEveryMutationUnderTheFloor(t *testing.T) {
 	cases := map[string]func(*MatterLoop, circulation.Message){
 		"matter.create": (*MatterLoop).capMatterCreate,

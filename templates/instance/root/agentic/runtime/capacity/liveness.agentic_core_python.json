@@ -1,0 +1,42 @@
+{
+  "brique": {
+    "cap_name": "liveness.agentic_core_python",
+    "kind": "interpreted",
+    "wrapper": "agentic_core_python",
+    "rel_ctx": "runtime",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "liveness.agentic_core_python",
+    "description": "Says whether a run of a continuity is alive in the wrapper agentic_core_python: the other wrapper of /root/agentic asks it before it takes a continuity over as an orphan."
+  },
+  "functional": {
+    "#root": {
+      "role": "Answer whether the run run_id of the continuity continuity_id is alive in agentic_core_python. It only reads the process-local liveness of that wrapper.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

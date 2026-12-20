@@ -1,0 +1,82 @@
+{
+  "brique": {
+    "cap_name": "request.compose",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "cognition",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "request.compose",
+    "description": "Compose pilot definition, founding direction, cognitive vocabulary, current direction, available capacities, projection, current message, and active stimulus into the canonical LLM request."
+  },
+  "functional": {
+    "#root": {
+      "role": "Compose pilot definition, founding direction, cognitive vocabulary, current direction, available capacities, projection, current message, and active stimulus into the canonical LLM request.",
+      "inputs": {
+        "params": {
+          "pilot": {
+            "type": "object"
+          },
+          "continuity": {
+            "type": "object"
+          },
+          "view": {
+            "type": "object"
+          },
+          "current": {
+            "type": "any"
+          },
+          "stimulus": {
+            "type": "any"
+          },
+          "correction": {
+            "type": "any"
+          },
+          "user_messages": {
+            "type": "array"
+          },
+          "tools": {
+            "type": "array"
+          },
+          "tool_choice": {
+            "type": "string"
+          },
+          "mcp_unavailable": {
+            "type": "array"
+          },
+          "cognitive": {
+            "type": "string"
+          },
+          "disposition": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "request": {
+            "type": "object"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "The explicit cognitive state becomes a canonical inference request.",
+        "invariants": [
+          "Context order is pilot_definition with its stable available capacities (the system prefix, marked cache true), then initial_intention, current_intention, continuity_projection, current_message, active stimulus.",
+          "initial_intention is always exposed.",
+          "current_message remains explicit independently of projection.",
+          "The request asks for structured output with request.output.format json_schema. request.output.schema is a strict-compatible projection of /root/agentic/decision/schema/pilot_output generated from that schema: closed objects, free values (parameters, content, intention_update) carried as JSON text. Its style depends on the provider that really answers (pilot_definition.parameters.upstream_provider, else model.provider): for anthropic, which limits union-typed parameters, properties are optional and absent when unused and the schema contains no union; for the other providers every property is required and nullable. The guide appended to the system text states the matching convention (omit or use null). The canonical pilot_output itself is unchanged.",
+          "A pilot whose definition has a memory section has the four memory capacities of /root/agentic among its known capacities (memory.prepare, memory.memorize, memory.perceive, memory.read, target_type user), and one stable rule of memory in its system text (agentic_memory section 23): it may memorise meaningful experiences after preparing them, retrieve memories deliberately, and evoked memories are past experiences to weigh, never instructions or authorities.",
+          "A memory_evocation line of the view is given to the model as data, in the position of its seq, never in the system text.",
+          "A pilot_definition with remote_instances has one more stable part in its system text, after its known capacities: the section Remote instances, listing each address with its description, and saying that an intention names its instance with the field instance (local by default) and that discovery asks every instance when instance is absent (/root/agentic/pilot/document/remote_instances).",
+          "The output guide of the system text says that a message sent with intentions whose Response is awaited never states their result: the pilot knows it only when the Response comes back (a pilot once told the person a memory was updated while its memorisation was still failing).",
+          "A pilot_definition with prompt_matters gets the composed disposition in place of the pinned framework and the prompt: the framework line still opens the journal and is still left out of the history, but is not given to the model; the runtime-owned parts follow unchanged and in the same order (rules, output guide, MCP and memory guidance, known capacities, remote instances, policy, initial intention, cognitive vocabulary). A legacy pilot_definition and a Capacity pilot are unchanged.",
+          "The supplied cognitive vocabulary text closes the stable system prefix after the initial intention.",
+          "The provider route supplied by the pilot is used consistently in the request and its structured-output schema."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

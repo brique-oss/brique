@@ -1,0 +1,189 @@
+{
+  "brique": {
+    "cap_name": "memory.document.compose",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "memory",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "memory.document.compose",
+    "description": "Build the canonical descriptor and the substance of the memory Document."
+  },
+  "functional": {
+    "#root": {
+      "role": "Build the canonical descriptor and the substance of the memory Document.",
+      "inputs": {
+        "params": {
+          "candidate": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "descriptor": {
+            "type": "object",
+            "_comment": "A memory_document with state pending."
+          },
+          "substance": {
+            "type": "object",
+            "_comment": "A memory_substance."
+          },
+          "candidate_hash": {
+            "type": "string"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A valid candidate becomes the descriptor and substance of one memory Document.",
+        "invariants": [
+          "The architectural fields (brique, objective.memory.state, associated_element_id, candidate_hash) are built by memory.document.compose, never taken from the candidate."
+        ],
+        "failure": [
+          "invalid: the candidate does not conform to memory_candidate (missing or mistyped property, invalid id, association that is not an element_ref of kind capacity or matter, semantic that is not a nested object of short values).",
+          "invalid: a relation that is not a memory_relation (not an element_ref of kind document, unknown kind), names the memory itself, names a memory twice, or more than 16 relations."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#canonical_associations": {
+                "role": "Turn each element_ref into the engine identity ctx:<ctx_id>:<element_kind>:<name>, deduplicated and sorted.",
+                "inputs": {
+                  "params": {
+                    "associations": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "associated_element_id": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Structured references become canonical, indexable identities.",
+                  "invariants": [
+                    "The same function builds these identities in memory.perceive: memorisation and perception agree by construction."
+                  ]
+                }
+              }
+            },
+            {
+              "#canonical_relations": {
+                "role": "Turn the relations into three lists of engine identities ctx:<ctx_id>:document:<name>, one per kind, each deduplicated and sorted.",
+                "inputs": {
+                  "params": {
+                    "relations": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "revises_memory_id": {
+                      "type": "array"
+                    },
+                    "complements_memory_id": {
+                      "type": "array"
+                    },
+                    "contradicts_memory_id": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Declared relations become canonical, indexable identities by kind.",
+                  "invariants": [
+                    "The same function builds element identities in memory.memorize and memory.perceive."
+                  ]
+                }
+              }
+            },
+            {
+              "#fingerprint": {
+                "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted, relations sorted by memory).",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "candidate_hash": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A candidate becomes the fingerprint that recognises its repetition."
+                }
+              }
+            },
+            {
+              "#descriptor": {
+                "role": "Build the memory_document descriptor: brique.file document/<id>.memory, objective.name id, objective.description the evocation, objective.memory { state pending, associated_element_id, revises_memory_id, complements_memory_id, contradicts_memory_id, candidate_hash, meaning: semantic }.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    },
+                    "associated_element_id": {
+                      "type": "array"
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    },
+                    "relation_ids": {
+                      "type": "object",
+                      "_comment": "The three lists of #canonical_relations."
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "descriptor": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A candidate becomes a memory Document descriptor."
+                }
+              }
+            },
+            {
+              "#substance": {
+                "role": "Build the memory_substance { evocation, description, experience } from the candidate, unchanged.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "substance": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The three depths of a candidate become the content of the memory."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

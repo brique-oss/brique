@@ -1322,3 +1322,41 @@ func TestExecutionDSL_RetryNeverRepeatsAnUnknownOutcomeUnlessAsked(t *testing.T)
 		t.Fatal("a non-boolean on_timeout was accepted")
 	}
 }
+
+// The DSL reads what the responder knows of the effect, never a list of reasons (review X3-01): a call written to a
+// wrapper whose connection then dropped may have run and is not sent again by default; a refusal before any effect,
+// even with the reason context_stopped, may be.
+func TestExecutionDSL_RetryReadsTheOutcomeOfTheResponse(t *testing.T) {
+	failure := func(details map[string]any) circulation.Response {
+		return circulation.Response{Status: circulation.ValueStatusError, Error: &circulation.ResponseProblem{Code: circulation.ValueCodeUnavailable, Details: details}}
+	}
+	for _, test := range []struct {
+		details map[string]any
+		unknown bool
+	}{
+		{circulation.ReasonDetails(circulation.ValueReasonConnectionLost, circulation.ValueOutcomeUnknown), true},
+		{circulation.ReasonDetails("silence_timeout", circulation.ValueOutcomeUnknown), true},
+		{circulation.ReasonDetails(circulation.ValueReasonTimeoutWaitingAnswer, circulation.ValueOutcomeUnknown), true},
+		{circulation.ReasonDetails(circulation.ValueReasonContextStopped, circulation.ValueOutcomeNotRun), false},
+		{circulation.BusyDetails(), false},
+		{map[string]any{circulation.KeyReason: "invalid_payload"}, false},
+	} {
+		if got := outcomeIsUnknown(failure(test.details)); got != test.unknown {
+			t.Fatalf("outcomeIsUnknown(%v) = %v, want %v", test.details, got, test.unknown)
+		}
+	}
+}
+
+// A `switch` takes no branch on a path that leads to nothing, and fails on a path
+// that is wrong: the kind of the error decides, not the words that name the path.
+func TestExecutionDSL_AMissingPathIsKnownByItsKindNotItsWords(t *testing.T) {
+	input := map[string]any{"a": nil, "missing segment": []any{1}}
+	for _, path := range []string{"absent", "a.b"} {
+		if _, err := readDSLPath(input, path); !isDSLMissingPathError(err) {
+			t.Errorf("path %q: want a missing path, got %v", path, err)
+		}
+	}
+	if _, err := readDSLPath(input, "missing segment.5"); err == nil || isDSLMissingPathError(err) {
+		t.Errorf("an invalid array index was taken for a missing path: %v", err)
+	}
+}

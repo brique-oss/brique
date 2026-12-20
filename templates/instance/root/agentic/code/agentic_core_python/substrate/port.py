@@ -111,6 +111,11 @@ class BriquePort:
         self.context = context
         self.timeout_s = timeout_s
 
+    def called_by(self, context: str, capacity: str) -> bool:
+        from wrapper.execution import current_intention
+        origin = (current_intention.get() or {}).get("from") or {}
+        return origin.get("context") == context and origin.get("cap") == capacity
+
     @property
     def wrapper_name(self) -> str:
         """The wrapper this port belongs to: the owner written in the run_id of a run it starts."""
@@ -144,7 +149,7 @@ class BriquePort:
         scheduler = getattr(self.runtime, "scheduler", None)
         return scheduler.yielding() if scheduler is not None else _no_wait()
 
-    async def _emit(self, context: str, cap: str, to_type: str, params: Dict[str, Any]):
+    async def _emit(self, context: str, cap: str, to_type: str, params: Dict[str, Any], *, allow_object: bool = True):
         """The parameters in the form the destination calls for: a value, or a transit reference for what is large.
 
         The runtime of the wrapper chooses (value up to 64 KiB, @object for a capacity of this same wrapper, @file for
@@ -159,7 +164,7 @@ class BriquePort:
         except ImportError:
             return params, []
         calls = getattr(self.runtime, "calls", None)
-        target = TransitTarget(context, cap, to_type, same_wrapper=bool(calls and calls.is_local(context, cap, to_type)))
+        target = TransitTarget(context, cap, to_type, same_wrapper=bool(allow_object and calls and calls.is_local(context, cap, to_type)))
         emitted: Dict[str, Any] = {}
         posted: List[Any] = []
         try:
@@ -208,7 +213,26 @@ class BriquePort:
             await self._release(posted)
             raise from_engine_error(body.get("error"))
         payload = body.get("payload")
-        return payload if isinstance(payload, dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
+        if to_type == "user":
+            payload = await self._resolved_result(payload)
+        return payload
+
+    async def _resolved_result(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """The result of a call as plain values: its transit references (@file, @object) resolved, once, as the parameters of a
+        capacity are (Wrapper.md section 17.3), whatever the form the callee chose; "@matter" stays as it came. The Rust core does
+        the same. A reference that cannot be resolved fails with the typed error of the library; one that was not read is released."""
+        if not any(_is_reference(raw) or (isinstance(raw, list) and any(_is_reference(item) for item in raw)) for raw in payload.values()):
+            return payload
+        try:
+            from wrapper.transit import Params          # the shared runtime library of the instance
+        except ImportError:
+            return payload
+        result = Params(payload, self.runtime)
+        try:
+            return await resolve_params(result)
+        finally:
+            await result.release_unconsumed_async()
 
     # -- matters ---------------------------------------------------------
     # The semantic Matter operations are the ones of the wrapper library (wrapper/matter_client.py): inline or lease reads, guarded writes, the
@@ -384,10 +408,18 @@ class BriquePort:
     async def fire_and_forget(self, ref: str, params: Dict[str, Any], *, to_type: str = "user") -> None:
         """Non-blocking invoke: no Response is awaited or tracked."""
         context, cap = split_capacity_ref(ref)
-        await self.runtime.outbound.emit_intention(
-            to_context=context, to_cap=cap, to_type=to_type, from_context=self.from_context, from_cap=self.from_cap,
-            params=params, await_response=False,
-        )
+        # A silent refusal cannot release an object held in the sender's memory.
+        emitted, posted = await self._emit(context, cap, to_type, params, allow_object=False)
+        try:
+            await self.runtime.outbound.emit_intention(
+                to_context=context, to_cap=cap, to_type=to_type, from_context=self.from_context, from_cap=self.from_cap,
+                params=emitted, await_response=False,
+            )
+        except asyncio.TimeoutError:
+            raise
+        except BaseException:
+            await self._release(posted)
+            raise
 
 
 @contextlib.asynccontextmanager

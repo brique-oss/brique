@@ -4,7 +4,7 @@ import unittest
 from .driver import AGENTIC, PILOT_REF
 from .scenarios_base import SKIP, SKIP_REASON, Scenario
 
-SLOW = "/root/agentic/test/test.slow"
+SLOW = "/root/atelier/validation_agentic/scenarios/test.slow"
 
 
 def slow_child(kid):
@@ -28,7 +28,7 @@ class S28ActivationIsAnAwaitedCapacity(Scenario):
         await d.create(kid, intention="Slow sub-task.")
         await d.send(kid, f"{kid}_m1", "do the slow task")                   # the wake starts the child in the background
         await d.until(lambda: self._status(kid, "waiting"), "the child to wait for its tool")
-        call = asyncio.ensure_future(d.call(AGENTIC, "pilot.activate", "user", {"continuity_id": kid}, timeout=30))
+        call = asyncio.ensure_future(d.call(f"{AGENTIC}/runtime", "pilot.activate", "user", {"continuity_id": kid}, timeout=30))
         await asyncio.sleep(0.5)
         self.assertFalse(call.done())                                          # it waits: it does not answer "running"
         self.assertEqual([m["kind"] for m in await d.journal(kid)].count("pilot"), 0)
@@ -58,12 +58,12 @@ class S29SubContinuityByOrdinaryCapacities(Scenario):
             "intentions": [dict(intention, await_response=True)],
             "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": intention["id"]}]}}}}
         await d.reset_world([
-            step(1, {"id": "open", "target_capacity": "/root/agentic/continuity.create",
+            step(1, {"id": "open", "target_capacity": "/root/agentic/continuity/continuity.create",
                      "parameters": {"continuity_id": kid, "pilot_ref": PILOT_REF, "initial_intention": "Slow sub-task.", "parent_id": parent}}),
-            step(2, {"id": "hand_over", "target_capacity": "/root/agentic/mailbox.send",
+            step(2, {"id": "hand_over", "target_capacity": "/root/agentic/mailbox/mailbox.send",
                      "parameters": {"continuity_id": kid, "message": {"id": f"{kid}_m1", "from": f"continuity:{parent}", "kind": "user",
                                                                        "content": "do the slow task"}}}),
-            step(3, {"id": "wait_for_it", "target_capacity": "/root/agentic/pilot.activate", "parameters": {"continuity_id": kid}}),
+            step(3, {"id": "wait_for_it", "target_capacity": "/root/agentic/runtime/pilot.activate", "parameters": {"continuity_id": kid}}),
             {"when": {"continuity": parent, "call_index": 4},
              "then": {"output": {"messages": [{"to": "user:1", "kind": "user", "content": "the sub-task is finished"}]}}},
         ] + slow_child(kid))

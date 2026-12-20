@@ -31,11 +31,6 @@ pub fn or(value: Option<&Value>, default: Value) -> Value {
     }
 }
 
-/// `x.get(key)` of a JSON value that may not be an object (then None, as a Python `isinstance` guard would read it).
-pub fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.as_object().and_then(|o| o.get(key))
-}
-
 /// `(x.get(key) or {})` kept only when it is a dict.
 pub fn obj(value: Option<&Value>) -> Map<String, Value> {
     match value {
@@ -60,11 +55,6 @@ pub fn is_int(value: Option<&Value>) -> bool {
 /// `isinstance(value, (int, float)) and not isinstance(value, bool)`.
 pub fn is_number(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Number(_)))
-}
-
-/// `isinstance(value, str)`.
-pub fn is_str(value: Option<&Value>) -> bool {
-    matches!(value, Some(Value::String(_)))
 }
 
 /// `int(value)` of a number or of the decimal text of one; None when Python would raise.
@@ -195,11 +185,6 @@ pub fn repr_of(value: &Value) -> String {
     }
 }
 
-/// `repr()` of a list of texts.
-pub fn repr_strs<S: AsRef<str>>(texts: &[S]) -> String {
-    format!("[{}]", texts.iter().map(|t| repr_str(t.as_ref())).collect::<Vec<_>>().join(", "))
-}
-
 /// The options of `json.dumps`.
 #[derive(Clone, Copy)]
 pub struct Dumps {
@@ -211,6 +196,7 @@ pub struct Dumps {
 /// `json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`: the canonical text of agentic_core.
 pub const CANONICAL: Dumps = Dumps { sort_keys: true, ensure_ascii: false, compact: true };
 /// `json.dumps(value)`.
+#[cfg_attr(not(test), allow(dead_code))] // used by unit tests
 pub const DEFAULT: Dumps = Dumps { sort_keys: false, ensure_ascii: true, compact: false };
 
 pub fn dumps(value: &Value, options: Dumps) -> String {

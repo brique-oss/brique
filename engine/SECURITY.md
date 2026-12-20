@@ -66,7 +66,9 @@ the threat model: they already are the operator.
 8. **Durable before dispatch.** A signed request is reserved in the replay ledger, durably,
    before anything runs; a duplicate never runs twice; a crash never reopens the window.
 9. **Bounded before expensive.** Sizes, counts and queues are bounded before cryptographic or
-   allocating work; saturation refuses, it does not drop silently or grow without bound.
+   allocating work; saturation refuses, it does not drop silently or grow without bound. No
+   queue between Contexts is waited on without an end: a full one refuses `unavailable` after a
+   short wait (one second), traced and answered.
 10. **No way in through the world.** No intention can read or change the policy, the keys,
     the replay ledger or the denial journal; the operator does it offline with `brique-sec`.
 
@@ -83,16 +85,26 @@ These are decisions, not defects, and an operator must know them.
 * **No authentication of people.** A UI is not a principal in this version.
 * **Native wrapper code is not mediated.** A wrapper that reads files directly is outside what
   the policy can restrict; confine it with the operating system.
-* **Cross-window safety belongs to the capacity.** The replay guarantee holds while the ledger
-  remembers (§6.4). A newly signed request with a new `intention_id` is a new operation; use
+* **Cross-window safety belongs to the capacity.** The replay guarantee holds while the envelope is
+  fresh, and for intention files while the ledger remembers (§6.4). A newly signed request with a new `intention_id` is a new operation; use
   an idempotency key or `expected_revision` where a repeated effect matters.
 * **`define` and `control` granted to an external principal are code execution with the engine's
   rights.** Native wrapper code is not mediated (above), so a principal that may `define` a
   capacity or `control` a context can have the engine run code it supplied, with the engine's own
-  authority and none of the policy's restrictions. The engine has no "never external" category
-  (D03, D23): grant these two verbs only to a principal you would trust with a shell on the machine,
-  never to a peer you merely exchange data with, and never to `public.web` or `local.ui`. The
+  authority and none of the policy's restrictions. The engine has no "never external" category for
+  them (D03, D23), apart from the lifecycle capacities of Control and wrappers, which refuse every
+  external principal (§5): grant these two verbs only to a principal you would trust with a shell on the machine,
+  never to a peer you merely exchange data with, and never to `public.web`. The
   compiler warns for each such grant (§3.1); read the warning as this sentence.
+  **One named exception: `local.ui` in the template.** The instance template grants `define` and
+  `control` on `/root/**` (except `/root/mcp/client/**`) to `local.ui`, because the editor and the local
+  Web UI are how the person at this machine builds the instance, and they act as `local.ui` (§3.3).
+  This follows the general rule of an experimental Brique: local stays open, and a strong restriction is
+  possible when it is needed. `local.ui` is reached only through the authenticated browser bridge of an
+  associated extension (D36, D52) and is never lent to a wrapper. An owner who wants the browser to
+  read and call only removes these two grants from `security/access.json` and applies; the editor then
+  can no longer create, change or restart contexts. The Launcher shows the compiler's warnings for a new
+  instance when it creates it, so the owner sees these grants from the start.
 * **A façade hands out what its owner can read** if its author puts it in the answer (§9.2).
 * **The audit journal is an operational record, not a tamper-proof ledger.**
 * **A wrapper that is given a secret can disclose it** (§8.6). The policy decides which wrappers
@@ -195,7 +207,9 @@ verb opens its door, and the resources it touches are checked next (§4, §5). A
 
 **Policy generation.** A signed policy plus the bootstrap it runs with, installed as a directory
 `generations/g<revision>/`. A policy has an exact-successor revision chain and a previous-policy
-hash; the engine adopts one successor per reload.
+hash; a reload adopts the installed successors one after the other, up to the newest. `apply`
+keeps the 10 latest generations, the active one, the requested one and every one still waiting to
+be adopted, and removes the older ones (§7.5).
 
 **Policy format.** `1` — capacities opened by name (kept for existing policies; its names are no
 longer checked against the instance). `2` — engine capacities by verb and class, user capacities
@@ -258,18 +272,21 @@ The engine manufactures `@local_ui:/<channel>/<ui>` and clears page identity; lo
 proof. A wrapper cannot borrow this id, including while the principal is disabled. The runtime
 advertises the behavior as `brique.local-ui/1`.
 
-The reference browser rendez-vous is native messaging, not a loopback service. The user chooses one
-registered gateway locally through the launcher; `brique.browser-gateway/1` is an owner-only,
-atomically replaced alias and revision. Browser content never selects this alias, and an unavailable
-choice never falls through to another instance. This rendez-vous carries no authority by itself:
-only the engine may create the `local.ui` admission. Each host captures one alias/revision for its
-whole life; a later choice applies only to a new host. Root object/path, control PID/generation and
-IPC hello generation are independent gates, so a reachable stale or foreign endpoint is rejected
-before it can observe a Sink binding.
+The reference browser rendez-vous is native messaging, not a loopback service. The owner associates
+the extension of each browser with registered instances locally through the launcher
+(`brique.browser-associations/1`, an owner-only, atomically replaced file with a revision): the
+instances that extension vouches for, and the one of them that carries the person's identity and signs
+for pages of instances that are not local. Each browser loads its own copy of the extension, so the
+native host finds the association by the extension that started it. Browser content never selects an
+alias, and an unavailable instance never falls through to another one. This rendez-vous carries no
+authority by itself: only the engine may create the `local.ui` admission. Each host captures one
+association and revision for its whole life; a later change applies only to a new host. Root
+object/path, control PID/generation and IPC hello generation are independent gates, so a reachable
+stale or foreign endpoint is rejected before it can observe a Sink binding.
 
 For a descriptor-free local open, the keyless native host additionally requires the origin attested
-by the extension to equal the exact `brique-web` URL currently reported ready by the launcher for the
-selected gateway. Merely owning another loopback port is insufficient. The engine re-evaluates
+by the extension to equal the exact `brique-web` URL currently reported ready by the launcher for one
+of the instances associated with that extension. Merely owning another loopback port is insufficient. The engine re-evaluates
 `local.ui` on every message, carries it only in a non-serializable `Delivery`, and returns responses
 only to the engine-created channel/UI coordinates.
 
@@ -281,7 +298,7 @@ engine adapter now consume this contract, so the runtime advertises it. Chrome r
 requires a local manifest with the exact allowed extension origin.
 
 The extension-to-service-worker port is not itself a native rendez-vous. `connectNative()` is delayed
-until the isolated content relay releases a valid `open` (ordinary pages that never ask for one create no native process). No gesture is asked: for a page with a descriptor the origin check against the signed `ui_origins` is the guard, and for the page of a local instance (no descriptor) the native host accepts only the exact address of the web server of an instance the owner associated. Navigation, native-host loss or service-worker loss closes the
+until the isolated content relay releases a valid `open` (ordinary pages that never ask for one create no native process). The extension is injected over plain HTTP only on the loopback, where the Launcher serves the page of a local instance, and on HTTPS pages: an ordinary HTTP site gets neither the page bridge nor its global, and the service worker refuses an HTTP origin off the loopback before any native process. No gesture is asked: for a page with a descriptor the origin check against the signed `ui_origins` is the guard, and for the page of a local instance (no descriptor) the native host accepts only the exact address of the web server of an instance the owner associated. Navigation, native-host loss or service-worker loss closes the
 channel; the same document cannot recreate it, while a new document opens again and receives fresh session/channel coordinates.
 
 ### 3.3.1 Public web subject
@@ -407,7 +424,7 @@ Which wrappers may be given which secret (§8.6), by the name of the secret:
 
 ```json
 "secrets": {
-  "anthropic": { "wrappers": ["llm_llm"] }
+  "weather-api": { "wrappers": ["weather_py"] }
 }
 ```
 
@@ -480,7 +497,8 @@ the Matter configuration, and each one is a net against a loop or a bug, not a d
 |---|---|---|
 | `min_free_disk_mib` | 256 (`0` disables) | under this free space every Matter mutation is refused with `disk_space_low`, whoever asks; an unmeasurable disk refuses too |
 | `owner_bytes_burst_mib`, `owner_bytes_per_minute_mib` | 2048, 1024 (burst `0` disables) | bytes an external principal may write: inline data, the source of a `clone`, the body of a lease upload (charged at commit); refused with `byte_budget_exceeded`; local callers are not metered |
-| `heavy_burst`, `heavy_per_second` | 40, 20 (burst `0` disables) | `create`, `write`, `append`, `clone`, `derive` (so the opening of a lease) per external principal; refused with `rate_limited`; `define` and `control` are not Matter capabilities and are not counted here |
+| `heavy_burst`, `heavy_per_second` | 40, 20 (burst `0` disables) | `create`, `write`, `append`, `truncate`, `clone`, `derive` (so the opening of a lease) per external principal; refused with `rate_limited`; `define` and `control` are not Matter capabilities and are not counted here |
+| `durable_writes` | `false` (root only) | not a budget: `true` flushes every Matter write to the disk (staged file, then its folder after the rename) so that it survives a power cut; off, a write survives the process stopping but not a power cut. Security states are always flushed |
 | `outbox_ttl_hours` | 168 (`0` keeps forever) | an unacknowledged durable event older than this is dropped and traced `outbox_expired`; an outbox also holds at most 1024 events per subscription and 16384 in all, the overflow event being dropped and traced `outbox_full` |
 
 ### 4.1 The doors
@@ -527,6 +545,10 @@ refuse JSON in both directions.
   not exist. `matter.exists` answers `{"exist": false}` for a matter the caller may not stat.
 * The decision precedes any storage access; the differential tests compare the content of the
   answers, not their timing.
+* Any other failure keeps its code, reason, outcome and message, but an external caller never
+  receives the engine's own error text: `details.error` is removed, and an element that failed on
+  the engine's side (`read_fail`, `internal`) reads a fixed message. That text is a Go error and
+  names files of the machine; a local caller keeps it (`refusal.Canonicalize`, `refusal.ScrubItem`).
 
 ### 4.5 Filtered discovery
 
@@ -780,22 +802,36 @@ closed, as it does for any corrupted record: only a record cut at the very end i
 was not tested on a real power cut. A write error on a transition poisons the ledger.
 
 **Maintenance.** At startup and every minute the service can compact the journal. Once retention
-ends (default an hour after expiry, or a day later for unfinished work), it keeps only the replay
-key and signed hash for admitted Intentions. This proof survives restart and blocks reuse of the
-identifier by file or network. Rate-limit and capability refusals expire with their response cache.
+ends (default **2 minutes** after expiry, or a day later for unfinished work), an entry is dropped.
+A network request leaves nothing behind: its envelope lived at most 5 minutes, an expired envelope
+is refused by freshness (§6.3), and the persisted security time floor keeps a clock set back from
+making it fresh again. Only an admitted **intention file**, which never expires, keeps a proof (its
+replay key and signed hash): it survives restart and blocks reuse of the identifier by file or
+network. Entries recorded before this rule (without the `expiring` mark) keep their proof as before.
+Rate-limit and capability refusals expire with their response cache.
 Cached responses and live request quota are released. Historical proofs count toward
 the journal byte limit. Admissions purged by an earlier release cannot be reconstructed.
 
 **Limits.** 100 000 live entries, 512 MiB of journal, 128 MiB of cached responses, 4 MiB per envelope;
 **one principal may hold at most a quarter of the entries**. A principal at its quota is refused
 (journaled as `quota_exceeded`), the others are served, and a duplicate of what it already holds is
-still suppressed. The quota bounds a share of the ledger, not a rate.
+still suppressed. A ledger that is full or unavailable refuses a new request the same way, journaled
+`internal` (layer `replay`). In both cases a caller that waits gets a signed `unavailable` (reason
+`busy`, `details.outcome: "not_run"`) at once,
+not recorded in the ledger (its duplicate is a new request again), instead of waiting for its
+silence. The quota follows the principal's announced rate (§3.8): a principal may hold what its rate
+needs over the life of an entry, `rate × (5 min + retention) + burst` (8 440 entries at the default
+20/s), or the quarter if that is more; an exempt principal (`unlimited`) gets the quarter. The cached response bytes are bounded the
+same way: **one principal may hold at most 32 MiB** of them (a quarter). A response that does not fit
+(in total or for its principal) is recorded without its envelope and **sent all the same**, traced
+`response_not_cached`: a `running` keeps its state, a final answer is recorded `outcome_unknown`, so a
+duplicate of that request gets no cached copy, never the work done again.
 
 ### 6.5 Responses
 
 A response is accepted only for an awaited intention registered **before** egress with its exact
 `request_hash`, the expected principal and the local origin. Responses are correlated and sequenced in
-two phases (begin, then commit once the signed envelope is durably cached): `running` responses carry
+two phases (begin, then commit once the signed envelope is durably recorded, cached when it fits): `running` responses carry
 increasing sequences and refresh the silence deadline, one `final` response consumes the wait.
 Wrong principal, wrong hash, duplicate, regressing, unsolicited and post-final responses are rejected.
 Shutdown or restart of the waiting instance reports `response_state_lost` and never an automatic
@@ -816,8 +852,8 @@ instance is stopping, the ordinary acknowledgement is used and the caller's own 
 `external_call_silence_ms` (default 2 minutes, at most 30) with nothing heard; any `running` response
 renews the wait, and the absolute limit stays 24 hours. It was 30 minutes, which kept a caller waiting that
 long for an answer lost on the way. A capacity that a peer calls and that works longer than the silence
-without answering must call `notify_running`. A signed message the peer refuses as overloaded (429, 503) is
-sent again three times; the peer refuses before it queues anything and a second answer is rejected by the
+without answering must call `notify_running`. A signed message the peer refuses as overloaded (503 when its
+signed queue is full; 429 from a proxy in front of it) is sent again three times; the peer refuses before it queues anything and a second answer is rejected by the
 registry above, so a retry never runs a request twice.
 
 ### 6.6 Admission sequence
@@ -830,7 +866,7 @@ registry above, so a retry never runs a request twice.
 
 Before authentication the sender sees one generic failure. After it, an authorization denial may
 produce a signed `unauthorized` response when a response is awaited; a conflicting replay gets a
-generic signed conflict; fire-and-forget calls gain no application response; no signed response is
+signed `conflict` (reason `replay`, `details.outcome: "not_run"`); fire-and-forget calls gain no application response; no signed response is
 ever generated for an unauthenticated request (no signing oracle).
 
 ### 6.7 Transport
@@ -839,8 +875,20 @@ In the HTTPS adapter, the peer's URL comes from the protected configuration and 
 The adapter verifies the server certificate.
 A server-name override is refused for signed traffic (`tls_ca_file` may name a private CA). HTTP
 `202` means only that the local ingress accepted the bytes.
-Signed egress uses a physically separate verified-TLS queue; an ambiguous network outcome retains the
-send in memory and is reported as `delivery_outcome_unknown`, never retried automatically.
+Signed egress uses a physically separate verified-TLS queue; an ambiguous network outcome is reported
+as `delivery_outcome_unknown` and then forgotten: never retried automatically, and never kept in memory
+(the replay ledger and the pending registry hold what an answer still needs). A local caller that waits
+for the answer of that intention is told at once: `unavailable`, reason `delivery_outcome_unknown`,
+`details.outcome: "unknown"`, instead of waiting for the silence of the peer. The neutral `404` of a
+peer is such an outcome: it says nothing of what the peer refused, and the caller learns nothing more.
+
+A message that finds the queue toward its peer full was never sent. An intention is refused at once:
+its local caller is answered `unavailable`, reason `signed_external_queue_full`. A response is not:
+its caller is on the peer and would learn nothing until its request expired. It is already signed and
+recorded in the replay ledger, so it is offered again, after a pause growing from 25 ms to 1 s, for at
+most 30 s; past that it is dropped and traced (`CommReject`, `signed_external_queue_full`), and the
+peer's caller gets the timeout of its pending request. A response is offered again only when it was
+never sent, so the peer never receives it twice.
 
 ### 6.8 Bounds
 
@@ -854,22 +902,36 @@ at most 4096 waits, each silent at most 30 minutes and at most 24 hours in all.
 Two budgets bound what a caller makes the instance do, each in memory and bounded in size:
 
 - **By address, before the queue.** The signed listener gives each remote address (an IPv6 address
-  counts by its /64) 2 000 requests per second with a burst of 4 000, and answers `429` above it. A
-  stranger with no key therefore cannot fill the queue every peer shares. The budget is generous
+  counts by its /64) 2 000 requests per second with a burst of 4 000, and gives the neutral `404` of
+  any unrecognized sender above it (a `429` would reveal the entry point). A stranger with no key
+  therefore cannot fill the queue every peer shares. Behind a reverse proxy every request comes from
+  the proxy: the interface key `trusted_proxy` lists the exact proxy addresses whose single
+  `X-Brique-Client-Address` header names the client instead (a deployment sets `127.0.0.1`, and Caddy
+  writes the header on the signed route, replacing any the client sent); a header from any other
+  address is ignored. The budget is generous
   because it is not only a flood guard: several instances can sit behind one gateway, and an
   authenticated peer sends here the **answers** to the calls this instance made, at the rate it
   made them. A budget below that rate refuses an answer, nothing retries it, and the caller waits
   for ever (this was 200 and 400, and lost one answer in 600 at about 600 calls a second between
   two instances). The interface key `address_rate` sets it; the burst is twice the rate.
+- **Reads before verification.** The body is read (at most the envelope bound, within the read
+  timeout) before one of the 32 verification slots is taken, so a slow sender holds a read, never a
+  slot. At most 256 reads run at once, 8 per address bucket; above that the sender gets the neutral
+  `404`.
 - **By principal, after the signature.** A request over the budget of its authenticated principal
   (§3.8) is not run. A caller that waits for an answer gets the one a saturated instance gives
-  (`unavailable`, "request rate exceeded"), through the replay ledger like any admitted request; a
-  request nobody waits for is dropped. The refusal is journaled against the principal
+  (`unavailable`, reason `busy`, `details.outcome: "not_run"`), through the replay ledger like any
+  admitted request; a request nobody waits for is dropped. The refusal is journaled against the principal
   (`rate_limited`). A responses stream is not limited: the pending-response registry bounds it.
 
 A restricted local principal is limited the same way, by the budget of its policy entry; its
-over-budget request is dropped and journaled (`rate_limited`). A wrapper with no entry keeps the
-trust of its context, and no budget.
+over-budget request is not run and journaled (`rate_limited`), and a restricted wrapper whose launch
+secret was verified is answered at once (`unavailable`, reason `busy`, `details.outcome: "not_run"`)
+instead of waiting for its timeout. The other refusals of an authenticated restricted wrapper are
+answered too: `unauthorized` when its principal is not admitted (journaled `principal_inactive`),
+`invalid` / `invalid_intention` for a malformed intention. A connection whose secret is not verified
+gets no answer (`wrapper_secret_invalid`). A wrapper with no entry keeps the trust of its context, and
+no budget.
 
 ### 6.9 Confidentiality
 
@@ -1036,9 +1098,24 @@ activates for the first time, one generation:
   reactivated), compiles, persists the activation record (with the security time floor), then
   publishes one complete runtime atomically — signers, trust runtime, replay service, peers — so a
   request sees a complete old or a complete new snapshot, never a mixture;
-* the engine adopts **one** successor per reload and retains each reloaded runtime for the requests
-  still using it, at most **32 per process**: the 33rd reload is refused with an instruction to
-  restart (the restart recovers the durable generation);
+* a reload adopts every installed successor in order, each verified as above, so generations
+  installed while the engine was stopped or refusing are taken together; a refused one stops the
+  chain there and the engine keeps the last generation it adopted. Without a deployment pin, the
+  engine does the same at **start**, before it serves: a restart runs the newest valid generation,
+  not only the durable one;
+* the engine keeps the **4** latest runtimes open for the requests started before a reload; the
+  signers of an older one are closed once their signatures in progress end (the replay journal
+  and the pending registry are shared). The number of reloads in the life of a process is not
+  bounded;
+* `brique-sec apply` (and `key activate|revoke`) **prunes** the installed generations: it keeps
+  the 10 latest, the active one (`activation-state.json`), the one a deployment requested
+  (`requested-generation.json`) and every one after the active, and removes the others; it never
+  prunes the generations an instance carries (strict mode). `doctor` checks that what remains has
+  no hole, not that it starts at revision 1;
+* `apply --reload` waits up to 10 s for the engine to run the generation (it reads
+  `activation-state.json`); an engine that does not adopt it makes the command fail, and the
+  Launcher shows that failure instead of "applied". When nothing changed but the engine still runs
+  an older generation, `apply --reload` sends the reload anyway;
 * a reload request is coalesced if one is outstanding; it comes from `SIGHUP` on unix and from a
   change of `reload.request` on windows (§11.5).
 
@@ -1171,17 +1248,42 @@ A provider key or any other secret reaches a wrapper's environment if and only i
 
 | | Where | Says |
 |---|---|---|
-| **a need** | `run.secrets` of the wrapper in its `context.json`: `{"name": "anthropic", "env": "ANTHROPIC_API_KEY"}` | this wrapper wants this secret, in this variable |
+| **a need** | `run.secrets` of the wrapper in its `context.json`: `{"name": "weather-api", "env": "WEATHER_API_KEY"}` | this wrapper wants this secret, in this variable |
 | **a right** | `secrets` of the access source (§3.9), signed | the policy lets this wrapper have it |
 | **a value** | `~/.brique/<name>/secrets/<secret>` (0600), written by `brique-sec secret add` | the machine holds it |
+
+A value given this way is never written by the engine: when the wrapper keeps a log (`run.log`), each value of
+8 characters or more is replaced by `<redacted>` before the line reaches the file, so the last lines that an error
+carries to the caller (`ready_error`) cannot hold it either (review C-07). What the wrapper itself sends elsewhere
+is its own: the engine cannot mask it.
 
 Nothing less is enough: a value with no right gives nothing, a right with no need gives nothing, and a
 declaration the policy does not grant stops the wrapper from starting, unless that need is declared
 `"optional": true`: then a need that the policy does not grant, or for which the machine holds no value, is left
 out and the wrapper starts without that variable (a value that exists but is unsafe to read, and a malformed
 declaration, are still refused). A context that supports several providers declares each as optional, so that
-every owner sets up only the providers they use. A wrapper that declares no secret
-is launched as before, with the environment it inherits; nothing is removed from it.
+every owner sets up only the providers they use.
+
+**The rest of the environment is minimal.** A wrapper launched from the instance does not inherit the engine's
+environment: it gets what a program needs to run on the machine (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
+`TMPDIR`/`TEMP`/`TMP`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `XDG_*`, and on Windows the system variables such as
+`SYSTEMROOT`, `COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`), the engine's own `BRIQUE_*` settings (except the
+reserved `BRIQUE_SECURITY_DIR` and `BRIQUE_WRAPPER_SECRETS`), the variables the engine sets for it, `run.env`, and
+its granted secrets. So a key exported in the shell that started the engine or the Launcher reaches no wrapper.
+What a wrapper needs beyond that it names in `run.inherit_env`: a variable name, a prefix ending with `*`, or `*`
+alone to inherit everything as before; names are compared without regard to case, so `HTTPS_PROXY` also brings
+`https_proxy`. A proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) and a certificate bundle (`SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`) are given only this way. Once given, the two LLM cores of the template follow
+the proxy and the bundle of `SSL_CERT_FILE` (which replaces the system's roots) for their calls to a provider, inference
+and token count alike; a Matter lease never goes through a proxy, whatever the wrapper inherits (Wrapper.md §14.1,
+vector V13). An entry that is not a name or a prefix stops the
+launch with a message that names it. `run.env` cannot replace a variable the engine sets for the wrapper
+(`BRIQUE_CTX_DIR`, `BRIQUE_CTX_ID`, `BRIQUE_WS_ADDR`, `BRIQUE_WS_URL`, `BRIQUE_WRAPPER_SRC_DIR`,
+`BRIQUE_WRAPPER_BUILD_DIR`, `BRIQUE_WORKDIR`, `BRIQUE_WRAPPER_STORE`, `BRIQUE_CAPACITY_MAX_DURATION_MS`) nor name
+the reserved `BRIQUE_SECURITY_DIR` and `BRIQUE_WRAPPER_SECRETS`; `BRIQUE_WRAPPER_NAME` may only repeat the wrapper's
+name. Such a `run.env` stops the launch with a message that names the variable (review C-06); the settings the
+wrapper libraries read (`BRIQUE_MAX_CONCURRENCY`, `BRIQUE_CALL_SILENCE_MS`…) stay free. A prepared wrapper (a deployment image, engine/README.md) keeps its own fixed environment; a build keeps the
+engine's whole environment, because compilers and package managers read many variables of their own.
 
 **At launch**, in `startWrapperProcess` and never at build time, the engine checks the declaration (a
 secret name, a variable `[A-Z_][A-Z0-9_]*` that is not `BRIQUE_*`, is not set in `run.env` and is not used
@@ -1200,8 +1302,9 @@ the value or applying the right is enough, with no restart.
 wrapper's name, not its command: a modified `run.cmd` under the same name is given the secret, and in any case
 runs under the account that can read the secret file (§1.4). Withdrawing a right
 does not reach a wrapper already running: it keeps the environment it was given, and the next launch is
-refused. A secret that is still in the environment of the engine's own process, or in a file such as
-`.env`, is still inherited by every wrapper: the mechanism protects only once the value is kept in one place.
+refused. A secret that is still in the environment of the engine's own process reaches only a wrapper that names
+its variable in `run.inherit_env` (or inherits `*`), and every build; one in a file such as `.env` is read by
+whoever reads that file: the mechanism protects only once the value is kept in one place.
 
 `run.secret_prefix` can declare an optional namespace of secret names for a wrapper. At launch the engine collects the stored values whose names match the prefix and whose individual grants in the active signed policy name the wrapper. It injects them in the reserved `BRIQUE_WRAPPER_SECRETS` JSON environment variable. LLM wrappers declare `llm-`. A model credential's name incorporates its provider identifier, API protocol and exact base URL. Updating or withdrawing a value takes effect at the affected wrapper's next launch.
 
@@ -1246,9 +1349,11 @@ choice.
 
 ### 9.3 Retrying a step
 
-A DSL `invoke` with `retry` repeats only after a **definitive** failure. After a timeout or a stopped
-context the outcome is unknown and the step may have completed, with the caller's rights, so it is not
-repeated unless the author writes `retry.on_timeout: true`.
+A DSL `invoke` with `retry` repeats only after a failure whose outcome is not unknown. The emitter of
+an error says what is known of its effects in `details.outcome`: `not_run` (nothing was done: busy, a
+refusal, a stopped context before delivery) or `unknown` (a timeout waiting for the answer, a lost
+connection, an ambiguous signed send). After an `unknown` outcome the step may have completed, with
+the caller's rights, so it is not repeated unless the author writes `retry.on_timeout: true`.
 
 ### 9.4 Provenance
 
@@ -1269,8 +1374,10 @@ Under `as_owner` the provenance stays the caller's. `trace.inspect` can filter o
 what the message contained. One JSON object per line, ≤ 2 KiB; fields supplied by an unauthenticated
 caller are marked `"untrusted": true` and carry no principal. Closed reason set: `unknown_key`,
 `key_inactive`, `principal_inactive`, `expired`, `replay`, `audience_mismatch`, `bad_signature`,
-`capability_denied`, `resource_denied`, `actor_denied`, `egress_denied`, `wrapper_secret_invalid`,
-`payload_limit`, `unsupported`, `quota_exceeded`, `internal`.
+`capability_denied`, `resource_denied`, `actor_denied`, `egress_denied`, `encryption_required` (a clear
+request from a principal that must encrypt, §6.9), `decrypt_failed`, `rate_limited` (over the request budget,
+§3.8), `chain_budget` (a chain over its budget, §3.8), `wrapper_secret_invalid`, `payload_limit`,
+`unsupported`, `quota_exceeded`, `internal`.
 
 It never blocks the hot path (one non-blocking send; a full 4096 queue is counted and written as a
 `suppressed` line; so is a file at its 64 MiB cap). Identical refusals (same principal, reason, resource)
@@ -1502,9 +1609,11 @@ with `tls trust` add the new one the same way, and their engine picks it up as i
 certificate has its own life, apart from the instance's identity key: regenerating it does not change who
 the instance is.)
 
-For a remote Brique server with a self-signed certificate, get its public `cert.pem` from **Show HTTPS certificate**
-and verify the SHA-256 fingerprint with its operator. Import the file in **Trust peer certificate** on the instance
-that connects to that server. A private CA can provide its public certificate in the same way. The remote instance’s
+For a remote Brique server with a self-signed certificate, get its public `cert.pem` from its operator, who reads
+its path and SHA-256 fingerprint in BriqueSec › **HTTPS certificates** (or with `brique-sec tls show`), and verify
+the fingerprint with them by another channel than the file. Import the file with
+**Import peer certificate** on the instance that connects to that server, and check it with **Verify peer
+certificate**. A private CA can provide its public certificate in the same way. The remote instance’s
 public message key is registered separately under **Principals**.
 
 **Edit by hand.** `security/access.json` is the source the commands write; you may edit it yourself and
@@ -1524,26 +1633,30 @@ public key.
 **A façade.** `principal add local.reports --kind local`; give it its `read`/`write`; then
 `grant add partner-a call '/root/reports/capacity/report.generate' --as-owner local.reports`.
 
-**Give a wrapper a secret** (a provider key, say). The value is kept on this machine, the right in the
-access source, the need in the wrapper's `context.json` (§8.6):
+**Give a wrapper a secret** (the key of a web API, say, for a wrapper `weather_py` of your own). The value
+is kept on this machine, the right in the access source, the need in the wrapper's `context.json` (§8.6). The
+keys of model providers do not follow this recipe: the Launcher sets them in **Models**, which names them
+`llm-<48 hex digits>` from the provider, protocol and base URL, stores them and grants them to the LLM
+wrappers, which receive them through `run.secret_prefix: "llm-"` (§8.6); the BriqueSec page shows them as
+"Managed in Models".
 
 ```sh
-pbpaste | brique-sec --root $ROOT secret add anthropic   # or any command that prints it; never an argument
+pbpaste | brique-sec --root $ROOT secret add weather-api   # or any command that prints it; never an argument
 ```
 
 Then, in `<instance>/security/access.json`, by hand:
 
 ```json
-"secrets": { "anthropic": { "wrappers": ["llm_llm"] } }
+"secrets": { "weather-api": { "wrappers": ["weather_py"] } }
 ```
 
 and in the wrapper's entry of its context's `context.json`:
 
 ```json
-"run": { "secrets": [ { "name": "anthropic", "env": "ANTHROPIC_API_KEY" } ] }
+"run": { "secrets": [ { "name": "weather-api", "env": "WEATHER_API_KEY" } ] }
 ```
 
-then `brique-sec --root $ROOT diff` (it shows `+ secret anthropic: llm_llm`) and `apply --reload`. The wrapper
+then `brique-sec --root $ROOT diff` (it shows `+ secret weather-api: weather_py`) and `apply --reload`. The wrapper
 is given the key at its next launch; no restart of the context is needed after a refusal. To rotate, run
 `secret add` again with the new value and restart the wrapper. `secret list` shows names, sizes and dates, never
 values; `secret remove <name>` deletes a value and leaves the right. The last step is to take the key out of
@@ -1566,12 +1679,13 @@ over there is what Alice grants this instance.
 
 | Situation | What happens | What to do |
 |---|---|---|
-| Reload refused with "restart the engine" | the engine retains 32 reloaded runtimes | restart; it recovers its durable generation; reload |
-| "several generations waiting" | the engine adopts one successor per reload | reload as many times as `apply`/`doctor` say |
-| Engine refuses to start: "security clock mismatch" | the wall clock is behind the persisted floor | repair the clock; there is no override |
+| `apply --reload`: "installed but not in force" | the engine refused the generation (its log says why: catalog, signature, lifecycle) | fix the cause, then `apply --reload` again: it reloads even without a change |
+| `doctor`: "generation … is installed but the engine runs …" | the engine was stopped or refused a reload | `apply --reload`, or restart the engine: it adopts the installed successors at start |
+| Engine refuses to start: "durable activation binding or security clock mismatch" | the wall clock is behind the persisted floor, or the activation state of the machine directory belongs to another instance or policy (a machine directory copied or restored from elsewhere) | repair the clock; for a foreign activation state, restore the right machine directory or replace the machine (§11.3); there is no override |
 | A peer is refused and the journal says `quota_exceeded` | it holds a quarter of the replay ledger | see which requests it leaves unanswered; raise `MaxEntriesPerPrincipal` only if justified |
-| Everyone is refused and the replay ledger is full | the entry or size limit is reached | maintenance frees finished entries each minute; if it cannot, the entries are unfinished — look at `outcome_unknown` and stuck handlers |
-| A caller got `outcome_unknown` | the request may or may not have run | do not retry blindly: check the effect, or use an idempotency key |
+| Everyone is refused and the replay ledger is full | the entry or size limit is reached | maintenance frees finished entries each minute; a network request leaves no proof once its window has passed, but an intention file keeps its own for good (§6.4, §6.10), so a ledger that stays full holds unfinished entries or many intention files — look at `outcome_unknown`, stuck handlers and the intention files received |
+| `apply` keeps few old generations | the machine directory keeps the 10 latest generations, the active one, the requested one and those pending; older ones are removed at `apply`. An instance that carries its generations itself (anchored arrangement, strict mode, §11.1) is not purged and reads at most 4096 | nothing; for a strict instance that lives long, remove old generations from its history by hand |
+| A caller got `details.outcome: "unknown"` (`delivery_outcome_unknown`, `timeout_waiting_answer`, `connection_lost`) | the request may or may not have run | do not retry blindly: check the effect, or use an idempotency key. A duplicate of a signed request still in progress on the peer gets no answer of its own: the first one still answers |
 | A caller got `response_state_lost` | the waiting instance restarted | same as above: the remote operation may have completed |
 | Startup is slow with a big journal | recovery rebuilds the index (about 1.4 s and 1 GiB of allocations at 100 000 entries) | expected; keep the retention short |
 | A key is compromised | see §7.6 | revoke, re-issue |
@@ -1605,9 +1719,9 @@ broken (most were checked by deliberately breaking it).
 | An absent, zero or invalid admission, or a missing runtime, authorizes nothing, reads nothing and journals nothing as a caller; a restricted local admission is built only for its own wrapper | `TestAnAbsentOrInvalidAdmissionOrRuntimeRefusesEverything`, `TestRestrictedLocalAdmissionRefusesAnythingButItsOwnWrapper` (mutations caught) |
 | A Go wrapper passes the default same-origin policy of the listener without widening `allowed_origins`: it presents the engine's own host as `Origin` | `TestDialOriginIsTheEnginesOwnHost`, `TestConnectPassesTheEnginesSameOriginPolicy` (go wrapper library); verified with a compiled Go wrapper started by the engine |
 | With two real engine processes configured only with `brique-sec`, real HTTPS between them and real Python wrappers: a wrapper calls a wrapper of the other instance in both directions; an ungranted capacity is refused exactly like a missing one; a chain through a second wrapper runs with the original caller's rights, and a derived call it does not hold is answered at once with the canonical refusal; a wrapper connection without the launch secret gets 404; restricted local principals act as themselves toward each other and their refusals are read with `brique-sec denials` under their name; a restricted wrapper cannot reach another instance (answered at once, `egress_denied` journaled); with `send` on the peer it reaches it as the instance and gets the answer, what the peer does not grant this instance stays refused, and a `send` withdrawn by a reload refuses the next call at once (D07); a grant added or removed with `apply --reload` applies to the next call of a connected wrapper; the peer is registered with the key printed by `brique-sec key show` | `TestRealProcesses_TwoInstancesWrappersAndLocalPrincipals` (builds the binaries; skipped with `-short`) |
-| By default the instance carries only the access source and the machine signs it itself: a new machine rebuilds every principal, grant and peer from the source alone, with keys of its own and no authority key to remember; a change to the source in the instance changes nothing until `apply`; the engine finds both directories from `-root_path` alone | `TestTheInstanceCarriesOnlyWhoMayDoWhat`, `TestANewMachineRebuildsThePolicyFromTheSourceAlone`, `TestChangingTheSourceInTheInstanceChangesNothingUntilApply`, `TestAnInstanceThatCarriesItsPolicyFindsItsMachineDirectoryByName`, `TestTheInstanceTemplateShipsAnInitializedEmptyAccessSource`, the real-process test |
+| By default the instance carries only the access source and the machine signs it itself: a new machine rebuilds every principal, grant and peer from the source alone, with keys of its own and no authority key to remember; a change to the source in the instance changes nothing until `apply`; the engine finds both directories from `-root_path` alone | `TestTheInstanceCarriesOnlyWhoMayDoWhat`, `TestANewMachineRebuildsThePolicyFromTheSourceAlone`, `TestChangingTheSourceInTheInstanceChangesNothingUntilApply`, `TestAnInstanceThatCarriesItsPolicyFindsItsMachineDirectoryByName`, `TestTheInstanceTemplateInitializesWithItsLocalPolicy`, the real-process test |
 | In the anchored arrangement the signed policies travel with the instance: the engine runs from the instance's policy and the machine's keys, a machine that never ran the instance adopts its newest generation, a policy file changed in the instance (a grant widened, a signature replaced, an emptied file) is refused, a peer address cannot change without a new signature, and the instance holds no key, bootstrap, journal or activation state | `TestTheInstanceCarriesThePolicyAndNeverASecret`, `TestTheEngineRunsFromTheInstancePolicyAndTheMachineKeys`, `TestAPolicyChangedInTheInstanceWithoutTheAuthorityIsRefused`, `TestANewMachineAdoptsAnInstanceThatAlreadyCarriesAPolicy`, `TestAdoptionStartsFromTheNewestGenerationAndOnlyOnAFreshRuntime`, `TestExternalPeersAreSignedWithThePolicy` |
-| A capacity, schema, document, matter or structure name that is a path (`../security/x`, `a/b`, `..`) is refused everywhere it would become a file name, so no caller reaches `<instance>/security/` or another context's definitions | `TestValidElementName`, `TestEngine_N6_ReflexiveNamesCannotReachOtherFolders`, `TestEngine_N6_MatterIdentifiersCannotReachOtherFolders` |
+| A capacity, schema, document, matter or structure name that is a path (`../security/x`, `a/b`, `..`) is refused everywhere it would become a file name, so no caller reaches `<instance>/security/` or another context's definitions. The `functional.format` of a matter, which is the extension of its substance file, is one segment of 1 to 32 letters, digits, `_` or `-`: a create or write that declares another is refused, and a stored one is never used as a path | `TestValidElementName`, `TestEngine_N6_ReflexiveNamesCannotReachOtherFolders`, `TestEngine_N6_MatterIdentifiersCannotReachOtherFolders`, `TestMatterFormatCannotLeaveTheMatterDirectory` |
 | The HTTPS side comes from commands, with nothing of the machine in the versioned `context.json`: `tls init` makes a certificate the engine loads and peers accept for every name and address given, refuses to overwrite it without `--force`, and adds the interface to `context.json` changing only the lines it adds; `tls inspect` shows a peer's certificate and changes nothing, and `tls trust` adds it once, only within its validity period, never with a private key, and with `--fingerprint` only the certificate with that fingerprint; the engine finds its files in the machine's directory, serves a regenerated certificate and trusts a newly trusted one with no restart, and keeps the last good pair when a new one does not load | `TestTLSInitMakesACertificateTheEngineAndPeersAccept`, `TestTLSTrustAddsAPeersCertificateOnce`, `TestTLSInspectShowsAndTrustChecksTheCertificate`, `TestEnsureOuterInterfaceOnlyAddsTheInterface`, `TestEnsureOuterInterfaceOnTheRealTemplate`, `TestTheHTTPSInterfaceFindsItsFilesInTheMachineDirectory`, `TestTheCertificateIsReloadedWhenItsFilesChange`, `TestTheClientTrustsANewCertificateWithoutARestart`, `TestTLSCommandsMakeTheHTTPSInterfaceWork`, the real-process test (certificate regenerated while the engines run) |
 | The user interface can send an intention to another instance and receives the answer, in both directions; an unknown peer is answered to the interface at once, and what the other instance did not grant is refused to it like to anyone | the real-process test (user interface sends an intention to another instance) |
 | With the user interface made of the real parts — Spark starts each engine on its instance, the interface is a Pulse runtime on Spark's relay (`spark/test/e2e/uiDriver.ts`) — two instances with an identity and an HTTPS certificate of their own, made and exchanged only with `brique-sec`: a button sends an intention to the other instance in both directions and the answer is delivered to the button's place in the interface with Pulse's flow in the `success` state; a button asks a wrapper to call the other instance; what is not granted or not known is refused to the interface at once and identically; the refusals are in the other instance's journal under the caller's name; a certificate regenerated while everything runs is trusted with no restart | `TestRealProcesses_SparkAndPulseDriveTwoInstancesWithTheirOwnIdentities` (needs `node`, `python3` and `npm install`; skipped with `-short`) |
@@ -1638,6 +1752,7 @@ broken (most were checked by deliberately breaking it).
 | Activation state, replay journal, compaction and generation install survive process death at random instants | four kill-and-reopen campaigns (`TestCrashCampaign…`); replacing the atomic writer with a plain write makes the first one fail |
 | A clock behind the durable floor is refused at start and at reload | `TestClockBehindTheDurableFloorIsRefused` |
 | The replay ledger frees itself; a principal cannot take more than its share; a fire-and-forget request is finished | `TestMaintenance…`, `TestTheEngineMaintainsItsReplayJournal`, `TestOnePrincipalCannotFillTheLedger`, `TestAFireAndForgetRequest…` |
+| Every TLS connection is TLS 1.3 (D55): the engine's HTTPS client refuses a peer that offers only TLS 1.2, its HTTPS server refuses such a client, and both accept TLS 1.3; the template's MCP gateway refuses an MCP server or OAuth endpoint that offers only TLS 1.2 | `TestTheEngineHTTPSClientRefusesAPeerOfferingOnlyTLS12`, `TestTheEngineHTTPSServerRefusesAClientOfferingOnlyTLS12` (communication/interface_https_tls_version_test.go); `TestTheGatewayRefusesAServerOfferingOnlyTLS12` (client_mcp_gateway/gateway/tls_test.go) |
 | The wrapper frame is decoded identically by the engine, Go, Python and C++ | `wrapper_frames.json`, run by four suites |
 | No data race in any package | `go test -race ./...` clean |
 | Nine fuzz targets: strict JSON and canonicalization, envelope verification, bootstrap, activation state, replay journal recovery, identifiers, protected paths, targets, the signed ingress handler | eight seconds each without failure; run them long in CI |
@@ -1654,7 +1769,7 @@ Apple M4, APFS, single runs.
 |---|---|
 | Capability decision, short path / 8 levels | 150–165 ns / about 830 ns, 3 allocations |
 | Resource decision | about 200 ns |
-| `Delivery` construction | 36 ns, no allocation |
+| `Delivery` construction | about 100 ns, one allocation: the message copy; the security state is shared, never copied |
 | Envelope verification (parse, key, SHA-256, Ed25519), 512 B / 16 KiB / 256 KiB / ~3 MiB | 0.07–0.12 ms / 0.25–0.4 ms / 2.9 ms / 33 ms |
 | Envelope signing, 512 B / 256 KiB | 0.08 ms / 0.34 ms |
 | Replay reservation, one sync each / group commit (10 per sync) / duplicate lookup | 3.76 ms / 0.39 ms / 1.8 µs |
@@ -1690,12 +1805,12 @@ The model was settled decision by decision; this is the surviving list.
 |---|---|
 | D01 | Granularity: a context alone or with its subtree, exclusions of contexts or elements, named elements, capacities |
 | D02 | Identity has two levels: the emitting **instance** (principal) and the **actor** inside it |
-| D03 | An external principal receives the verbs the policy gives it, `define` and `control` included; the policy decides, the engine has no "never external" category |
+| D03 | An external principal receives the verbs the policy gives it, `define` and `control` included; the policy decides. One "never external" exception: Control (`context.*`, `start`, `stop`, `restart`) and `wrapper.start|stop|restart` refuse every signed external principal, whatever it was granted, and serve restricted local principals only (§5) |
 | D04 | The right to data is independent of the channel (direct call, subscription, HTTP access to the substance) |
 | D05 | Cross-tree discovery is filtered by the caller's rights |
 | D06 | A refused element is indistinguishable from a missing one |
 | D07 | Egress to an external instance is controlled: an admitted chain never sends (no relay); a restricted local principal sends only to the peers it holds `send` on, by name, checked at the egress door against both snapshots; the other instance sees this instance as the caller and decides (§3.11) |
-| D08 | No time windows on rights. Rates are not limited; a **share of the replay ledger** per principal is (added later) |
+| D08 | No time windows on rights. Rates are limited by the request budget of each principal (D31, §3.8) and a **share of the replay ledger** per principal (§6.4) |
 | D09 | Creating gives no right on the result |
 | D10 | Elements created later in a granted subtree are covered; the compiler needs no capacity catalog |
 | D11 | Revocation applies to every new delivery, long sessions included |
@@ -1708,15 +1823,15 @@ The model was settled decision by decision; this is the surviving list.
 | D18 | `trace.inspect` is all or nothing on content |
 | D19 | `vocabulary.*` returns the complete vocabulary |
 | D20 | `read.structure` is a tree from which what the policy does not cover is removed |
-| D21 | The LLM pilot (MCP) is a restricted local principal; a wrapper with no entry stays trusted |
+| D21 | The LLM pilot (MCP) is a restricted local principal; a wrapper with no entry stays trusted. The template's MCP Architect (`mcp_server_go`) is such a trusted wrapper on purpose: it is the operator's tool, it also edits files the engine does not mediate, and it acts with the local authority of `/root/mcp` (§1.4). Its two local servers, and the reader's, take optional tokens: open while the wrapper's store holds no token list, closed to every request without a listed token once the owner adds one (root/mcp/document/mcp_server_security.md). `llm_core_python` and `llm_core_rust` have the same restricted principal |
 | D22 | Message content in the trace is a yes/no right, off by default (`trace_payloads`) |
-| D23 | `define` and `control` are verbs like the others, grantable to any principal |
+| D23 | `define` and `control` are verbs like the others, grantable to any principal; the lifecycle capacities of Control and of wrappers still refuse external principals (D03, §5) |
 | D24 | `as_owner` is included: a façade runs as a named local owner, bounded to the capacity's subtree |
 | D25 | `create` is a separate verb from `write` for data |
 | D26 | Engine capacities are authorized by verb and class, with no capacity names anywhere in a policy |
 | D27 | An instance carries its access source and its peers (versioned with it); private keys, the signed policy, the trust anchor and durable state stay on the machine. Carrying the signed policy too is the anchored arrangement, for instances that need an authority kept outside |
 | D28 | Peer addresses are part of the access source and of the signed policy |
-| D29 | An element name or identifier is one file name, never a path |
+| D29 | An element name or identifier is one file name, never a path; so is the format of a matter, which names the extension of its substance file |
 | D30 | The message key is also the encryption key (Ed25519 converted to X25519); the content is sealed with HPKE to the recipient, bound to the signed header; an instance principal is sealed by default and the operator opts it out explicitly |
 | D31 | Every principal has a request budget by default; lifting it is an explicit setting. An over-budget request is answered `unavailable` when its caller waits, dropped when nobody does |
 | D32 | The calls one admitted request sets off inside the instance are counted in all and by depth, in a counter every derived delivery shares; the call over the budget is refused where it is created |
@@ -1724,7 +1839,7 @@ The model was settled decision by decision; this is the surviving list.
 | D34 | Anonymous browser authority is the explicit keyless `public.web` policy subject; the engine manufactures a separate ephemeral channel for operational ownership, and no connection grants rights by itself |
 | D35 | Signed browser traffic uses the reserved actor `brique.ui`; it always needs an exact binding, `default` never substitutes for it, and principal-only evaluation is exposed only as a refusal diagnosis, never as an Admission |
 | D36 | A browser controlling its own instance runs as the explicit keyless principal `local.ui`, never as ambient Context authority; engine-created channel/source own the exchange and wrapper channels cannot borrow the id |
-| D37 | The browser rendez-vous uses native messaging and one explicit owner-protected launcher gateway choice; no page-selected alias, loopback trust, silent fallback or bridge-held Brique key |
+| D37 | The browser rendez-vous uses native messaging and an explicit owner-protected launcher association per browser extension (the instances it vouches for and the one that carries the identity); no page-selected alias, loopback trust, silent fallback or bridge-held Brique key |
 | D38 | A browser bridge session is memory-only and host-owned: exact request sequence, immutable origin/document/frame/UI binding, host-created channel, bounded opaque payloads and irreversible close/EOF |
 | D39 | A public instance descriptor is short-lived and self-signed through the signer boundary; identified use additionally requires one atomic check against the active Brique Sec key, principal, audience, browser origin and configured key-to-machine binding. Five-minute validity plus a fresh hello bound to its `bid1_` hash replaces a persistent generation counter |
 | D40 | Identified browser WSS uses a three-message, mutually signed handshake on one connection: initiator challenge and current `bid1_`, responder challenge and complete echo, then initiator finish. Both sides recheck current Brique Sec state; the resulting `bwg1_` generation is transcript-bound, memory-only and never resumes another socket |
@@ -1737,12 +1852,16 @@ The model was settled decision by decision; this is the surviving list.
 | D47 | The remote branch of the browser Sink owns the bridge channel-to-route binding: with a descriptor it derives the exact peer and machine from the authenticated WSS connection, clears page source and identity, keeps only semantic user type, and forces actor `brique.ui`. Root Comm ingress manufactures the registered `@ui_<channel>` source exactly as child ingress does; signed responses return only through that ephemeral UI route. Closing either side removes route and ownership exactly once |
 | D48 | Native host to engine uses a distinct owner-only `brique.browser-engine/1` IPC endpoint, never the administrative control socket or a loopback port. The current engine generation is the first gate; one connection carries one host session, bounded channels and payloads, exact request/event sequences, and EOF closes every Sink binding exactly once. This transport holds no Brique identity or rights |
 | D49 | Engine IPC is mounted only by an explicit root `browser_bridge` block and is published before readiness. Malformed or unknown security keys fail startup. Public Internet, cleartext loopback and each private CIDR are independent local choices; remote signatures cannot enable them. Client TLS is 1.3 with system roots plus the current protected Brique Sec trust bundle. Shutdown closes IPC bindings before Comm |
-| D50 | The native host resolves exactly the owner-selected launcher alias and the matching ready engine descriptor; root object/path, generation, PID and control status must agree. For local mode it also requires the exact launcher-supervised web origin, normalizing only the optional trailing slash of the root URL, never arbitrary loopback or another path. It never starts an instance, falls back to another alias, reads a Brique key or trusts Chrome's process arguments for business authority. One process owns one K2 Session and exits on native EOF or disconnect |
+| D50 | The native host resolves exactly the instances the owner associated with the extension that started it, and the matching ready engine descriptor; root object/path, generation, PID and control status must agree. For local mode it also requires the exact launcher-supervised web origin, normalizing only the optional trailing slash of the root URL, never arbitrary loopback or another path. It never starts an instance, falls back to an instance outside the association, reads a Brique key or trusts Chrome's process arguments for business authority. One process owns one K2 Session and exits on native EOF or disconnect |
 | D51 | The local branch of the browser Sink accepts descriptor-free traffic only after D50, re-admits the explicit `local.ui` principal on every message, constructs a non-serializable Delivery that replaces page source/identity, and routes replies only to the exact engine-created channel/UI. Revocation, close and EOF fail closed and remove the ephemeral route |
-| D52 | Extension injection and a page port create no native process. Only an `open` released by trusted active user input starts native messaging. Navigation, native-host death and service-worker termination irreversibly close that document's authority; a fresh document repeats activation and receives new process/session/channel coordinates |
-| D53 | A secret reaches a wrapper only if the wrapper declares it, the signed policy grants it and the machine holds the value; the right is indexed by wrapper name, not by `local.<name>` and not by the wrapper's command (an unsigned `run.cmd` under the same name is given the secret, and runs under the account that can read the secret file), so granting a secret does not restrict the wrapper; a refusal for a secret is not remembered; the policy is asked at each launch; the local machine is trusted and a wrapper that receives a secret can disclose it |
+| D52 | The extension is injected only where a Brique page can be: over plain HTTP only on the loopback (`127.0.0.1`, `localhost`, `[::1]`), where the Launcher serves the page of a local instance, and on HTTPS pages; the service worker refuses any other HTTP origin before a native process exists. Injection and a page port create no native process; only a valid `open` from the page starts native messaging, and no user gesture is asked: the native host accepts a page without descriptor only at the exact address of an associated instance's web server, and a page with a descriptor only if its origin is in the signed `ui_origins`. Navigation, native-host death and service-worker termination irreversibly close that document's authority; a fresh document repeats activation and receives new process/session/channel coordinates |
+| D53 | A secret reaches a wrapper only if the wrapper declares it, the signed policy grants it and the machine holds the value; the rest of a launched wrapper's environment is minimal (system variables, `BRIQUE_*`, what the engine sets, `run.env`) plus what it names in `run.inherit_env`, so a key exported in the engine's shell does not reach it, while a build keeps the engine's whole environment (§8.6); the right is indexed by wrapper name, not by `local.<name>` and not by the wrapper's command (an unsigned `run.cmd` under the same name is given the secret, and runs under the account that can read the secret file), so granting a secret does not restrict the wrapper; a refusal for a secret is not remembered; the policy is asked at each launch; the local machine is trusted and a wrapper that receives a secret can disclose it |
 | D54 | A connection diagnosis is reachable only through the owner-only local control socket of the engine (`diagnose_connection`), never through a message, signed or not, and never by a public or remote principal; it takes the name of a peer declared in the signed policy and optionally the name of one of its endpoints, never an address or a URL, so it cannot be used to scan a network; it uses the same client, roots and refusals as a real signed send (a send that is refused because verification is off is a failed diagnosis); it runs one at a time per peer, at most six per peer and minute, within 15 s in total and 5 s per step; its result carries resolved addresses and bounded certificate facts for the owner and never a path, a key or a secret; the identity and signature steps are not run until a dedicated signed probe exists |
-| D55 | Every TLS connection Brique makes or serves is TLS 1.3 at least: the engine's HTTPS interface as server and as client, the identified WSS server and its client, the browser bridge, the Caddy site of a deployment and the relay from Caddy to `outerCtx`; a peer, proxy or browser that offers only TLS 1.2 is refused at the handshake, never downgraded. The connection diagnosis requires the same version as a real send and reports a peer that offers only an older version as `tls_version_unsupported` |
+| D55 | Every TLS connection Brique makes or serves is TLS 1.3 at least: the engine's HTTPS interface as server and as client, the identified WSS server and its client, the browser bridge, the Caddy site of a deployment, the relay from Caddy to `outerCtx`, and the MCP gateway of the template (`client_mcp_gateway`, towards MCP servers and their OAuth endpoints); a peer, proxy or browser that offers only TLS 1.2 is refused at the handshake, never downgraded. One exception, written here on purpose: the LLM cores of the template (`llm_core_python`, `llm_core_rust`) call third-party inference providers with their HTTP library's own minimum, because Brique does not choose the providers' servers and refusing one would cut inference off. The connection diagnosis requires the same version as a real send and reports a peer that offers only an older version as `tls_version_unsupported` |
+| D56 | Retention is bounded where Brique keeps something for itself and chosen by the owner where the data is theirs. Brique purges: the policy generations of a machine directory beyond the 10 latest, the active, the requested and the pending ones (an instance that carries its generations is not purged, §11.4); a replay entry 2 minutes after its envelope expired (a day for unfinished work), an admitted intention file keeping its proof for good (§6.4); an ambiguous signed send once it is reported (§6.5); denial journal files after 14 days (§10.1); Launcher logs beyond 10 files, 14 days or 32 MiB per instance; on a deployed server, the backups beyond the 5 newest, images other than the active and the previous one, publications beyond the 3 latest, each number set in `deployment.json` (`retention`). The owner decides: the trace is off by default and kept until removed unless the Context sets `trace.max_total_bytes` (bytes, preferred) or `trace.max_segments`; Matter and documents are never purged by Brique |
+| D57 | The MCP listeners of the template are local and carry a token: the architect and the reader (`BRIQUE_MCP_AUTH=optional`) are open on the loopback while the private store of their wrapper holds no token list, and require a bearer token, on both of their servers, once the operator adds one (`mcp_server_go token add`); the remote profile (`bearer`) always requires one. A token is stored only as its SHA-256 in the wrapper's private store (`run.store`, owner-only, outside the instance), compared in constant time, rate-limited per token, and revoked on the next request after `token revoke` |
+| D58 | A refused request is answered according to what the answer would reveal: a caller whose signature was verified gets a typed refusal (code and reason); an unknown or unauthenticated sender gets the neutral `404` of a route that does not exist, and nothing that tells a Brique endpoint from another; a refusal stays silent only when no admitted delivery allows a signed answer or an answer would reveal a secret (`encryption_required`, `decrypt_failed` and the refusals before admission), and is journaled in every case (§10.1) |
+| D59 | Secrets are stored in clear, readable by the owner's account only (`0600` under the protected machine directory, §11.1), not encrypted at rest: protecting them is the job of the account and of the disk encryption of the machine. A secret is never displayed (`secret list` shows names, sizes and dates), never logged (a wrapper's log masks the values given to it, §8.6), never passed as a command argument, and never written outside the protected machine directory; a wrapper that receives one can disclose it, so the grant is the trust |
 
 The composed remote qualification for D38/D44/D47/D48 crosses a K2 Session, the real owner-only IPC
 listener and client, BrowserSink, Comm, mutually configured Brique Sec runtimes and pinned TLS 1.3.

@@ -4,80 +4,103 @@
 root/        the root Context and the Contexts below it (what the engine is given)
 wrapper/     the runtime libraries of the wrappers (Python, Go, C++, Rust)
 security/    who may do what: the access source, signed by `brique-sec apply`
-envs/        the Python environments of the wrappers (envs/<name>/requirements.txt, and a venv/ built from it)
+envs/        named environments, declared in envs/<name>/environment.json
 deploy/      how to deploy this instance to a server: the images that build its wrappers and run it (keep it in step with them)
 ui_block/    the guide to writing a UI block
 ```
 
 The Contexts that come with it: `agentic` (conversations with pilots), `llm` (the provider adapters), `mcp` (MCP servers for agents: an
-architect, a reader and a remote profile; and, in `mcp/client`, the gateway through which pilots call external MCP servers), `web` (the home page of the published interfaces), and the engine's own `projection/`.
+architect, a reader and a remote profile; and, in `mcp/client`, the gateway through which pilots call external MCP servers), `validation`
+(contractual validation of Capacities), `web` (the home page of the published interfaces), and the engine's own `projection/`.
 
 New instances bind the Agentic and LLM capacities to `agentic_core_rust` and `llm_core_rust`. Cargo builds these wrappers on first use.
 The access source supplies the local principals and protects the outbound MCP client. When the Launcher creates an instance, `brique-sec init --solo` generates its message-signing and policy-authority keys and installs the signed policy.
 
+## Contractual validation of Capacities
+
+`/root/validation/capacity.validate` validates a designated Capacity against its exposed `transformation_contract`. Contractual tests are
+language-agnostic Python tests owned by the Context that declares the Capacity; they target the Capacity reference and declare the
+guarantees they exercise with `@covers`, pairing each generated guarantee id with its complete contract description. This is distinct
+from unit tests of one implementation: those remain beside that implementation and may use its language-specific tools.
+
+Each Capacity has its own `test_<capacity_name>_contract.py` in its Context's contractual test directory (dots become underscores). Common fixtures can be shared through support modules; Validation selects the Capacity's file by default.
+
+The contract test itself chooses its experimental world. It can construct controlled preconditions in `FakeEngine`, use the nominal
+Instance through `RealEngine`, or explicitly launch a real configured wrapper behind FakeEngine and substitute selected dependencies.
+The test owns setup, observations and cleanup; validation never silently falls back from the fake world to the real one and never grants
+extra authority. A positive report means complete declared contract coverage and successful observations in the chosen experimental
+conditions, not universal proof or persistent certification. Before implementing or validating a Capacity, read
+`root/validation/document/capacity_validation.md`; wrapper-backed Capacities also follow `wrapper/Wrapper_LLM.md`.
+
+For an LLM, validation is part of the Capacity's full movement: recover the current contract, follow the descriptor to its realization,
+construct or inspect the associated experiments, and reconcile all three whenever the Capacity or an existing wrapper is taken up again.
+
 ## Provider API keys
 
-The `llm` Context can call four model providers: Anthropic, OpenAI, Mistral and Scaleway. Each needs an API key, and **you only set up the
-providers you use**: the others are simply not available. A key is never a file of the instance. It is a secret of Brique Sec, and for each
-provider you use there are two things to do (this instance already declares the third). In Brique Launcher, **Models → API key** does both
-for you, for every inference wrapper; the commands below are the same steps by hand:
+The `llm` Context calls the model providers you configure in **Models** (next section): a provider is a connection (an API
+protocol, `anthropic`, `openai-responses` or `openai-chat`; a base URL; and an API key or none, for a local server) and the models
+of its levels. The template configures none. A key is never a file of the instance: it is a secret of Brique Sec, stored in the
+security folder of this machine, outside the instance, readable by your account only and never shown again.
 
-1. **The value** goes to the security folder of this machine, outside the instance. It is read from the standard input, never from an
-   argument, and is never printed:
+In Brique Launcher, **Models → API key** does everything for a connection: it stores the value, names it `llm-` followed by 48
+hexadecimal digits (the start of the SHA-256 of the provider identifier, the protocol and the base URL, one per line), grants it to
+every inference wrapper of `root/llm/context.json` (`llm_core_rust` and `llm_core_python`, so moving a capacity from one to the
+other never leaves it without its key) and applies the policy. The wrappers declare `run.secret_prefix: "llm-"`: at launch each
+receives the `llm-` secrets granted to it (`engine/SECURITY.md` §8.6), and finds the key of a connection by that same name. The
+BriqueSec page lists these keys as "Managed in Models". A key changed or withdrawn takes effect at the next launch of the wrapper:
+**Restart LLM wrapper** in Models, or `wrapper.restart`.
 
-   ```bash
-   brique-sec --root <this-instance>/root secret add anthropic
-   ```
+By hand, the same steps for a provider `anthropic` reached with the `anthropic` protocol at `https://api.anthropic.com/v1`:
 
-2. **The right** for the inference wrappers to receive it is part of the signed policy. A provider key goes to both of them, so moving a
-   capacity from one to the other never leaves it without its key:
+```bash
+NAME="llm-$(printf '%s\n%s\n%s' anthropic anthropic https://api.anthropic.com/v1 | shasum -a 256 | cut -c1-48)"
+brique-sec --root <this-instance>/root secret add "$NAME"        # the value is read from the standard input, never an argument
+brique-sec --root <this-instance>/root secret allow "$NAME" llm_core_rust
+brique-sec --root <this-instance>/root secret allow "$NAME" llm_core_python
+brique-sec --root <this-instance>/root apply --reload
+```
 
-   ```bash
-   brique-sec --root <this-instance>/root secret allow anthropic llm_core_rust
-   brique-sec --root <this-instance>/root secret allow anthropic llm_core_python
-   brique-sec --root <this-instance>/root apply --reload
-   ```
-
-3. **The need** is already declared: `root/llm/context.json` lists the four providers under `run.secrets`, each `"optional": true`:
-
-   | Provider | Secret name | Variable |
-   |---|---|---|
-   | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
-   | OpenAI | `openai` | `OPENAI_API_KEY` |
-   | Mistral | `mistral` | `MISTRAL_API_KEY` |
-   | Scaleway | `scaleway` | `SCW_SECRET_KEY` |
-
-   Optional means the wrapper starts with whichever of them have both a right and a value, and without the others. For a provider you
-   set up, use its secret name in steps 1 and 2.
-
-`brique-sec secret list` shows which secrets are stored, and `brique-sec diff` shows a right that is not applied yet. A provider you did not set up
-answers its calls with an error that says its key is missing. A wrapper restarts to pick up a new secret: `wrapper.restart` on `llm_core_python` or `llm_core_rust`.
+`brique-sec secret list` shows which secrets are stored, and `brique-sec diff` shows a right that is not applied yet. A connection
+whose key is missing answers its calls with an error that says so.
 
 ## Model configuration
 
-Open **Models** for the selected instance in Brique Launcher to choose the default provider and level. The template associates `fast` with the Anthropic Haiku model used by the Guide. Configure additional models per provider as needed. The configuration is stored in `root/llm/matter/model_configuration.json`. After saving changes on a running instance, **Restart LLM wrapper** restarts the wrapper bound to `infer.resolve`.
+Open **Models** for the selected instance in Brique Launcher to add a provider connection, its models for the levels `fast`,
+`standard` and `deep`, and the default provider and level. The template ships an empty configuration: an instance has no model until
+you configure one, and the Guide uses the default you choose. The configuration is stored in `root/llm/matter/model_configuration.json`.
+The Base URL includes any required API path prefix, such as `https://api.anthropic.com/v1`. Models displays the final inference URL by appending the selected protocol's path (`/messages`, `/responses` or `/chat/completions`).
+After saving changes on a running instance, **Restart LLM wrapper** restarts the wrapper bound to `infer.resolve`.
 
 ## Python or Rust for provider adapters
 
 The provider adapters and token counter exist twice, with the same answers and the same errors: `root/llm/code/llm_core_python` and
-`root/llm/code/llm_core_rust`. The template runs them all in `llm_core_rust`, and only that wrapper holds access rights. A capacity runs in the wrapper its descriptor names. To use the Python implementation, set
-`"wrapper": "llm_core_python"`, `"kind": "interpreted"` and `"lang": "python"` in its descriptor under `root/llm/capacity/`. Then give `local.llm_core_python` the rights of `local.llm_core_rust` (`brique-sec principal add local.llm_core_python --kind local`, `grant add local.llm_core_python read /root/llm/matter/model_configuration`, `grant add local.llm_core_python call '/root/llm/**'`) — its provider keys already reach it, as every key goes to both inference wrappers. Keep `infer.resolve` and `infer.configured` together so they share the same model configuration. The shared corpus `root/llm/vectors/llm_adapters.json` checks the provider adapters in both languages.
+`root/llm/code/llm_core_rust`. The template runs them all in `llm_core_rust`. A capacity runs in the wrapper its descriptor names. To use the Python implementation, set
+`"wrapper": "llm_core_python"`, `"kind": "interpreted"` and `"lang": "python"` in its descriptor under `root/llm/capacity/`. `local.llm_core_python` already has the rights of `local.llm_core_rust` (read `model_configuration`, call `/root/llm/**`), so the capacity keeps the same doors; its provider keys already reach it, as every key goes to both inference wrappers. An instance made before this rule gets it by `brique-sec principal add local.llm_core_python --kind local`, `grant add local.llm_core_python read /root/llm/matter/model_configuration` and `grant add local.llm_core_python call '/root/llm/**'`, then `apply`. Keep `infer.resolve` and `infer.configured` together so they share the same model configuration. Both wrappers are exercised by the shared Capacity contract tests in `root/llm/test`.
 
 ## Python or Rust for the agentic capacities
 
-The agentic capacities exist twice too: `root/agentic/code/agentic_core_python` and `root/agentic/code/agentic_core_rust`, two wrappers
-of the context `agentic`; they also serve the capacities of its subcontexts `memory` and `requirement` (their code is in
-`root/agentic/memory/code/` and `root/agentic/requirement/code/`). A capacity runs in the one its descriptor names
-(`root/agentic/capacity/<name>.json`, `root/agentic/memory/capacity/<name>.json`, `root/agentic/requirement/capacity/<name>.json`), each
-on its own. The two are kept identical by the corpus `root/agentic/vectors/agentic_conformance.json.gz` (see its README): every run of the
-contract tests of the Python implementation, replayed by `cargo test` in the Rust crate.
+The agentic capacities exist twice too, served by the wrappers `root/agentic/code/agentic_core_python` and `root/agentic/code/agentic_core_rust`.
+Each responsibility has its own Context (`continuity`, `mailbox`, `input`, `runtime`, `cognition`, `prompt`, `decision`, `memory`, `requirement`),
+its Capacity descriptors in `root/agentic/<context>/capacity/`, implementations in `root/agentic/<context>/code/` and contractual tests in
+`root/agentic/<context>/test/`. The wrapper selected by each descriptor executes the same language-independent contract suite through
+`/root/validation/capacity.validate`.
 
-What each process keeps in memory stays its own: a run of `pilot.activate` is known to the wrapper that holds it, and the other one asks
-it (`liveness.agentic_core_python`, `liveness.agentic_core_rust`) before taking a continuity over; the in-memory continuities of the two
-are kept true by the guarded appends of the journal. The inference window of a continuity and the wake-ups of a waiting request are
-local to a process: across the two wrappers a waiting capacity finds what it waits for at its next look (`INPUT_POLL_S`, `POLL_S`), and
-the window only orders the writers of the same process. Keeping `mailbox.send`, `pilot.activate` and `pilot.infer` in the same wrapper
-keeps the window whole.
+The scenario tools, scripted inference and test pilots live in `root/atelier/validation_agentic/scenarios`. The `validation_agentic` Context is absent from Atelier's `children_list` and declares `brique.projection.enable: false`. Its subtree stays out of the ordinary semantic projection. To execute real-engine Agentic scenarios, set `brique.projection.enable` to `true` in `root/atelier/validation_agentic/context.json` **of an isolated test instance**. The driver checks this explicit setting and confirms the Context is projected, starts it on demand, and stops it when its experiment ends if it started it. Shared contractual test fixtures live in `root/agentic/test/`.
+
+The entry point for launching a pilot is `/root/agentic/runtime/pilot.launch`. The Agentic interface at `/root/agentic` launches the shipped `guide_brique` Matter from `/root/agentic/pilot`. Its composed disposition is provided by Prompt Matters in `/root/agentic/prompt`.
+
+Many Continuities can run concurrently in one wrapper process. Each active run owns its Continuity through a revision-guarded runtime
+Matter and a `run_id` that includes the wrapper identity (`run_<hex>@<wrapper_name>`). Rust and Python wrappers can coexist in one
+instance, and the engine routes each Capacity to the wrapper declared in its descriptor. An activation or recovery checks the owning
+wrapper through `liveness.agentic_core_python` or `liveness.agentic_core_rust` before taking over a run. The mixed-wrapper engine
+integration test exercises this configuration; the real-model suite includes eight Continuities in parallel.
+
+Each process maintains its own locks, journal caches, inference windows and wake notifications. Guarded appends protect the durable
+journal across processes, while another process's cached view may lag. Cross-process waits fall back to polling. Keep conversational
+execution and journal writers of a Continuity, including `mailbox.send`, `pilot.activate` and `pilot.infer`, in one wrapper to preserve
+its inference window. Additional uniquely named wrappers can share the implementation, with explicit liveness bindings and ownership-aware
+routing required before distributing active Continuities between them. The current template does not dynamically distribute activations
+among replicas. See the [concurrency model](root/agentic/document/agentic_core_concurrency_model.md) for the guarantees and their scope.
 
 ## Requirements and the cognitive vocabulary
 
@@ -86,7 +109,7 @@ A pilot that meets a missing resource may record it as a Requirement (`root/agen
 `requirement.perceive` and closed by `requirement.resolve`. A pilot learns how from the prompt Matter `requirement_guide` of
 `root/agentic/prompt`, which its definition or plan assembles into its prompt, and lists `requirement.prepare` and `requirement.emit`
 among its known capacities. Each activation of a pilot also gives it, once, the cognitive vocabulary of the world: the paths and values
-under `objective.cognition` (`root/agentic/document/cognitive_vocabulary.md`). Qualify a resource there to make it discoverable as a
+under `objective.cognition` (`root/agentic/runtime/document/cognitive_vocabulary.md`). Qualify a resource there to make it discoverable as a
 cognitive possibility; a Requirement's own meanings stay under `objective.requirement.meaning`.
 
 ## Formal reasoning
@@ -98,9 +121,45 @@ cognitive possibility; a Requirement's own meanings stay under `objective.requir
 passes the formalization it gets back unchanged to the solving capacity; the specifications are `document/reasoning_prolog.md` and
 `document/reasoning_z3.md` of each Context.
 
-When the Launcher creates a local instance, it builds the Rust and Go wrappers and creates a virtual environment for each
-`envs/<name>/requirements.txt`. The Launcher shows the wrapper or environment it is preparing and reports any setup failures.
-The first setup can take several minutes and requires Cargo, Go and Python. Prolog also requires a system installation of SWI-Prolog.
+## Environments and initialization
+
+When the Launcher creates a local instance or activates a checkout, it prepares the environments declared in
+`envs/<name>/environment.json` before building the compiled wrappers. Each immediate subdirectory of `envs/` containing this descriptor
+is prepared once per initialization. The Launcher shows progress and reports preparation failures. The first setup of the supplied template
+requires Cargo, Go and Python. Prolog also requires a system installation of SWI-Prolog.
+
+For a Python environment, the descriptor declares the portable virtual environment procedure and its dependency file:
+
+```json
+{
+  "prepare": {
+    "type": "python-venv",
+    "requirements": "requirements.txt"
+  }
+}
+```
+
+The Launcher creates `venv/` in that directory if necessary and installs the listed dependencies. The supplied `env1`, `prolog` and `z3`
+environments use this procedure. The wrapper's `run.env_name` in `context.json` names the environment. The engine resolves Python commands
+using its prepared interpreter.
+
+Other environments can declare an ordered sequence of executable commands, for example a Node.js project with a lockfile:
+
+```json
+{
+  "prepare": {
+    "type": "commands",
+    "commands": [["npm", "ci"]]
+  }
+}
+```
+
+Each command is an argument array, executed in the environment directory without implicit shell interpretation. Preparation stops on the
+first failed command and the Launcher reports the failure. Commands should be repeatable and configure whatever the wrapper's run command
+will use. The engine's automatic interpreter selection currently concerns Python. Container deployment reads the Python preparation descriptor
+and packages its declared requirements into the Linux wrapper artifacts; arbitrary command environments are prepared locally.
+
+The canonical descriptor example is `engine/template/environment.json` in the Brique repository.
 
 The Launcher also builds and associates the first local Web publication. **Open Web UI** starts the instance and opens its
 published interface. If the publication fails, the instance remains available and **Publish** in its overview can retry the build.
@@ -108,8 +167,9 @@ published interface. If the publication fails, the instance remains available an
 The Web home page presents Agentic. To add an application to the home page, declare it in `root/web/ui/applications.ts`
 and republish. The application appears when its interface is published and available to the visitor.
 
-When creating an instance by hand, install each Python environment from the instance directory with
-`python3 -m venv envs/<name>/venv` followed by `envs/<name>/venv/bin/python -m pip install -r envs/<name>/requirements.txt`.
+When preparing an environment by hand, follow its `environment.json`. For the example Python descriptor above, run
+`python3 -m venv venv` followed by `venv/bin/python -m pip install -r requirements.txt` from its environment directory (on Windows,
+use the interpreter in `venv/Scripts/`).
 
 ## MCP
 
@@ -117,7 +177,7 @@ The `mcp` Context serves Brique to MCP clients on the loopback interface (`mcp_s
 call only); `mcp_remote` is the profile for remote clients, with bearer tokens. In the other direction, `mcp/client` holds the gateway
 (`client_mcp_gateway`) through which a pilot calls external MCP servers as native tools. Its capacities are protected
 (`security/access.json`, `protected`): only the agentic core (`agentic_core_python`, `agentic_core_rust`) and registered plans reach them; a reader, the UI and remote clients are
-refused (`sh security/check_mcp_policy.sh` checks it).
+refused. The engine repository checks the template policy through `go test ./engine/security/secadmin -run TestInstanceTemplateMCPPolicy`. For an installed instance, `brique-sec --root ROOT simulate` can check the effective source for an individual principal, verb and target.
 
 Nothing external is called until you set it up:
 

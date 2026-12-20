@@ -4,7 +4,7 @@ import unittest
 from .driver import AGENTIC, Driver
 
 SKIP = os.environ.get("BRIQUE_IT") != "1"
-SKIP_REASON = "integration scenarios need the running engine with the agentic and test contexts started (set BRIQUE_IT=1)"
+SKIP_REASON = "integration scenarios need the running engine with Agentic and Atelier started (set BRIQUE_IT=1)"
 
 
 def intention(iid, target, parameters, target_type="reflexive"):
@@ -26,6 +26,7 @@ class Scenario(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await Driver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await self.d.cleanup(*self.cids())          # leftovers of an interrupted previous run
 
     async def asyncTearDown(self):

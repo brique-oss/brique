@@ -39,8 +39,8 @@ func TestReflexiveFamily_N2_REF_05_UnknownCapFailsClosed(t *testing.T) {
 	if out.Response.Status != circulation.ValueStatusError || out.Response.Error == nil {
 		t.Fatalf("expected error response, got %#v", out.Response)
 	}
-	if out.Response.Error.Code != circulation.ValueCodeInvalid {
-		t.Fatalf("error.code=%q want invalid", out.Response.Error.Code)
+	if out.Response.Error.Code != circulation.ValueCodeNotFound {
+		t.Fatalf("error.code=%q want not_found", out.Response.Error.Code)
 	}
 	if out.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
 		t.Fatalf("reason=%#v want %s", out.Response.Error.Details[circulation.KeyReason], circulation.ValueReasonUnknownCap)
@@ -60,7 +60,7 @@ func TestReflexiveFamily_N2_REF_05_UnknownCapFailsClosed(t *testing.T) {
 // response construction.
 func TestReflexiveFamily_N2_REF_06_CorrelationPreservedOnResponse(t *testing.T) {
 	h := newReflexiveFamilyN2Harness(t)
-	h.loop.caps["cap_n2_corr"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_corr"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		loop.emitResponseOK(msg.Intention, map[string]any{"ok": true})
 	}
 

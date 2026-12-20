@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
 const { execFile } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const { cp, mkdir, mkdtemp, readFile, rename, rm } = require("node:fs/promises");
@@ -150,7 +150,7 @@ async function showWindow(reconnect) {
           ...(existsSync(icon) ? { icon } : {}),
           webPreferences: {
             sandbox: true, contextIsolation: true, nodeIntegration: false,
-            partition: "brique-launcher-panel",
+            partition: "brique-launcher-panel", preload: path.join(__dirname, "preload.cjs"),
           },
         });
         window = candidate;
@@ -190,6 +190,18 @@ if (!app.requestSingleInstanceLock()) {
   app.on("activate", () => openWindow());
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin" && !opening) app.quit();
+  });
+
+  // The page asks to start the supervisor again after stopping it: only the management page of this window may ask.
+  ipcMain.handle("brique:start-supervisor", (event) => {
+    let sender;
+    try { sender = new URL(event.senderFrame?.url ?? "").origin; } catch { sender = ""; }
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || sender !== origin) {
+      throw new Error("Refused: not the management page.");
+    }
+    // Settle once the new page is loaded (or the start abandoned), so the button stays busy meanwhile.
+    openWindow(true);
+    return opening;
   });
 
   app.whenReady().then(() => {

@@ -1,0 +1,73 @@
+{
+  "brique": {
+    "ctx_name": "validation",
+    "ctx_ext_name": "",
+    "ctx_version": "1",
+    "engine_version": "0.0.0",
+    "children_list": [],
+    "engine_config": {
+      "communication": {
+        "ingress_buffer": 32,
+        "egress_buffer": 32,
+        "interfaces": [
+          {
+            "driver": "ws",
+            "name": "validation_capacity_validation",
+            "type": "wrapper",
+            "config": {
+              "path": "/wrapper/validation_capacity_validation",
+              "egress_enabled": true,
+              "ingress_enabled": true
+            }
+          }
+        ],
+        "wrapper_boundary": ["validation_capacity_validation"]
+      },
+      "execution": {
+        "default_invoke_timeout_ms": 0,
+        "max_concurrent_jobs": 8,
+        "wrappers": [
+          {
+            "wrapper_name": "validation_capacity_validation",
+            "mode": "interpreted",
+            "ready_timeout_ms": 5000,
+            "stop_timeout_ms": 3000,
+            "watch": ["../../../../wrapper/python/lib"],
+            "run": {
+              "cmd": ["python3", "main.py"],
+              "shell": false,
+              "env_name": "env1",
+              "env": {
+                "BRIQUE_WRAPPER_NAME": "validation_capacity_validation",
+                "BRIQUE_MAX_CONCURRENCY": "4",
+                "BRIQUE_QUEUE_LIMIT": "32",
+                "BRIQUE_TRANSIT_MAX_BYTES": "67108864",
+                "BRIQUE_TRANSIT_TTL_SECONDS": "3600"
+              },
+              "log": {"enabled": false}
+            }
+          }
+        ]
+      },
+      "matter": {"max_handlers": 16},
+      "reflexive": {"max_handlers": 8, "inbox_capacity": 8},
+      "trace": {
+        "enabled": false,
+        "level": "intentions",
+        "payloads": false,
+        "ring_capacity": 1024,
+        "flush_every_n": 128,
+        "flush_every_interval": 1000,
+        "segment_max_bytes": 16777216
+      }
+    }
+  },
+  "objective": {
+    "name": "validation",
+    "description": "Provides the language-agnostic machinery that validates Capacities against their exposed transformation contracts."
+  },
+  "functional": {
+    "owns_wrappers": ["validation_capacity_validation"]
+  },
+  "subjective": {}
+}

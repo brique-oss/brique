@@ -95,11 +95,17 @@ func externalExecutionResponseMatches(request junction.Delivery, response circul
 }
 
 func (l *ExecutionLoop) emitExternalExecutionError(request junction.Delivery, code, message string) {
+	l.emitExternalExecutionProblem(request, code, message, message)
+}
+
+// emitExternalExecutionProblem answers an external request with an explicit
+// reason, distinct from its message (a panic is handler_panic, EC-6).
+func (l *ExecutionLoop) emitExternalExecutionProblem(request junction.Delivery, code, reason, message string) {
 	root, valid := request.Message()
 	if !valid || root.Kind != circulation.ValueKindIntention {
 		return
 	}
-	response := errorResp(root.Intention, code, map[string]any{circulation.KeyReason: message}, message)
+	response := errorResp(root.Intention, code, map[string]any{circulation.KeyReason: reason}, message)
 	delivery, reservation, err := junction.BindExternalResponse(request, response)
 	if err != nil {
 		return
@@ -135,11 +141,5 @@ func (l *ExecutionLoop) refuseExternalExecution(request junction.Delivery, cause
 // canonicalizeExternalExecutionResponse: for an external caller, "no such
 // capacity" is the same refusal as "not granted", and any absence is "not found".
 func canonicalizeExternalExecutionResponse(response *circulation.Response) {
-	if response.Error != nil {
-		if reason, _ := response.Error.Details[circulation.KeyReason].(string); reason == circulation.ValueReasonUnknownCap {
-			response.Error = refusal.CapabilityDenied(response.Error.Origin)
-			return
-		}
-	}
 	refusal.Canonicalize(response)
 }

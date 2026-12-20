@@ -445,3 +445,36 @@ export function traceReadIsPartial(diagnostics: unknown): boolean {
   const record = diagnostics as Record<string, unknown>;
   return record.resource_truncated === true || record.segments_truncated === true;
 }
+
+/**
+ * What the list says about the read behind it (review E-02): a read that stopped on its budget is partial, and an instance
+ * search names the Contexts it could not read instead of announcing the entire instance.
+ */
+export function traceSearchNotice(instanceSearch: boolean, withoutWindow: boolean, diagnostics: unknown): string | undefined {
+  const record = isRecord(diagnostics) ? diagnostics : {};
+  if (traceReadIsPartial(diagnostics)) {
+    const unscanned = typeof record.trace_folders_unscanned === "number" ? record.trace_folders_unscanned : 0;
+    const cut = typeof record.trace_folders_truncated === "number" ? record.trace_folders_truncated : 0;
+    const parts = [unscanned > 0 ? `${unscanned} Context${unscanned === 1 ? "" : "s"} not read` : "", cut > 0 ? `${cut} read in part` : ""].filter(Boolean);
+    return `Partial read: trace budget reached${parts.length > 0 ? ` (${parts.join(", ")})` : ""}; older events may be missing`;
+  }
+  return instanceSearch ? `Entire instance searched${withoutWindow ? " without time window" : ""}` : undefined;
+}
+
+/** Whether the root intention of a flow is absent from what was read: the tree is then partial (review I-10). */
+export function traceFlowRootMissing(events: TraceEvent[], rootId: string): boolean {
+  return !events.some((event) => event.intention_id === rootId && event.msg_kind === "intention");
+}
+
+export type TraceListFooter = "loading" | "error" | "older" | "beginning" | "none";
+
+/**
+ * The foot of the event list (review I-04): while older events remain, a button asks for them, so that a filtered list that
+ * does not fill the view (and so cannot scroll) still reaches them.
+ */
+export function traceListFooter(state: { hasMore: boolean; loadingMore: boolean; loadMoreError?: string }, shown: number): TraceListFooter {
+  if (state.loadingMore) return "loading";
+  if (state.loadMoreError) return "error";
+  if (state.hasMore) return "older";
+  return shown > 0 ? "beginning" : "none";
+}

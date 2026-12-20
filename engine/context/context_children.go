@@ -94,7 +94,7 @@ func (c *ContextLoop) parentAlive() (bool, shared.ContextState) {
 
 // newChild builds and starts one child loop from its directory.
 func (c *ContextLoop) newChild(op childOp, name string) (*ContextLoop, string) {
-	child, err := newContextLoop(filepath.Join(c.dir, name), c.frame.CtxId+"/"+name, c.frame.CtxCommReg, c.matterHTTP, "")
+	child, err := newContextLoop(filepath.Join(c.dir, name), c.frame.CtxId+"/"+name, c.frame.CtxCommReg, c.matterHTTP, c.matterMaintenance, "")
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -141,14 +141,22 @@ func (c *ContextLoop) attachChild(op childOp, name string, child *ContextLoop) (
 // lookup / stop / create / register sequence atomic with respect to other
 // child operations and to Stop.
 func (c *ContextLoop) controlOneChild(op childOp, name string) (bool, string) {
+	ok, reason, _ := c.controlChild(op, name)
+	return ok, reason
+}
+
+// controlChild is controlOneChild that also reports whether the failure is the
+// absence of the child (not loaded, or no context.json on disk). A restricted
+// caller's answer is decided on that flag, never on the words of the reason.
+func (c *ContextLoop) controlChild(op childOp, name string) (ok bool, reason string, absent bool) {
 	if name == "" {
-		return false, "child name is empty"
+		return false, "child name is empty", false
 	}
 	if !validChildName(name) {
-		return false, fmt.Sprintf("invalid child name %q", name)
+		return false, fmt.Sprintf("invalid child name %q", name), false
 	}
 	if alive, st := c.parentAlive(); !alive {
-		return false, fmt.Sprintf("cannot %s child %q: parent context not running (state=%v)", op, name, st)
+		return false, fmt.Sprintf("cannot %s child %q: parent context not running (state=%v)", op, name, st), false
 	}
 
 	c.childMu.RLock()
@@ -158,34 +166,40 @@ func (c *ContextLoop) controlOneChild(op childOp, name string) (bool, string) {
 	switch op {
 	case childOpStart:
 		if old != nil {
-			return false, fmt.Sprintf("child %q already loaded; use restart", name)
+			return false, fmt.Sprintf("child %q already loaded; use restart", name), false
 		}
 		if _, err := os.Stat(filepath.Join(c.dir, name, briqueContextFilename)); err != nil {
-			return false, fmt.Sprintf("cannot start child %q: no context.json on disk (%s)", name, err.Error())
+			return false, fmt.Sprintf("cannot start child %q: no context.json on disk (%s)", name, err.Error()), true
 		}
 		if err := c.validatePreparedChild(name); err != nil {
-			return false, err.Error()
+			return false, err.Error(), false
 		}
 	case childOpStop, childOpRestart:
 		if old == nil {
-			return false, fmt.Sprintf("child %q not found", name)
+			return false, fmt.Sprintf("child %q not found", name), true
 		}
 		if op == childOpRestart {
 			if err := c.validatePreparedChild(name); err != nil {
-				return false, err.Error()
+				return false, err.Error(), false
+			}
+			// The new descriptor is read before the running child is stopped: an invalid context.json leaves the
+			// child running instead of turning the restart into a stop.
+			if _, err := LoadContextDescriptor(filepath.Join(c.dir, name), c.frame.CtxId+"/"+name); err != nil {
+				return false, fmt.Sprintf("cannot restart child %q: its context.json is invalid, the child keeps running: %s", name, err.Error()), false
 			}
 		}
 		c.removeChild(name, old)
 		if op == childOpStop {
-			return true, ""
+			return true, "", false
 		}
 	}
 
-	child, reason := c.newChild(op, name)
+	child, failure := c.newChild(op, name)
 	if child == nil {
-		return false, reason
+		return false, failure, false
 	}
-	return c.attachChild(op, name, child)
+	ok, reason = c.attachChild(op, name, child)
+	return ok, reason, false
 }
 
 // runChildOp applies op to every named child, then answers the intention once.
@@ -199,8 +213,8 @@ const notFoundReason = "child not found"
 
 // runChildOpScoped is runChildOp for a caller whose rights were decided by the
 // door. A child the caller may not control is never touched and is answered like
-// an absent one; for such a caller the reasons that describe the host (paths,
-// system errors) are replaced as well, so that absence has one wording.
+// an absent one; the absence of a child is answered in the same words, without
+// the path or system error that found it.
 func (c *ContextLoop) runChildOpScoped(op childOp, names []string, in circulation.Intention, scope *controlScope) {
 	// Each child operation creates or stops a whole context: the lock is released by
 	// defer, so that a panic in one cannot leave every later operation blocked.
@@ -215,8 +229,9 @@ func (c *ContextLoop) runChildOpScoped(op childOp, names []string, in circulatio
 			if scope.refused(name) {
 				ok, reason = false, notFoundReason
 			} else {
-				ok, reason = c.controlOneChild(op, name)
-				if scope != nil && !ok && (strings.Contains(reason, "not found") || strings.Contains(reason, "no context.json on disk")) {
+				var absent bool
+				ok, reason, absent = c.controlChild(op, name)
+				if scope != nil && absent {
 					reason = notFoundReason
 				}
 			}
@@ -239,7 +254,7 @@ func (c *ContextLoop) runChildOpScoped(op childOp, names []string, in circulatio
 	}
 	c.respondControlError(in, circulation.ValueCodeRefused,
 		"one or more children did not complete the requested control operation",
-		map[string]any{circulation.KeyResult: results})
+		map[string]any{circulation.KeyReason: reasonChildOperationFailed, circulation.KeyResult: results})
 }
 
 // StartChildren, StopChildren and RestartChildren run one child operation on
@@ -256,11 +271,18 @@ func (c *ContextLoop) RestartChildren(names []string, in circulation.Intention) 
 	c.runChildOp(childOpRestart, names, in)
 }
 
-// respondControlError answers a control intention with a protocol error.
+// Reasons of the control errors (details.reason).
+const (
+	reasonChildOperationFailed = "child_operation_failed"
+	reasonInvalidChild         = "invalid_child"
+)
+
+// respondControlError answers a control intention with a protocol error from
+// the control family.
 func (c *ContextLoop) respondControlError(in circulation.Intention, code, message string, details map[string]any) {
 	c.respond(in, circulation.Response{
 		Status: circulation.ValueStatusError,
-		Error:  &circulation.ResponseProblem{Code: code, Message: message, Details: details},
+		Error:  &circulation.ResponseProblem{Origin: circulation.ValueOriginControl, Code: code, Message: message, Details: details},
 	})
 }
 

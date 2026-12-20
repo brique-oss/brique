@@ -194,7 +194,7 @@ export function AgenticHelp() {
             <Example title="Preserve an experience"><em>“Prepare a memory of the exact failure we observed and the steps that resolved it, associated with the relevant Capacity.”</em><p style={t.muted}>Specific facts → memory preparation → authorized publication.</p></Example>
             <Example title="Express a need"><em>“Find out whether Brique already offers a resource for solving this kind of constraint problem. If not, formulate the need as a Requirement; do not implement it.”</em><p style={t.muted}>Cognitive discovery → gap identification → Requirement.</p></Example>
             <Example title="Delegate focused work"><em>“Investigate these two independent parts in separate sub-continuities, then summarize their reported findings.”</em><p style={t.muted}>Parent intention → child activities → results → parent synthesis.</p></Example>
-            <Note><strong>Getting started:</strong> with a model configured, select <strong>+ New</strong> in Conversations and describe an intention. Open tool results to inspect what was actually executed. You can reply, stop or resume as the work progresses.</Note>
+            <Note><strong>Getting started:</strong> with a model configured, select <strong>+ New</strong> in Conversations and describe an intention. Open tool results to inspect what was actually executed. You can reply, stop or resume as the work progresses. A conversation shown <strong>interrupted</strong> lost its run when the agentic wrapper stopped: <strong>Resume</strong> picks it up where it was.</Note>
           </section>}
         </div>
       </div>

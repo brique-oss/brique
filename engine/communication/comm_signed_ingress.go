@@ -80,29 +80,6 @@ func (l *CommLoop) admitSignedExternalEnvelope(item signedExternalIngressItem) {
 	}
 }
 
-// admitSignedExternalIntention remains a narrow helper for intention-specific
-// tests while the physical ingress accepts both authenticated purposes.
-func (l *CommLoop) admitSignedExternalIntention(item signedExternalIngressItem) {
-	securityRuntime := l.securityRuntime()
-	if securityRuntime == nil || securityRuntime.Trust().Active() == nil {
-		l.traceSignedAdmissionReject("security_runtime_unavailable")
-		return
-	}
-	verified, diagnosis, err := wire.VerifyClearDiagnosed(item.Envelope, securityRuntime.InstanceID(), l.externalReplyTime().UTC(), securityRuntime.Trust().Active())
-	if err != nil || verified.Protected().Purpose != wire.PurposeIntention {
-		if err != nil {
-			l.auditUnauthenticated(diagnosis)
-		}
-		l.traceSignedAdmissionReject("authentication_failed")
-		return
-	}
-	overRate := !l.withinRate(verified.Admission())
-	if !l.openSigned(verified) {
-		return
-	}
-	l.admitVerifiedExternalIntention(verified, overRate, "")
-}
-
 // withinRate takes one request from the budget of the authenticated principal and reports
 // whether there was one. It decides nothing else: what to do with a request over budget is
 // up to the admission of the intention.
@@ -198,6 +175,8 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 		expiresAt, err = protectedExpiry(verified.Protected())
 		if err != nil {
 			l.traceSignedAdmissionReject("invalid_authenticated_intention")
+			l.answerUnreserved(delivery, message, file, circulation.ValueCodeInvalid, "the intention has no valid expiry",
+				circulation.ReasonDetails("invalid_intention", circulation.ValueOutcomeNotRun))
 			return "invalid_authenticated_intention"
 		}
 	}
@@ -206,26 +185,39 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 		PrincipalID:        admission.PrincipalID(),
 		IntentionID:        admission.RootIntentionID(),
 	}
-	reserve := securityRuntime.Replay().Reserve
-	if overRate || capabilityDenied {
-		reserve = securityRuntime.Replay().ReserveRefusal
+	// A network envelope expires: its entry leaves no proof once dropped, and its principal may
+	// hold what its announced rate needs. An intention file never expires: its proof is kept.
+	options := replay.ReserveOptions{RefusalOnly: overRate || capabilityDenied}
+	if !file {
+		options.Lifetime = wire.MaxLifetime
+		if perSecond, burst, limited := securityRuntime.Trust().Active().RateLimit(admission.PrincipalID()); limited {
+			options.RatePerSecond, options.Burst = perSecond, burst
+		}
 	}
-	reservation, err := reserve(context.Background(), key, admission.RequestHash(), expiresAt)
+	reservation, err := securityRuntime.Replay().ReserveWith(context.Background(), key, admission.RequestHash(), expiresAt, options)
 	if err != nil {
 		if errors.Is(err, replay.ErrQuota) {
 			// This principal holds as much of the replay ledger as it may: it is refused,
 			// the others are not, and the operator can see who.
 			admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonQuota)
 			l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_quota", "principal replay quota reached")
+			l.answerUnreserved(delivery, message, file, circulation.ValueCodeUnavailable, "replay quota of this principal reached, retry later", circulation.BusyDetails())
 			return "replay_quota"
 		}
+		// The ledger is full or unavailable: the refusal is journaled, and a caller that waits
+		// is told at once instead of waiting for its silence (A2-06).
+		admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonInternal)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_unavailable", "durable replay reservation failed")
+		l.answerUnreserved(delivery, message, file, circulation.ValueCodeUnavailable, "replay ledger unavailable, retry later", circulation.BusyDetails())
 		return "replay_unavailable"
 	}
 	switch reservation.Kind {
 	case replay.ReservationConflict:
 		admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonReplay)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_conflict", "external intention identifier conflicts with an existing request")
+		// The answer is bound to this request, not to the one it conflicts with, and carries nothing of it.
+		l.answerUnreserved(delivery, message, file, circulation.ValueCodeConflict, "the intention identifier is already used by another request",
+			circulation.ReasonDetails(audit.ReasonReplay, circulation.ValueOutcomeNotRun))
 		return "replay_conflict"
 	case replay.ReservationDuplicate:
 		if !file {
@@ -239,11 +231,13 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 	}
 	if err := securityRuntime.Replay().MarkDispatched(key, admission.RequestHash()); err != nil {
 		_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
+		admission.RecordDenial(l.auditRecorder(), channel, message.Intention, audit.LayerReplay, audit.ReasonInternal)
 		l.sendToTrace(message, circulation.ValueTraceCommReject, "replay_unavailable", "durable dispatch transition failed")
+		l.answerUnreserved(delivery, message, file, circulation.ValueCodeUnavailable, "replay ledger unavailable, retry later", circulation.BusyDetails())
 		return "replay_unavailable"
 	}
 	if overRate {
-		if !l.rejectAdmittedExternal(delivery, message, "request rate exceeded, retry later") {
+		if !l.rejectAdmittedExternal(delivery, message, "request rate exceeded, retry later", circulation.BusyDetails()) {
 			_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		}
 		return "rate_limited"
@@ -256,7 +250,7 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 	}
 	if !l.dispatchAdmittedExternal(delivery, message) {
 		l.sendToTrace(message, circulation.ValueTraceCommReject, circulation.ValueReasonContextUnreachable, "external destination is unavailable")
-		if !l.rejectAdmittedExternal(delivery, message, "external destination is unavailable") {
+		if !l.rejectAdmittedExternal(delivery, message, externalDestinationUnavailable, circulation.ReasonDetails(circulation.ValueReasonContextUnreachable, circulation.ValueOutcomeNotRun)) {
 			_ = securityRuntime.Replay().MarkOutcomeUnknown(key, admission.RequestHash())
 		}
 		return circulation.ValueReasonContextUnreachable
@@ -272,7 +266,32 @@ func (l *CommLoop) admitVerifiedExternalIntention(verified *wire.Verified, overR
 	return ""
 }
 
-func (l *CommLoop) rejectAdmittedExternal(request junction.Delivery, message circulation.Message, detail string) bool {
+// answerUnreserved answers a caller that waits, for a request the replay ledger did not take: the answer is signed
+// and sent but not recorded. The caller is authenticated, so it is told why (review X3-03, decision B).
+func (l *CommLoop) answerUnreserved(request junction.Delivery, message circulation.Message, file bool, code, detail string, details map[string]any) {
+	if file || !message.Intention.AwaitResponse || (l.frame != nil && !shared.IsRootContext(l.frame.CtxId)) {
+		return
+	}
+	response := circulation.Message{
+		Kind: circulation.ValueKindResponse,
+		Response: circulation.Response{
+			IntentionID: message.Intention.IntentionID,
+			Status:      circulation.ValueStatusError,
+			Error: &circulation.ResponseProblem{
+				Origin: circulation.ValueOriginCommunication, Code: code, Message: detail, Details: details,
+			},
+		},
+	}
+	delivery, _, err := junction.BeginExternalResponse(request, response)
+	if err != nil {
+		return
+	}
+	l.routeSignedResponse(delivery, false)
+}
+
+// rejectAdmittedExternal answers an admitted request that was not handed to its destination: its caller is
+// authenticated, so it is told why (review X3-03, decision B) through details, a reason and an outcome.
+func (l *CommLoop) rejectAdmittedExternal(request junction.Delivery, message circulation.Message, detail string, details map[string]any) bool {
 	response := circulation.Message{
 		Kind: circulation.ValueKindResponse,
 		Response: circulation.Response{
@@ -282,12 +301,21 @@ func (l *CommLoop) rejectAdmittedExternal(request junction.Delivery, message cir
 				Origin:  circulation.ValueOriginCommunication,
 				Code:    circulation.ValueCodeUnavailable,
 				Message: detail,
+				Details: details,
 			},
 		},
 	}
-	delivery, _, err := junction.BeginExternalResponse(request, response)
+	delivery, _, err := junction.BindExternalResponse(request, response)
 	if err != nil {
 		return false
+	}
+	if _, signed := delivery.ExternalResponse(); !signed {
+		sealed, valid := delivery.Message()
+		if !valid {
+			return false
+		}
+		l.routeEgress(sealed, delivery)
+		return true
 	}
 	// Only the root holds the signed interface: from another context the answer crosses the inner hop to it,
 	// as the answer of a capacity of that context does.
@@ -327,12 +355,10 @@ func (l *CommLoop) dispatchAdmittedExternal(delivery junction.Delivery, message 
 	if !found || channel == nil {
 		return false
 	}
-	select {
-	case channel <- delivery:
-		return true
-	case <-l.done:
-		return false
-	}
+	// An admission worker waits for a place no longer than the routing loop does (contextOfferWait):
+	// past it the request is refused to its peer as unavailable instead of holding the worker.
+	outcome, _ := offer(channel, delivery, contextOfferWait, l.done)
+	return outcome == offerAccepted
 }
 
 // replayCachedExternalResponse answers a duplicate request again from the ledger, to the machine the

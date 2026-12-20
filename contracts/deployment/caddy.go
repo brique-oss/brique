@@ -80,10 +80,17 @@ https://%s {
 		if rewrite != "" {
 			fmt.Fprintf(&config, "\t\t\trewrite * %s\n", rewrite)
 		}
+		// The signed listener budgets each client address (B-02): Caddy names it in
+		// X-Brique-Client-Address, which the engine trusts from 127.0.0.1 only (trusted_proxy).
+		// Every other upstream gets no client address.
+		clientAddress := "-X-Brique-Client-Address"
+		if tls {
+			clientAddress = "X-Brique-Client-Address {remote_host}"
+		}
 		fmt.Fprintf(&config, `			reverse_proxy %s {
-				header_up -X-Brique-Client-Address
+				header_up %s
 				header_up -X-Brique-Observed-Address
-`, upstream)
+`, upstream, clientAddress)
 		if upstream == MCPLoopback {
 			fmt.Fprintf(&config, "\t\t\t\theader_up Host %s\n", MCPLoopback)
 		}
@@ -119,11 +126,17 @@ https://%s {
 		respond 404
 	}
 `)
+	// An upstream that does not answer (502) is an instance that is stopped or not ready yet: it says so, as a 503
+	// with Retry-After, rather than as a gateway failure.
 	fmt.Fprintf(&config, `	handle {
 		reverse_proxy %s {
 			header_up X-Brique-Client-Address {remote_host}
 			header_up -X-Brique-Observed-Address
 		}
+	}
+	handle_errors 502 {
+		header Retry-After 10
+		respond "Brique instance unavailable: stopped, starting or restarting." 503
 	}
 	handle_errors {
 		respond "Service unavailable" {err.status_code}

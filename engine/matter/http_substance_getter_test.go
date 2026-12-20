@@ -85,7 +85,7 @@ func (body *stalledUploadBody) Close() error {
 func newMatterLoopForGetter() *MatterLoop {
 	return &MatterLoop{
 		catalogMatter: map[string]CatalogEntry{},
-		locks:         map[string]*sync.RWMutex{},
+		locks:         map[string]*itemLock{},
 	}
 }
 

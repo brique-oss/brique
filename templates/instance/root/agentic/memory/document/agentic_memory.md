@@ -58,15 +58,15 @@ In the tree examined earlier, the following files are useful entry points:
 - `engine/reflexive/reflexive_projection_index.go`
 - `engine/reflexive/reflexive_projection_sync.go`
 - `engine/reflexive/reflexive_vocabulary.go`
-- `templates/instance/root/agentic/code/agentic_core/pilot_activate.py`
-- `templates/instance/root/agentic/code/agentic_core/substrate/port.py`
-- `templates/instance/root/agentic/code/agentic_core/substrate/schemas.py`
-- `templates/instance/root/agentic/code/agentic_core/substrate/continuity_store.py`
-- `templates/instance/root/agentic/code/agentic_core/substrate/conversation.py`
-- `templates/instance/root/agentic/code/agentic_core/substrate/kinds.py`
+- `templates/instance/root/agentic/runtime/code/agentic_core_python/pilot_activate.py`
+- `templates/instance/root/agentic/code/agentic_core_python/substrate/port.py`
+- `templates/instance/root/agentic/code/agentic_core_python/substrate/schemas.py`
+- `templates/instance/root/agentic/code/agentic_core_python/substrate/continuity_store.py`
+- `templates/instance/root/agentic/code/agentic_core_python/substrate/conversation.py`
+- `templates/instance/root/agentic/code/agentic_core_python/substrate/kinds.py`
 - `templates/instance/wrapper/python/lib/wrapper/transit.py`
 
-These paths correspond to a version of the repository examined earlier. Check them in the version actually used.
+The paths above identify the current Python entry points. The equivalent Rust realization follows the same Context structure under `code/agentic_core_rust`. Consult the Capacity descriptors and the language-independent tests in the declaring Contexts for current contracts.
 
 The agent must respect the following principles:
 
@@ -2524,7 +2524,7 @@ Do not change the general architecture merely because an example signature in th
 
 ### Results of phase 0 (2026-11-27)
 
-Run against the engine on an instance created from the template, with two memory Documents (one in `/root/agentic/test`, one in `/root/llm`), each descriptor as decided in section 84.
+Run against the engine on an instance created from the template, with two memory Documents (one in `/root/atelier/validation_agentic/scenarios`, one in `/root/llm`), each descriptor as decided in section 84.
 
 | Check | Observed |
 |---|---|
@@ -3013,7 +3013,7 @@ Formalised on 2026-11-27, to be validated (Capacities and Schemas of `/root/agen
 |---|---|
 | Location of the Capacities | `/root/agentic`: a Capacity may only use a wrapper declared in its own Context (capacity template, `brique.wrapper`), and `agentic_core` is declared there. |
 | Names | `memory.prepare`, `memory.memorize`, `memory.perceive`, `memory.read`, all `interpreted` on `agentic_core`; `prepare` invokes `perceive`, which invokes `read`. |
-| Schemas | `element_ref`, `memory_candidate`, `memory_substance`, `memory_document`, `memory_evocation` in `/root/agentic/schema`. |
+| Schemas | `element_ref`, `memory_candidate`, `memory_substance`, `memory_document`, `memory_evocation` in `/root/agentic/memory/schema`. |
 | Disposition | Matter `memory_memorize` of `/root/agentic/prompt` (the prompt of section 24). |
 | Associations | Carried by the Document; reverse search with `meaning.query` (`match: any`). |
 | Canonical reference | The engine identity `element_id` (`ctx:<ctx_id>:<element_kind>:<name>`, the form `meaning.query` returns), stored in `objective.memory.associated_element_id`: the suffix `_id` keeps it out of the vocabulary, `meaning.query` finds it exactly. |
@@ -3135,7 +3135,7 @@ Distinguish clearly what is designed, implemented, tested and experimentally obs
 4. **Adaptations.** Section 84. Two more: `read.meaning` takes `sections` per item, not per request; the reasons of an associative match are read from the descriptors of the selected memories (section `#aggregate/#reasons` of `memory.perceive`), because one associative search does not say which element matched.
 5. **Tests run.** Contract: 489 (28 for the four capacities, 7 for the pilot side), every contract line covered; provider fixtures byte for byte (a pilot without memory is unchanged); interface model 18. Integration against the engine, on an instance made from the template: S99 (memorise, conflict, idempotence, perception by association across Contexts, by Context and by meaning, the three depths, vocabulary, preparation) and S100 (automatic evocation of the memory of a Capacity the pilot called, between its answer and the next inference); the whole suite without regression.
 6. **Observed.** The engine identities in `associated_element_id` are found exactly by `meaning.query` and stay out of the vocabulary; the vocabulary of `objective.memory.meaning` is observed as soon as a memory is ready; `edit.patch_meaning` reindexes asynchronously, `meaning.update` synchronously.
-7. **Real model.** `tests/real/test_memory.py` (Haiku 4.5, the instance with its policy): a memory associated with a Capacity and a Matter of `/root/agentic/test` is evoked, as one `memory_evocation` line between the encounter and the next inference, to a pilot that calls `world.get_order` and to one that reads the Matter; three runs out of three. On the instance, memorisation needed `define` on `/root/**/document/*` for `local.agentic_core` (granted, except `/root/mcp/client/**`), and `memory.memorize` checks discoverability with `meaning.query` (read) instead of `meaning.update` (control on `/root`). Observed along the way: Haiku follows prepare then memorize, recovers from an identity conflict by choosing another id, and sometimes sends `memory.memorize` without awaiting its answer; whether a pilot looks for memories on its own (deliberate recall) is left for later. Robustness (S101 to S105, against the engine): concurrent memorisations of one identity give one memory (the same candidate confirmed, another a conflict, the winner's content whole); a pending memory is neither perceived nor read and the same candidate resumes it; a corrupted substance is never returned, is reported unavailable, and the same candidate restores it (memory.memorize now checks the substance of a ready memory it confirms); a memory deleted after a perception is not_found when read; a memory in the view is not evoked again. Performance (`tests/load/memory_scale.py`, 8 calls at once, an instance made from the template): with 100 and 1 000 memories over four Contexts, memorisation 35 per second (median 190 to 210 ms per call, 95th percentile 440 ms, dominated by the refresh of the projection); perception by Context, element, a hot element associated with every memory, meaning or all combined: median 5 to 15 ms at both sizes, the bounds and truncation reported; reading 20 memories at full depth 7 ms; preparation 10 to 11 ms; nothing left after the run.
+7. **Real model.** `tests/real/test_memory.py` (Haiku 4.5, the instance with its policy): a memory associated with a Capacity and a Matter of `/root/atelier/validation_agentic/scenarios` is evoked, as one `memory_evocation` line between the encounter and the next inference, to a pilot that calls `world.get_order` and to one that reads the Matter; three runs out of three. On the instance, memorisation needed `define` on `/root/**/document/*` for `local.agentic_core` (granted, except `/root/mcp/client/**`), and `memory.memorize` checks discoverability with `meaning.query` (read) instead of `meaning.update` (control on `/root`). Observed along the way: Haiku follows prepare then memorize, recovers from an identity conflict by choosing another id, and sometimes sends `memory.memorize` without awaiting its answer; whether a pilot looks for memories on its own (deliberate recall) is left for later. Robustness (S101 to S105, against the engine): concurrent memorisations of one identity give one memory (the same candidate confirmed, another a conflict, the winner's content whole); a pending memory is neither perceived nor read and the same candidate resumes it; a corrupted substance is never returned, is reported unavailable, and the same candidate restores it (memory.memorize now checks the substance of a ready memory it confirms); a memory deleted after a perception is not_found when read; a memory in the view is not evoked again. Performance (`tests/load/memory_scale.py`, 8 calls at once, an instance made from the template): with 100 and 1 000 memories over four Contexts, memorisation 35 per second (median 190 to 210 ms per call, 95th percentile 440 ms, dominated by the refresh of the projection); perception by Context, element, a hot element associated with every memory, meaning or all combined: median 5 to 15 ms at both sizes, the bounds and truncation reported; reading 20 memories at full depth 7 ms; preparation 10 to 11 ms; nothing left after the run.
 8. **Limits.** A direct call to `memory.memorize` (interface, MCP) has no pilot policy: only the engine rights apply. Memories are not refused to another instance yet (section 84). Marking and provenance against persistent injection are deferred.
 
 ---

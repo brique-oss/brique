@@ -14,6 +14,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -121,6 +122,16 @@ func blockedIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
 }
 
+// serverHeaderTimeout is how long a server may take to send the headers of an answer. A server in JSON
+// mode sends them only with its result, so the wait is never shorter than the call deadline of the server:
+// a shorter one would end a call that is still within its deadline with an unknown outcome.
+func serverHeaderTimeout(server *Server) time.Duration {
+	if deadline := server.callDeadline(); deadline > responseHeaderTimeout {
+		return deadline
+	}
+	return responseHeaderTimeout
+}
+
 // newServerClient builds the HTTP client of one server: its own transport, so connections never cross
 // servers or credentials.
 func newServerClient(server *Server, secrets map[string]string) *http.Client {
@@ -138,8 +149,9 @@ func newServerClient(server *Server, secrets map[string]string) *http.Client {
 		Proxy:                  nil,
 		DialContext:            dialer.DialContext,
 		ForceAttemptHTTP2:      true,
+		TLSClientConfig:        egressTLSConfig(),
 		TLSHandshakeTimeout:    tlsTimeout,
-		ResponseHeaderTimeout:  responseHeaderTimeout,
+		ResponseHeaderTimeout:  serverHeaderTimeout(server),
 		IdleConnTimeout:        idleConnTimeout,
 		MaxResponseHeaderBytes: maxResponseHeaderSize,
 		MaxIdleConnsPerHost:    server.concurrency(),
@@ -155,6 +167,11 @@ func newServerClient(server *Server, secrets map[string]string) *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}
 }
+
+// egressTLSConfig is the TLS of every connection the gateway opens (an MCP server, its OAuth endpoints): TLS 1.3
+// at least, as every TLS connection Brique makes (engine/SECURITY.md D55). A server that offers only TLS 1.2 is
+// refused at the handshake.
+func egressTLSConfig() *tls.Config { return &tls.Config{MinVersion: tls.VersionTLS13} }
 
 // credentialHeader is the header the server's auth mode asks for, or nil.
 type headerValue struct{ name, value string }

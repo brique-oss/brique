@@ -42,18 +42,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/shared"
-	"brique_engine/platform/filesystem"
 )
 
 // defaultSubstanceExt is used when a matter document does not declare `functional.format`.
 const defaultSubstanceExt = "data"
+
+// substanceFormatPattern is what a `functional.format` may be: the extension of the substance file, one path segment
+// that can never leave the matter directory nor name another file of the matter (D29).
+var substanceFormatPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+
+// validSubstanceFormat reports whether a format can be used as the extension of a substance file.
+func validSubstanceFormat(format string) bool { return substanceFormatPattern.MatchString(format) }
 
 // extensionFromFunctional
 //
@@ -61,18 +67,52 @@ const defaultSubstanceExt = "data"
 // - derive the payload file extension from a `functional` section's `format` field.
 //
 // Contract:
-// - Returns the trimmed `format` value when non-empty, else `defaultSubstanceExt`.
+// - Returns the trimmed `format` value when it is a valid substance format, else `defaultSubstanceExt`: a document
+//   whose format is not a single safe segment can never make a path leave the matter directory.
 
 func extensionFromFunctional(functional map[string]any) string {
 	if functional == nil {
 		return defaultSubstanceExt
 	}
 	if v, ok := functional[circulation.KeyFormat].(string); ok {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
+		if trimmed := strings.TrimSpace(v); trimmed != "" && validSubstanceFormat(trimmed) {
 			return trimmed
 		}
 	}
 	return defaultSubstanceExt
+}
+
+// invalidSubstanceFormat returns the declared `functional.format` of a document when it is present but not a valid
+// substance format; writes refuse such a document so that the caller learns why.
+func invalidSubstanceFormat(matterObj map[string]any) (string, bool) {
+	functional, _ := matterObj[circulation.KeyFunctional].(map[string]any)
+	if functional == nil {
+		return "", false
+	}
+	raw, present := functional[circulation.KeyFormat]
+	if !present || raw == nil {
+		return "", false
+	}
+	format, ok := raw.(string)
+	if !ok {
+		return fmt.Sprint(raw), true
+	}
+	if trimmed := strings.TrimSpace(format); trimmed != "" && !validSubstanceFormat(trimmed) {
+		return format, true
+	}
+	return "", false
+}
+
+// refuseInvalidSubstanceFormat answers `invalid` when the document to store declares an unusable format.
+func (l *MatterLoop) refuseInvalidSubstanceFormat(in circulation.Intention, matterObj map[string]any, matterID string) bool {
+	format, invalid := invalidSubstanceFormat(matterObj)
+	if !invalid {
+		return false
+	}
+	l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
+		map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidParams, circulation.KeyMatterID: matterID, circulation.KeyFormat: format},
+		"functional.format must be 1 to 32 letters, digits, '_' or '-', starting with a letter or a digit"))
+	return true
 }
 
 // briqueSubstanceSpec
@@ -270,7 +310,7 @@ func writeEmptyFileAtomic(dst string) error {
 	}
 	_ = f.Sync()
 	_ = f.Close()
-	return filesystem.AtomicReplace(tmp, dst)
+	return publishMatterFile(tmp, dst)
 }
 
 // capMatterCreate
@@ -377,6 +417,9 @@ func (l *MatterLoop) capMatterCreate(msg circulation.Message) {
 		}
 	}
 
+	if l.refuseInvalidSubstanceFormat(in, matterObj, mid) {
+		return
+	}
 	// Substance spec for payload writes (brique-mode uses fixed file name)
 	subMode, subFile := briqueSubstanceSpec(matterObj)
 	if !isBriqueMode(subMode) && hasPayload {
@@ -754,7 +797,7 @@ func (l *MatterLoop) capMatterClone(msg circulation.Message) {
 	if _, ok := syn[circulation.KeyKind]; !ok {
 		syn[circulation.KeyKind] = circulation.ValueEntryKindMatter
 	}
-	synProj := shallowCopyMapAny(syn)
+	var synProj map[string]any
 
 	// Determine which substance file to copy (brique-mode only)
 	subMode, subExt := briqueSubstanceSpec(matterObj)
@@ -836,7 +879,7 @@ func (l *MatterLoop) capMatterClone(msg circulation.Message) {
 				"invalid substance framing"))
 			return
 		}
-		state := substanceState{Framing: framing}
+		var state substanceState
 		var stateErr error
 		if sourcePayloadExists {
 			state, stateErr = stateForPayloadFile(dataSrcPath, framing)
@@ -849,8 +892,7 @@ func (l *MatterLoop) capMatterClone(msg circulation.Message) {
 				"invalid line-framed substance"))
 			return
 		}
-		syn = setMatterSubstanceState(matterObj, state)
-		synProj = shallowCopyMapAny(syn)
+		setMatterSubstanceState(matterObj, state)
 		clonePayloadDst = filepath.Join(dstRoot, dst+"."+subExt)
 		clonePayloadTmp = clonePayloadDst + tmpSuffix
 		destination, openErr := os.OpenFile(clonePayloadTmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
@@ -1112,7 +1154,7 @@ func (l *MatterLoop) capMatterDerive(msg circulation.Message) {
 		lockIDs = append(lockIDs, guard.MatterID)
 	}
 	sort.Strings(lockIDs)
-	locked := make([]*sync.RWMutex, 0, len(lockIDs))
+	locked := make([]*itemLock, 0, len(lockIDs))
 	lastID := ""
 	for _, id := range lockIDs {
 		if id == lastID {
@@ -1547,6 +1589,14 @@ func normalizeContextPath(s string) string {
 
 func normalizeStringList(v any) []string {
 	if v == nil {
+		return nil
+	}
+	// A single source is one string: it is the list of that one source, not
+	// nothing (review lot 11: it used to be dropped).
+	if one, ok := v.(string); ok {
+		if one = strings.TrimSpace(one); one != "" {
+			return []string{one}
+		}
 		return nil
 	}
 

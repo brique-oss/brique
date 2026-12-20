@@ -4,13 +4,16 @@
       "commerce",
       "logistique",
       "support",
-      "finance"
+      "finance",
+      "scenarios"
     ],
     "ctx_ext_name": "",
     "ctx_name": "validation_agentic",
     "ctx_version": "1",
     "engine_config": {
       "communication": {
+        "ingress_buffer": 16,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "config": {
@@ -28,6 +31,7 @@
         ]
       },
       "execution": {
+        "max_concurrent_jobs": 16,
         "wrappers": [
           {
             "mode": "interpreted",
@@ -48,14 +52,24 @@
             },
             "stop_timeout_ms": 1000,
             "watch": [
-              "../../../../../wrapper/python/lib"
+              "../../../../../wrapper/python/lib",
+              "../../commerce/code/validation_tools",
+              "../../finance/code/validation_tools",
+              "../../finance/reglement/code/validation_tools",
+              "../../logistique/code/validation_tools",
+              "../../support/code/validation_tools"
             ],
             "wrapper_name": "validation_tools"
           }
         ]
       },
-      "matter": {},
-      "reflexive": {},
+      "matter": {
+        "max_handlers": 32
+      },
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,
@@ -66,7 +80,10 @@
         "segment_max_bytes": 16777216
       }
     },
-    "engine_version": "0.0.1"
+    "engine_version": "0.0.1",
+    "projection": {
+      "enable": false
+    }
   },
   "objective": {
     "name": "validation_agentic",

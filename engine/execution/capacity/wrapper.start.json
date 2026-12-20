@@ -33,18 +33,25 @@
       "transformation_contract": {
         "morphing": "A start request becomes a running, ready wrapper process.",
         "invariants": [
-          "params.name must refer to a wrapper declared in the addressed context's OWN execution config — resolution is strictly local per context, with no inheritance from a parent context's execution.wrappers, however architecturally close. A wrapper declared in a parent is never reachable by wrapper.start (or by any capacity) addressed at a child context; the wrapper must be declared, and wrapper.start invoked, against the exact context that owns it. Fails with reason=wrapper_not_configured otherwise.",
-          "The handler runs asynchronously — it does not block the execution inbox.",
-          "Delegates entirely to ensureWrapperReady.",
-          "Readiness requires the wrapper process to connect back to the engine over its own websocket route and send wrapper_ready. This requires THREE separate context.json declarations to agree: engine_config.execution.wrappers[].wrapper_name, engine_config.communication.wrapper_boundary (same name, enables routing), and an engine_config.communication.interfaces[] entry with type='wrapper' and the same name (opens the actual channel the process connects through). The engine does not cross-check these three at startup or during wrapper.start — if the interfaces[] entry is missing while the other two are present, the process starts but can never connect, and wrapper.start observes no different failure mode than any other unready process: it times out."
+          "params.name must name a wrapper declared in the addressed context's OWN engine_config.execution.wrappers: resolution is strictly local, with no inheritance from a parent context. A wrapper declared in a parent is never reachable from a child context. Fails with reason=wrapper_not_configured otherwise.",
+          "The handler runs in its own goroutine: it does not block the execution inbox and is not bounded by the job slots of the Context.",
+          "A wrapper that is running, ready and whose sources have not changed is not started again: the call answers ok at once. A changed source is built (compiled modes) and the process restarted.",
+          "Readiness requires the wrapper process to connect back over its own websocket route and send wrapper_ready. Three context.json declarations must agree: engine_config.execution.wrappers[].wrapper_name, engine_config.communication.wrapper_boundary (same name) and an engine_config.communication.interfaces[] entry with type='wrapper' and the same name. The engine does not cross-check them.",
+          "A wrapper whose readiness already failed is not started again on each call: the call is refused with code refused, reason wrapper_already_failed_to_be_ready, outcome not_run, until its sources change (build failure), 5 s have passed since the failure (other failures) or its Context restarts.",
+          "While building or starting, a caller that awaits the answer receives a running response every 3 s. Without ready_timeout_ms (or with 0) the wait for readiness has no end of its own."
         ],
         "success": [
-          "Emits an OK response with empty payload when the wrapper is ready."
+          "Emits an OK response with empty payload once the wrapper is running and ready."
         ],
         "failure": [
-          "Emits an error response when the wrapper name is missing or not configured.",
-          "Emits an error response when the build or start process fails.",
-          "Times out with a generic 'wrapper readiness timeout' error (no distinguishing detail) when the process started but never signaled readiness — including the case where its required interfaces[] entry (type='wrapper', matching name) is missing from context.json. If wrapper.start times out, verify all three declarations noted above are present before assuming a build or process-level failure."
+          "code invalid, reason missing_wrapper_name: params.name is missing.",
+          "code configuration, reason wrapper_not_configured: the wrapper is not declared in this context, or its mode is not supported.",
+          "code refused, reason wrapper_failed_to_be_built or wrapper_failed_to_be_run, outcome not_run: the build or the process start fails.",
+          "code refused, reason wrapper_readiness_timeout, outcome not_run: the process started but did not send wrapper_ready within ready_timeout_ms. A missing interfaces[] entry (type='wrapper', same name) ends this way: check the three declarations before looking for a build or process failure.",
+          "code unavailable, reason wrapper_starting, outcome not_run: another call is building or starting the same wrapper and did not finish within this wait; ask again.",
+          "code refused, reason context_stopped, outcome not_run: the Context stopped during the wait.",
+          "code refused, reason wrapper_stopped, outcome not_run: a wrapper.stop or wrapper.restart ended the start before the wrapper became ready. The call that started it and every call that waited for it get this answer; none is told the wrapper is ready.",
+          "code refused, reason wrapper_already_failed_to_be_ready, outcome not_run: the readiness of this wrapper already failed and is not due to be tried again (see the invariant above)."
         ]
       }
     }

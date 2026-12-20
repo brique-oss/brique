@@ -120,6 +120,7 @@
 .ov-alert{margin-top:10px;font-size:13px;color:var(--c12)}
 .ov-alert ul{margin:6px 0 0;padding-left:18px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 .model-connection{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0}
+.model-inference-endpoint{display:grid;gap:4px;margin:8px 0 12px}.model-inference-endpoint code{color:var(--text);overflow-wrap:anywhere}
 .catalog-custom{width:100%;text-align:left}
 .sec-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:12px;margin:12px 0}
 .appearance-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}

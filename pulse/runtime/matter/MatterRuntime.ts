@@ -28,6 +28,7 @@ import {
   type MatterSnapshot,
 } from "./MatterRegistry.js";
 import type { MatterEventDispatch } from "./matterEvent.js";
+import { isSuccessStatus } from "../flow/responseStatus.js";
 
 export type EmitAndWait = (
   input: Omit<Intention, "intention_id">,
@@ -515,7 +516,7 @@ export class MatterRuntime extends MatterRegistry {
   }
 
   private assertOK(response: Response): void {
-    if (response.status === "ok" || response.status === "result" || response.status === "success") {
+    if (isSuccessStatus(response.status)) {
       return;
     }
 

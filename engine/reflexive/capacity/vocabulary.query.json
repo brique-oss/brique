@@ -67,10 +67,10 @@
           "An empty vocabulary object is a valid successful result when the selected axis has no materialized semantic content."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails with invalid when params.axis is absent or is not one of brique|objective|functional|subjective.",
-          "The capacity fails with invalid when params.path is malformed, and with not_found when it does not resolve below the selected axis.",
-          "The capacity fails when the materialized vocabulary is unavailable or cannot be decoded."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason invalid_axis: params.axis is absent or is not one of brique|objective|functional|subjective.",
+          "code invalid, reason invalid_path: params.path is malformed (an empty dot-separated segment); code not_found, reason path_not_found: it does not resolve below the selected axis, including a path that continues below a leaf value list.",
+          "code unavailable, reason vocabulary_unavailable: the materialized vocabulary does not exist yet (run meaning.rebuild); code internal, reason vocabulary_read_failed: it cannot be read or decoded."
         ],
         "notes": [
           "Start with the complete axis when the LLM needs the whole semantic dimension; use path when the relevant branch is already known and a smaller response is sufficient.",

@@ -44,3 +44,50 @@ func TestPrivateIPTLSUsesDefaultCertificateAndExactHost(t *testing.T) {
 		t.Fatalf("unexpected private IP profile: %v\n%s", err, config)
 	}
 }
+
+// The signed route names the client address for the engine's per-address budget (B-02); the
+// other routes never forward one, and a client cannot send its own (Caddy replaces it).
+func TestSignedRouteForwardsTheClientAddress(t *testing.T) {
+	config, err := Caddyfile(&Web{Profile: "server", PublicOrigin: "https://demo.example.test", TrustedProxy: "caddy",
+		SignedIngress: true, RemoteMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(config, "handle "+SignedPath+" {")
+	if start < 0 {
+		t.Fatalf("no signed route:\n%s", config)
+	}
+	route := config[start:]
+	route = route[:strings.Index(route, "\n\t}\n")]
+	if !strings.Contains(route, "header_up X-Brique-Client-Address {remote_host}") {
+		t.Fatalf("the signed route does not forward the client address:\n%s", route)
+	}
+	mcp := config[strings.Index(config, "handle /mcp {"):]
+	mcp = mcp[:strings.Index(mcp, "\n\t}\n")]
+	if !strings.Contains(mcp, "header_up -X-Brique-Client-Address") {
+		t.Fatalf("the MCP route must not forward a client address:\n%s", mcp)
+	}
+}
+
+// A stopped or starting instance does not answer the proxy: the visitor gets a 503 that says so, with Retry-After,
+// rather than a 502 gateway failure. Other errors keep their own status.
+func TestAnUnreachableInstanceIsAnnouncedAsUnavailable(t *testing.T) {
+	config, err := Caddyfile(&Web{Profile: "server", PublicOrigin: "https://demo.example.test", TrustedProxy: "caddy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable := "\thandle_errors 502 {\n\t\theader Retry-After 10\n\t\trespond \"Brique instance unavailable: stopped, starting or restarting.\" 503\n\t}\n"
+	other := "\thandle_errors {\n\t\trespond \"Service unavailable\" {err.status_code}\n\t}\n"
+	at, otherAt := strings.Index(config, unavailable), strings.Index(config, other)
+	if at < 0 || otherAt < at {
+		t.Fatalf("no 503 for an unreachable instance before the other errors:\n%s", config)
+	}
+}
+
+// A malformed signing key fingerprint is named as such, not as a format problem.
+func TestAMalformedFingerprintIsNamed(t *testing.T) {
+	manifest := Manifest{Format: Format, Version: Version, Alias: "demo", ExpectedPublicKeyFingerprint: "bk1_" + strings.Repeat("A", 42) + "B"}
+	if err := manifest.Validate(); err == nil || !strings.Contains(err.Error(), "expected_public_key_fingerprint must be") {
+		t.Fatalf("validation = %v", err)
+	}
+}

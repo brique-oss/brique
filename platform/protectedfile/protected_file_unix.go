@@ -112,7 +112,10 @@ func WriteProtectedFile(root, relative string, content []byte, mode os.FileMode)
 		_ = unix.Unlinkat(currentFD, temporary, 0)
 		return errors.New("protected file publication failed")
 	}
-	_ = unix.Fsync(currentFD)
+	// The name must survive a crash too: a security state not flushed is not written (review decision C).
+	if err := unix.Fsync(currentFD); err != nil {
+		return errors.New("protected directory sync failed")
+	}
 	return nil
 }
 

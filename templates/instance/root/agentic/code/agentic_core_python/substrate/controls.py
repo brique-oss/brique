@@ -1,3 +1,5 @@
+# <brique:import name="/root/agentic/continuity/continuity.delete" signature="capacity" resolution="wrapper_internal">
+
 from __future__ import annotations
 
 from typing import Any, Dict, Tuple
@@ -80,7 +82,7 @@ async def apply_when_not_running(port, continuity_id: str, ids: MatterIds, actio
     progress, so deleting it is safe, and a continuity one cannot delete because it is stopped would be stuck for ever)."""
     if status == "suspended":
         if action == "delete":
-            await port.call_capacity(f"{CONTEXT}/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
+            await port.call_capacity(f"{CONTEXT}/continuity/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
             return DELETED
         if action != "resume":
             return DEFERRED
@@ -89,7 +91,7 @@ async def apply_when_not_running(port, continuity_id: str, ids: MatterIds, actio
     if status != "idle":
         return DEFERRED
     if action == "delete":
-        await port.call_capacity(f"{CONTEXT}/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
+        await port.call_capacity(f"{CONTEXT}/continuity/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
         return DELETED
     if action == "suspend":
         await suspend(port, continuity_id, ids, allowed=("idle",))
@@ -103,7 +105,7 @@ async def apply_when_not_running(port, continuity_id: str, ids: MatterIds, actio
 async def apply_at_safe_point(port, continuity_id: str, ids: MatterIds, run_id: str, action: str, content: Dict[str, Any]) -> str:
     """Application by the owning run at a safe point (status running or waiting)."""
     if action == "delete":
-        await port.call_capacity(f"{CONTEXT}/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
+        await port.call_capacity(f"{CONTEXT}/continuity/continuity.delete", {"continuity_id": continuity_id, "cascade": bool(content.get("cascade", False))})
         return DELETED
     if action == "suspend":
         await suspend(port, continuity_id, ids, allowed=("running", "waiting"), run_id=run_id)

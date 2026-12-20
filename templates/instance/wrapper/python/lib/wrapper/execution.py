@@ -87,10 +87,8 @@ class CapacityExecutor:
         scope_token = current_scope.set(scope)
         try:
             result = await self._invoke_binding((context_id, name), binding.symbol, params)
-            result = self._normalize_result(result)
-            if self.runtime.transit.emit_returns:
-                result = await self._emit_result(result, intention)
-            return result
+            # A result is plain data in every runtime (Wrapper.md section 17.3): it is never emitted as references.
+            return self._normalize_result(result)
         finally:
             await params.release_unconsumed_async()
             for held in scope:
@@ -159,19 +157,6 @@ class CapacityExecutor:
             return result
         return {"result": result}
 
-    async def _emit_result(self, result: dict[str, Any], intention: dict[str, Any]) -> dict[str, Any]:
-        """Choose the form of each top-level return field for the caller (chart B)."""
-        origin = intention.get("from", {}) if isinstance(intention.get("from"), dict) else {}
-        target = TransitTarget(
-            context=str(origin.get("context", "")),
-            cap=str(origin.get("cap", "")),
-            type=str(origin.get("type", "")),
-            same_wrapper=self.runtime.is_local_caller(intention),
-        )
-        emitted: dict[str, Any] = {}
-        for key, value in result.items():
-            emitted[key] = await self.runtime.transit.emit_async(value, target=target)
-        return emitted
 
     def _normalize_matters(self, raw: Any) -> dict[str, Any]:
         if not isinstance(raw, list):

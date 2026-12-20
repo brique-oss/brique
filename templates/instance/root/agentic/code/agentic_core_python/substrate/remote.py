@@ -1,4 +1,4 @@
-"""The remote instances of a pilot (/root/agentic/document/remote_instances).
+"""The remote instances of a pilot (/root/agentic/pilot/document/remote_instances).
 
 A pilot_definition names other Brique instances in remote_instances, each by its external address (@ext_<principal>[~<machine>]). An intention
 says which instance it addresses with its field instance (local by default) and keeps its target /root/...: the dispatch reference is then

@@ -4,9 +4,9 @@
  */
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use brique_wrapper::{json, CallError, Error, HandlerResult, Params};
+use brique_wrapper::{json, CallError, Error, Params};
 use genai::adapter::AdapterKind;
 use genai::chat::{
     CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat, ContentPart, JsonSpec,
@@ -32,7 +32,7 @@ pub struct Connection {
     key_required: bool,
 }
 
-fn problem(code: &str, reason: &str, message: &str) -> CallError {
+pub(crate) fn problem(code: &str, reason: &str, message: &str) -> CallError {
     CallError::new(code, message, Map::from_iter([("reason".into(), json!(reason))]))
 }
 
@@ -85,21 +85,43 @@ impl Connection {
     }
 }
 
+/// The HTTP transport of the inferences. A proxy given to this wrapper (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+/// by `run.inherit_env`) is followed, and the certificate bundle of `SSL_CERT_FILE` replaces the system's roots, as in
+/// Python (X4-14). A bundle that cannot be read stops the transport rather than falling back to other roots.
+pub(crate) fn transport() -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120));
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty()) {
+        let certificates = std::fs::read(&path).ok()
+            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
+            .filter(|certificates| !certificates.is_empty())
+            .ok_or_else(|| "Cannot read the certificate bundle of SSL_CERT_FILE".to_string())?;
+        builder = builder.tls_certs_only(certificates);
+    }
+    builder.build().map_err(|_| "Cannot initialize the inference transport".to_string())
+}
+
 fn client() -> Result<&'static (tokio::runtime::Runtime, Client), Error> {
     static CLIENT: OnceLock<Result<(tokio::runtime::Runtime, Client), String>> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
             .map_err(|_| "Cannot initialize the inference runtime".to_string())?;
-        let transport = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120)).no_proxy().build()
-            .map_err(|_| "Cannot initialize the inference transport".to_string())?;
+        let transport = transport()?;
         let client = Client::builder().with_reqwest(transport).build()
             .map_err(|_| "Cannot initialize the inference SDK".to_string())?;
         Ok((runtime, client))
     }).as_ref().map_err(|message| py::failure(message))
 }
 
-fn invoke(connection: &Connection, auth: AuthData, model: &str, request: ChatRequest, mut options: ChatOptions) -> Result<ChatResponse, Error> {
+pub(crate) fn invoke(
+    connection: &Connection,
+    auth: AuthData,
+    secret: Option<&str>,
+    model: &str,
+    request: ChatRequest,
+    mut options: ChatOptions,
+) -> Result<ChatResponse, Error> {
+    let secrets: Vec<&str> = secret.into_iter().collect(); // masked in what the provider says back
     let adapter = match connection.protocol.as_str() {
         "anthropic" => AdapterKind::Anthropic,
         "openai-responses" => AdapterKind::OpenAIResp,
@@ -137,7 +159,11 @@ fn invoke(connection: &Connection, auth: AuthData, model: &str, request: ChatReq
                         if attempt + 1 == crate::retry::ATTEMPTS
                             || status.is_some_and(|code| !crate::retry::RETRIABLE_STATUS.contains(&code))
                         {
-                            return Err(provider_error(status).into());
+                            let message = match &webc_error {
+                                genai::webc::Error::ResponseFailedStatus { body, .. } => provider_message_of(body, &secrets),
+                                _ => None,
+                            };
+                            return Err(provider_error_with(status, message).into());
                         }
                         let retry_after = webc_error.headers()
                             .and_then(|headers| headers.get("retry-after"))
@@ -153,7 +179,13 @@ fn invoke(connection: &Connection, auth: AuthData, model: &str, request: ChatReq
     })
 }
 
-fn provider_error(status: Option<u16>) -> CallError {
+pub(crate) fn provider_error(status: Option<u16>) -> CallError {
+    provider_error_with(status, None)
+}
+
+/// The refusal of the provider, with an extract of its own message (decision C of review K-05): its `error.message`
+/// (or its text), the key and anything that looks like a token masked, at most PROVIDER_MESSAGE_MAX characters.
+pub(crate) fn provider_error_with(status: Option<u16>, provider_message: Option<String>) -> CallError {
     let (reason, message) = match status {
         Some(401 | 403) => ("authentication_refused", "The provider refused access with this API key"),
         Some(404) => ("model_unavailable", "The provider could not find this model or endpoint"),
@@ -165,32 +197,60 @@ fn provider_error(status: Option<u16>) -> CallError {
     if let Some(status) = status {
         details.insert("status".into(), json!(status));
     }
+    if let Some(text) = provider_message.filter(|text| !text.is_empty()) {
+        details.insert("provider_message".into(), json!(text));
+    }
     CallError::new("inference", message, details)
 }
 
-pub fn infer(params: &Params, snapshot: &model_configuration::Snapshot) -> HandlerResult {
-    let _alive = params.keepalive();
-    let request = anthropic_messages::request_of(params)?;
-    let provider = params.get("provider").and_then(Value::as_str)
-        .ok_or_else(|| problem("configuration", "invalid_model_selection", "A provider is required"))?;
-    let model = request["model"].as_str().filter(|model| !model.trim().is_empty()).ok_or_else(|| {
-        problem("configuration", "invalid_model_selection", "An explicit model is required for this route")
-    })?;
-    if request.get("provider").and_then(Value::as_str).is_some_and(|name| name != provider) {
-        return Err(problem("configuration", "invalid_model_selection", "The request and route providers differ").into());
-    }
-    let connection = connection_for(params, snapshot, provider)?;
-    let auth = connection.key(provider)?.map_or(AuthData::None, AuthData::from_single);
-    let format = anthropic_messages::output_format_of(&request)?;
-    let (chat, options) = sdk_request(&request, provider, &connection.protocol, &format)?;
-    let start = Instant::now();
-    let result = invoke(&connection, auth, model, chat, options)?;
-    let duration = start.elapsed().as_millis() as i64;
-    let response = project_response(result, provider, &connection.protocol, &format, duration, native_tools::uses_native_tools(&request))?;
-    Ok(json!({"response": response}))
+/// At most this many characters of the provider's own message are passed on.
+pub(crate) const PROVIDER_MESSAGE_MAX: usize = 300;
+
+/// The message a provider gave in the body of a refusal: `error.message`, `error` when it is text, `message`, or the
+/// body itself; then cleaned (`clean_provider_message`).
+pub(crate) fn provider_message_of(body: &str, secrets: &[&str]) -> Option<String> {
+    let text = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(fields)) => match fields.get("error") {
+            Some(Value::Object(error)) => error.get("message").and_then(Value::as_str).map(str::to_owned),
+            Some(Value::String(error)) => Some(error.clone()),
+            _ => fields.get("message").and_then(Value::as_str).map(str::to_owned),
+        }
+        .unwrap_or_else(|| body.to_owned()),
+        _ => body.to_owned(),
+    };
+    let cleaned = clean_provider_message(&text, secrets);
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
-fn sdk_request(request: &Value, provider: &str, protocol: &str, format: &str) -> Result<(ChatRequest, ChatOptions), Error> {
+/// Never pass a secret on: each given secret (8 characters or more) is replaced, the word after "Bearer" is masked,
+/// and so is any word holding 32 or more key-like characters in a row (letters, digits, '-', '_'). Whitespace is
+/// collapsed and the result cut at PROVIDER_MESSAGE_MAX characters. The same rule as the Python core.
+pub(crate) fn clean_provider_message(text: &str, secrets: &[&str]) -> String {
+    let mut text = text.to_owned();
+    for secret in secrets.iter().filter(|secret| secret.chars().count() >= 8) {
+        text = text.replace(secret, "[redacted]");
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut after_bearer = false;
+    for word in text.split_whitespace() {
+        let mut run = 0usize;
+        let mut longest = 0usize;
+        for c in word.chars() {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        words.push(if after_bearer || longest >= 32 { "[redacted]".into() } else { word.to_owned() });
+        after_bearer = word.eq_ignore_ascii_case("bearer");
+    }
+    words.join(" ").chars().take(PROVIDER_MESSAGE_MAX).collect()
+}
+
+
+pub(crate) fn sdk_request(request: &Value, provider: &str, protocol: &str, format: &str) -> Result<(ChatRequest, ChatOptions), Error> {
     let request_object = py::dict(request)?;
     let parameters = py::dict_or_empty(request_object.get("parameters"))?;
     let requirements = py::dict_or_empty(request_object.get("requirements"))?;
@@ -299,7 +359,7 @@ fn sdk_message(message: &Value) -> Result<ChatMessage, Error> {
     Ok(if message["cache"] == true { chat.with_options(CacheControl::Ephemeral) } else { chat })
 }
 
-fn project_response(result: ChatResponse, provider: &str, protocol: &str, format: &str, duration: i64, with_tools: bool) -> Result<Value, Error> {
+pub(crate) fn project_response(result: ChatResponse, provider: &str, protocol: &str, format: &str, duration: i64, with_tools: bool) -> Result<Value, Error> {
     let raw = result.captured_raw_body.as_ref().ok_or_else(|| py::failure("Provider response is empty"))?;
     let mut response = if with_tools {
         // Extract opaque continuation blocks and validate the native tool turn in order.
@@ -491,4 +551,122 @@ fn normalize_tools(raw: &Value, duration: i64, format: &str, provider: &str, res
         response["output"]["assistant_content"] = json!(assistant);
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod provider_message_tests {
+    //! The same cases as code/llm_core_python/tests/test_provider_message.py (decision C of review K-05).
+    use super::*;
+
+    const KEY: &str = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef";
+
+    #[test]
+    fn the_message_of_the_provider_reaches_the_caller() {
+        let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"temperature: not supported for this model"}}"#;
+        let message = provider_message_of(body, &[KEY]);
+        assert_eq!(message.as_deref(), Some("temperature: not supported for this model"));
+        let error = provider_error_with(Some(400), message.clone());
+        assert_eq!(error.code, "inference");
+        assert_eq!(
+            Value::Object(error.details),
+            json!({"reason": "provider_refused", "status": 400, "provider_message": message.unwrap()})
+        );
+        assert_eq!(provider_message_of(r#"{"error": "model gone"}"#, &[KEY]).as_deref(), Some("model gone"));
+    }
+
+    #[test]
+    fn a_secret_never_leaves() {
+        assert_eq!(clean_provider_message(&format!("invalid x-api-key {KEY}"), &[KEY]), "invalid x-api-key [redacted]");
+        assert_eq!(clean_provider_message("Authorization: Bearer abc.def", &[]), "Authorization: Bearer [redacted]");
+        assert_eq!(clean_provider_message(&format!("token {} refused", "a".repeat(40)), &[]), "token [redacted] refused");
+        assert_eq!(clean_provider_message("  two\n\nlines  ", &[]), "two lines");
+        assert_eq!(clean_provider_message(&"word ".repeat(200), &[]).chars().count(), 300);
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    //! The transport to a provider, as code/llm_core_python/tests/test_provider_transport.py: a provider that cannot be
+    //! reached is provider_unreachable (X4-13), and a proxy given to the wrapper is followed (X4-14). One test, since the
+    //! proxy is read from the environment of the process.
+    use std::time::Instant;
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const PROXY_VARIABLES: [&str; 4] = ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"];
+
+    fn closed_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    /// A proxy on the loopback that refuses every request (403) and counts them.
+    fn proxy() -> (String, Arc<AtomicUsize>) {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", socket.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                let Ok(mut stream) = stream else { return };
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let body = r#"{"error":{"message":"proxy says no"}}"#;
+                let answer = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (address, seen)
+    }
+
+    fn connection(protocol: &str, base_url: &str) -> Connection {
+        Connection::parse(&json!({"protocol": protocol, "base_url": base_url, "authentication": "none"})).unwrap()
+    }
+
+    #[test]
+    fn transport_to_a_provider() {
+        for name in PROXY_VARIABLES {
+            std::env::remove_var(name);
+        }
+        // a provider that refuses the connection was not reached: provider_unreachable for every protocol
+        let unreachable = format!("http://127.0.0.1:{}/v1", closed_port());
+        for protocol in ["anthropic", "openai-responses", "openai-chat"] {
+            let request = ChatRequest::new(vec![ChatMessage::user("hi")]);
+            let error = invoke(&connection(protocol, &unreachable), AuthData::None, None, "m", request, ChatOptions::default())
+                .err().expect("the call fails");
+            let error = error.downcast_ref::<CallError>().expect("a typed error");
+            assert_eq!(error.details, *json!({"reason": "provider_unreachable"}).as_object().unwrap(), "{protocol}");
+        }
+
+        // a proxy given to the wrapper is followed by the inference transport and by the count
+        let (address, seen) = proxy();
+        for name in PROXY_VARIABLES {
+            std::env::set_var(name, &address);
+        }
+        let transport = transport().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let status = runtime.block_on(async {
+            transport.post("http://provider.invalid/v1/chat/completions").body("{}").send().await.map(|answer| answer.status())
+        });
+        assert_eq!(status.ok().map(|status| status.as_u16()), Some(403), "the inference went through the proxy");
+        let https = crate::retry::Https { deadline: Instant::now() + Duration::from_secs(10) };
+        let answer = crate::retry::Poster::post(&https, "http://provider.invalid/v1/messages/count_tokens", &[], &json!({}));
+        assert_eq!(answer.ok().map(|answer| answer.status), Some(403), "the count went through the proxy");
+        for name in PROXY_VARIABLES {
+            std::env::remove_var(name);
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
 }

@@ -42,7 +42,6 @@ import (
 
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/shared"
-	"brique_engine/platform/filesystem"
 )
 
 var errWriteLeaseStale = errors.New("write lease revision mismatch")
@@ -59,498 +58,443 @@ func (l *MatterLoop) capMatterWrite(msg circulation.Message) {
 		return
 	}
 	in := msg.Intention
-	if l.refuseWhenDiskLow(in) {
+	if l.refuseWhenDiskLow(in) || l.refuseWhenHeavyBudgetExceeded(in) {
 		return
 	}
-	if l.refuseWhenHeavyBudgetExceeded(in) {
+	w := &matterWrite{l: l, in: in}
+	if !w.parseRequest() {
 		return
 	}
-	params := in.Params
-	if params == nil {
-		params = map[string]any{}
-	}
-
-	matterID, ok := params[circulation.KeyMatterID].(string)
-	matterID = strings.TrimSpace(matterID)
-	if !ok || matterID == "" {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonMissingMatterID},
-			"matter_id is required"))
-		return
-	}
-
-	// Determine requested updates.
-	meaningPatch, hasMeaningPatch := params[circulation.KeyMeaning]
-	functionalPatch, hasFunctionalPatch := params[circulation.KeyFunctional]
-	briquePatch, hasBriquePatch := params[circulation.KeyBrique]
-	semanticPatch, hasSemanticPatch := params[circulation.KeySemanticPatch]
-	payloadUpdate, hasDataUpdate := params[circulation.KeyData]
-
-	// If true, requester wants an HTTP PUT handle to upload bytes (brique-mode only).
-	openHTTP := false
-	if v, ok := params[circulation.KeyHTTPData]; ok {
-		switch t := v.(type) {
-		case bool:
-			openHTTP = t
-		case string:
-			openHTTP = strings.EqualFold(strings.TrimSpace(t), "true") || strings.TrimSpace(t) == "1"
-		case float64:
-			openHTTP = t != 0
-		case json.Number:
-			if n, err := t.Int64(); err == nil {
-				openHTTP = n != 0
-			}
-		}
-	}
-	if openHTTP && hasDataUpdate {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidRequest}, "data and http_data=true are mutually exclusive"))
-		return
-	}
-	expectedSHA256, shaErr := optionalExpectedSHA256(params)
-	if shaErr != nil || (!openHTTP && expectedSHA256 != "") {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidRequest}, "expected_sha256 requires http_data=true and a hexadecimal SHA-256 digest"))
-		return
-	}
-
-	// No-op guard.
-	if !hasMeaningPatch && !hasFunctionalPatch && !hasBriquePatch && !hasSemanticPatch && !hasDataUpdate && !openHTTP {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonNoOpWrite, circulation.KeyMatterID: matterID},
-			"no meaning functional brique or data update provided"))
-		return
-	}
-
 	// Serialize preparation against direct writes and lease finalization. An HTTP
 	// lease releases this lock as soon as its unique staging files are registered.
-	mu := l.lockFor(matterLockKey(matterID))
+	mu := l.lockFor(matterLockKey(w.matterID))
 	if mu == nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure},
-			"missing matter lock"))
+		w.fail(circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure}, "missing matter lock")
 		return
 	}
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Re-check catalog under the entity lock (defense in depth).
-	entry, ok := l.catalogGetMatter(matterID)
-	if !ok {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonMatterNotInCatalog, circulation.KeyMatterID: matterID},
-			"matter is not present in runtime catalog"))
+	if !w.loadCurrent() || !w.applyPatches() || !w.readInlinePayload() || !w.prepareStaging() || !w.stageDescriptor() {
 		return
 	}
+	if w.openHTTP {
+		w.openUploadLease()
+		return
+	}
+	w.commitInline()
+}
 
-	mode := catalogSubstanceMode(entry)
-	if mode == "" {
-		mode = circulation.ValueModeBrique
-	}
-	if (hasDataUpdate || openHTTP) && mode != circulation.ValueModeBrique {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-			map[string]any{
-				circulation.KeyReason:        circulation.ValueReasonDataNotWritableInMode,
-				circulation.KeyMatterID:      matterID,
-				circulation.KeySubstanceMode: mode,
-			},
-			"payload is not writable outside brique mode"))
-		return
-	}
+// matterWrite is one matter.write call: the request, the Matter as it is under
+// the per-Matter lock, and what is staged for the commit.
+type matterWrite struct {
+	l  *MatterLoop
+	in circulation.Intention
 
-	// Load current matter.json (source of truth for meaning / functional / brique).
-	matterPath, ok := l.matterJSONPath(matterID)
-	if !ok {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonMissingContextFrame, circulation.KeyMatterID: matterID},
-			"missing context dir"))
-		return
+	params         map[string]any
+	matterID       string
+	meaning        any
+	functional     any
+	brique         any
+	semantic       any
+	data           any
+	hasMeaning     bool
+	hasFunctional  bool
+	hasBrique      bool
+	hasSemantic    bool
+	hasData        bool
+	openHTTP       bool
+	expectedSHA256 string
+
+	entry         CatalogEntry
+	mode          string
+	current       map[string]any
+	next          map[string]any
+	currentRev    int64
+	revisionFloor int64
+	payload       []byte
+
+	root         string
+	subExt       string
+	finalPayload string
+	tmpPayload   string
+	finalMatter  string
+	tmpMatter    string
+	stagedRev    int64
+	stagedBytes  []byte
+}
+
+func (w *matterWrite) fail(code string, details map[string]any, message string) bool {
+	w.l.emitResponseError(errorResp(w.in, code, details, message))
+	return false
+}
+
+func (w *matterWrite) details(reason string) map[string]any {
+	return map[string]any{circulation.KeyReason: reason, circulation.KeyMatterID: w.matterID}
+}
+
+func (w *matterWrite) detailsWithError(reason string, err error) map[string]any {
+	d := w.details(reason)
+	d[circulation.KeyErrorText] = err.Error()
+	return d
+}
+
+// parseRequest reads matter_id, the requested updates and the upload options.
+func (w *matterWrite) parseRequest() bool {
+	params := w.in.Params
+	if params == nil {
+		params = map[string]any{}
 	}
-	curMatterObj, err := readJSONMapFile(matterPath)
+	w.params = params
+	matterID, ok := params[circulation.KeyMatterID].(string)
+	w.matterID = strings.TrimSpace(matterID)
+	if !ok || w.matterID == "" {
+		return w.fail(circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonMissingMatterID}, "matter_id is required")
+	}
+	w.meaning, w.hasMeaning = params[circulation.KeyMeaning]
+	w.functional, w.hasFunctional = params[circulation.KeyFunctional]
+	w.brique, w.hasBrique = params[circulation.KeyBrique]
+	w.semantic, w.hasSemantic = params[circulation.KeySemanticPatch]
+	w.data, w.hasData = params[circulation.KeyData]
+
+	// If true, requester wants an HTTP PUT handle to upload bytes (brique-mode only).
+	w.openHTTP = httpDataRequested(params[circulation.KeyHTTPData])
+	if w.openHTTP && w.hasData {
+		return w.fail(circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidRequest}, "data and http_data=true are mutually exclusive")
+	}
+	expectedSHA256, shaErr := optionalExpectedSHA256(params)
+	if shaErr != nil || (!w.openHTTP && expectedSHA256 != "") {
+		return w.fail(circulation.ValueCodeInvalid,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidRequest}, "expected_sha256 requires http_data=true and a hexadecimal SHA-256 digest")
+	}
+	w.expectedSHA256 = expectedSHA256
+	if !w.hasMeaning && !w.hasFunctional && !w.hasBrique && !w.hasSemantic && !w.hasData && !w.openHTTP {
+		return w.fail(circulation.ValueCodeRefused, w.details(circulation.ValueReasonNoOpWrite),
+			"no meaning functional brique or data update provided")
+	}
+	return true
+}
+
+// httpDataRequested reads http_data: a boolean, "true" or "1", or a non-zero number.
+func httpDataRequested(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return strings.EqualFold(strings.TrimSpace(t), "true") || strings.TrimSpace(t) == "1"
+	case float64:
+		return t != 0
+	case json.Number:
+		n, err := t.Int64()
+		return err == nil && n != 0
+	}
+	return false
+}
+
+// loadCurrent reads, under the per-Matter lock, the catalogue entry and the
+// descriptor, resolves the current revision and checks expected_revision. The
+// check happens under the lock so two writers using the same revision cannot
+// both commit.
+func (w *matterWrite) loadCurrent() bool {
+	l := w.l
+	entry, ok := l.catalogGetMatter(w.matterID)
+	if !ok {
+		return w.fail(circulation.ValueCodeRefused, w.details(circulation.ValueReasonMatterNotInCatalog),
+			"matter is not present in runtime catalog")
+	}
+	w.entry = entry
+	w.mode = catalogSubstanceMode(entry)
+	if w.mode == "" {
+		w.mode = circulation.ValueModeBrique
+	}
+	if (w.hasData || w.openHTTP) && w.mode != circulation.ValueModeBrique {
+		d := w.details(circulation.ValueReasonDataNotWritableInMode)
+		d[circulation.KeySubstanceMode] = w.mode
+		return w.fail(circulation.ValueCodeRefused, d, "payload is not writable outside brique mode")
+	}
+	matterPath, ok := l.matterJSONPath(w.matterID)
+	if !ok {
+		return w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonMissingContextFrame), "missing context dir")
+	}
+	current, err := readJSONMapFile(matterPath)
 	if err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonFilesystemError, circulation.KeyMatterID: matterID},
-			fmt.Sprintf("failed to read matter.json: %v", err)))
-		return
+		return w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonFilesystemError),
+			fmt.Sprintf("failed to read matter.json: %v", err))
 	}
+	w.current = current
 
-	// Resolve the current revision while holding the per-matter lock. The
-	// runtime catalogue is the concurrency authority; the descriptor is the
+	// The runtime catalogue is the concurrency authority; the descriptor is the
 	// fallback for legacy entries whose catalogue revision is absent.
 	descriptorRev := int64(0)
-	if currentBrique, _ := curMatterObj[circulation.KeyBrique].(map[string]any); currentBrique != nil {
+	if currentBrique, _ := current[circulation.KeyBrique].(map[string]any); currentBrique != nil {
 		descriptorRev = shared.AnyToInt64(currentBrique[circulation.KeyRevision])
 	}
-	currentRev := shared.AnyToInt64(entry.Brique[circulation.KeyRevision])
-	if currentRev <= 0 {
-		currentRev = descriptorRev
+	w.currentRev = shared.AnyToInt64(entry.Brique[circulation.KeyRevision])
+	if w.currentRev <= 0 {
+		w.currentRev = descriptorRev
 	}
 	// Progress beyond both representations. This also protects against a stale
 	// or numerically rounded descriptor/catalogue projection.
-	revisionFloor := currentRev
-	if descriptorRev > revisionFloor {
-		revisionFloor = descriptorRev
-	}
+	w.revisionFloor = max(w.currentRev, descriptorRev)
 
-	// Optional optimistic-concurrency guard. The check deliberately happens
-	// after acquiring the entity lock so two writers using the same revision
-	// cannot both commit.
-	if expectedRev, supplied, guardErr := parseExpectedRevisionGuard(params); guardErr != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-			map[string]any{
-				circulation.KeyReason:   circulation.ValueReasonInvalidRequest,
-				circulation.KeyMatterID: matterID,
-			},
-			guardErr.Error()))
-		return
-	} else if supplied {
-		if expectedRev != currentRev {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-				map[string]any{
-					circulation.KeyReason:           circulation.ValueReasonRevisionMismatch,
-					circulation.KeyMatterID:         matterID,
-					circulation.KeyExpectedRevision: expectedRev,
-					circulation.KeyCurrentRevision:  currentRev,
-				},
-				"revision mismatch"))
-			return
+	expectedRev, supplied, guardErr := parseExpectedRevisionGuard(w.params)
+	if guardErr != nil {
+		return w.fail(circulation.ValueCodeInvalid, w.details(circulation.ValueReasonInvalidRequest), guardErr.Error())
+	}
+	if supplied && expectedRev != w.currentRev {
+		d := w.details(circulation.ValueReasonRevisionMismatch)
+		d[circulation.KeyExpectedRevision] = expectedRev
+		d[circulation.KeyCurrentRevision] = w.currentRev
+		return w.fail(circulation.ValueCodeRefused, d, "revision mismatch")
+	}
+	return true
+}
+
+// applyPatches merges the meaning, functional and brique patches, applies the
+// semantic patch, and restores the engine-owned fields.
+func (w *matterWrite) applyPatches() bool {
+	w.next = shared.DeepCloneMap(w.current)
+	currentEngineBrique, _ := w.current[circulation.KeyBrique].(map[string]any)
+	merge := func(has bool, patch any, section, name string) bool {
+		if !has {
+			return true
 		}
-	}
-
-	// Apply metadata patch (minimal merge semantics).
-	var newMatterObj map[string]any
-	newMatterObj = shared.DeepCloneMap(curMatterObj)
-	currentEngineBrique, _ := curMatterObj[circulation.KeyBrique].(map[string]any)
-
-	if hasMeaningPatch {
-		patchMap, ok := meaningPatch.(map[string]any)
+		patchMap, ok := patch.(map[string]any)
 		if !ok || patchMap == nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPatch, circulation.KeyMatterID: matterID},
-				"meaning patch must be an object"))
-			return
+			return w.fail(circulation.ValueCodeInvalid, w.details(circulation.ValueReasonInvalidPatch), name+" patch must be an object")
 		}
-		mergeMapRecursive(newMatterObj, patchMap)
-	}
-
-	if hasFunctionalPatch {
-		patchMap, ok := functionalPatch.(map[string]any)
-		if !ok || patchMap == nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPatch, circulation.KeyMatterID: matterID},
-				"functional patch must be an object"))
-			return
-		}
-		dst, _ := newMatterObj[circulation.KeyFunctional].(map[string]any)
-		if dst == nil {
-			dst = map[string]any{}
-			newMatterObj[circulation.KeyFunctional] = dst
+		dst := w.next
+		if section != "" {
+			dst, _ = w.next[section].(map[string]any)
+			if dst == nil {
+				dst = map[string]any{}
+				w.next[section] = dst
+			}
 		}
 		mergeMapRecursive(dst, patchMap)
+		return true
 	}
-
-	if hasBriquePatch {
-		patchMap, ok := briquePatch.(map[string]any)
-		if !ok || patchMap == nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPatch, circulation.KeyMatterID: matterID},
-				"brique patch must be an object"))
-			return
-		}
-		dst, _ := newMatterObj[circulation.KeyBrique].(map[string]any)
-		if dst == nil {
-			dst = map[string]any{}
-			newMatterObj[circulation.KeyBrique] = dst
-		}
-		mergeMapRecursive(dst, patchMap)
+	if !merge(w.hasMeaning, w.meaning, "", "meaning") ||
+		!merge(w.hasFunctional, w.functional, circulation.KeyFunctional, "functional") ||
+		!merge(w.hasBrique, w.brique, circulation.KeyBrique, "brique") {
+		return false
 	}
-
-	if hasSemanticPatch {
-		if err := applySemanticPatch(newMatterObj, semanticPatch); err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPatch, circulation.KeyMatterID: matterID, circulation.KeyErrorText: err.Error()},
-				"semantic_patch invalid"))
-			return
+	if w.hasSemantic {
+		if err := applySemanticPatch(w.next, w.semantic); err != nil {
+			return w.fail(circulation.ValueCodeInvalid, w.detailsWithError(circulation.ValueReasonInvalidPatch, err), "semantic_patch invalid")
 		}
 	}
 	// Revision and committed substance counters are engine-owned. A metadata or
 	// semantic patch may change framing, but it cannot forge commit state.
-	if nextBrique, _ := newMatterObj[circulation.KeyBrique].(map[string]any); nextBrique != nil {
+	if nextBrique, _ := w.next[circulation.KeyBrique].(map[string]any); nextBrique != nil {
 		restoreEngineOwnedBriqueFields(nextBrique, currentEngineBrique)
 	}
+	return !w.l.refuseInvalidSubstanceFormat(w.in, w.next, w.matterID)
+}
 
-	// brique payload is bytes in data.bin.
-	// Inline payload accepts:
-	// - []byte
-	// - string -> bytes
-	// - map/[] -> JSON bytes (compat)
-	var payloadBytes []byte
-	if hasDataUpdate {
-		switch t := payloadUpdate.(type) {
-		case []byte:
-			payloadBytes = t
-		case string:
-			payloadBytes = []byte(t)
-		case map[string]any, []any:
-			b, err := json.MarshalIndent(payloadUpdate, "", "  ")
-			if err != nil {
-				l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-					map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPayload, circulation.KeyMatterID: matterID},
-					"payload_update marshal failed"))
-				return
-			}
-			payloadBytes = b
-		default:
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{
-					circulation.KeyReason:      circulation.ValueReasonInvalidPayload,
-					circulation.KeyMatterID:    matterID,
-					circulation.KeyPayloadType: fmt.Sprintf("%T", payloadUpdate),
-				},
-				"payload_update must be bytes, string, object, or array"))
-			return
-		}
-		inlineLimit := l.matterInlineLimit()
-		if int64(len(payloadBytes)) > inlineLimit {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonPayloadTooLarge, circulation.KeySize: len(payloadBytes), "max_inline_bytes": inlineLimit}, "inline substance exceeds the configured limit; use http_data=true"))
-			return
-		}
-		if l.refuseWhenByteBudgetExceeded(in, int64(len(payloadBytes))) {
-			return
-		}
+// readInlinePayload reads params.data: bytes, a string, or an object or array
+// (compat) written as JSON. It is bounded by the inline limit and the byte budget.
+func (w *matterWrite) readInlinePayload() bool {
+	if !w.hasData {
+		return true
 	}
+	switch t := w.data.(type) {
+	case []byte:
+		w.payload = t
+	case string:
+		w.payload = []byte(t)
+	case map[string]any, []any:
+		b, err := json.MarshalIndent(w.data, "", "  ")
+		if err != nil {
+			return w.fail(circulation.ValueCodeInvalid, w.details(circulation.ValueReasonInvalidPayload), "payload_update marshal failed")
+		}
+		w.payload = b
+	default:
+		d := w.details(circulation.ValueReasonInvalidPayload)
+		d[circulation.KeyPayloadType] = fmt.Sprintf("%T", w.data)
+		return w.fail(circulation.ValueCodeInvalid, d, "payload_update must be bytes, string, object, or array")
+	}
+	inlineLimit := w.l.matterInlineLimit()
+	if int64(len(w.payload)) > inlineLimit {
+		return w.fail(circulation.ValueCodeRefused,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonPayloadTooLarge, circulation.KeySize: len(w.payload), "max_inline_bytes": inlineLimit},
+			"inline substance exceeds the configured limit; use http_data=true")
+	}
+	return !w.l.refuseWhenByteBudgetExceeded(w.in, int64(len(w.payload)))
+}
 
-	// Ensure matter root exists (flat layout: shared by all matter ids).
-	mRoot := filepath.Join(l.frame.ContextDir, matterDirName)
-	if err := os.MkdirAll(mRoot, 0o755); err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonFilesystemError, circulation.KeyMatterID: matterID},
-			fmt.Sprintf("failed to ensure matter dir: %v", err)))
-		return
+// prepareStaging ensures the Matter directory, refuses a recovery-pending
+// Matter, names the staged files and records the substance state.
+func (w *matterWrite) prepareStaging() bool {
+	l := w.l
+	// Flat layout: the matter root is shared by all matter ids.
+	w.root = filepath.Join(l.frame.ContextDir, matterDirName)
+	if err := os.MkdirAll(w.root, 0o755); err != nil {
+		return w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonFilesystemError),
+			fmt.Sprintf("failed to ensure matter dir: %v", err))
 	}
-	if pending, pendingErr := pendingMatterTransaction(mRoot, matterID); pendingErr != nil || pending {
-		details := map[string]any{circulation.KeyReason: circulation.ValueReasonRecoveryPending, circulation.KeyMatterID: matterID}
+	if pending, pendingErr := pendingMatterTransaction(w.root, w.matterID); pendingErr != nil || pending {
+		d := w.details(circulation.ValueReasonRecoveryPending)
 		if pendingErr != nil {
-			details[circulation.KeyErrorText] = pendingErr.Error()
+			d[circulation.KeyErrorText] = pendingErr.Error()
 		}
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, details, "matter has a recovery-pending transaction; restart is required"))
-		return
+		return w.fail(circulation.ValueCodeInternal, d, "matter has a recovery-pending transaction; restart is required")
 	}
+	// The payload extension comes from the post-patch document, so a
+	// functional.format change applied in this same write takes effect at once.
+	_, w.subExt = briqueSubstanceSpec(w.next)
+	w.finalPayload = filepath.Join(w.root, w.matterID+"."+w.subExt)
+	w.tmpPayload = w.finalPayload + tmpSuffix
+	w.finalMatter = filepath.Join(w.root, w.matterID+matterDescriptorSuffix)
+	w.tmpMatter = w.finalMatter + tmpSuffix
 
-	// Resolve payload extension from the post-patch document, so a functional.format
-	// change applied in this same write takes effect immediately for the filename.
-	_, subExt := briqueSubstanceSpec(newMatterObj)
-
-	finalPayload := filepath.Join(mRoot, matterID+"."+subExt)
-	tmpPayload := finalPayload + tmpSuffix
-	finalMatter := filepath.Join(mRoot, matterID+matterDescriptorSuffix)
-	tmpMatter := filepath.Join(mRoot, matterID+matterDescriptorSuffix+tmpSuffix)
-
-	framing, err := matterSubstanceFraming(newMatterObj)
+	framing, err := matterSubstanceFraming(w.next)
 	if err != nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPayload, circulation.KeyMatterID: matterID, circulation.KeyErrorText: err.Error()},
-			"invalid substance framing"))
-		return
+		return w.fail(circulation.ValueCodeInvalid, w.detailsWithError(circulation.ValueReasonInvalidPayload, err), "invalid substance framing")
 	}
-	if mode == circulation.ValueModeBrique && !openHTTP {
+	if w.mode == circulation.ValueModeBrique && !w.openHTTP {
 		var state substanceState
-		if hasDataUpdate {
-			state, err = stateForPayload(payloadBytes, framing)
+		if w.hasData {
+			state, err = stateForPayload(w.payload, framing)
 		} else {
-			state, err = stateForPayloadFile(finalPayload, framing)
+			state, err = stateForPayloadFile(w.finalPayload, framing)
 		}
 		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonInvalidPayload, circulation.KeyMatterID: matterID, circulation.KeyErrorText: err.Error()},
-				"invalid line-framed substance"))
-			return
+			return w.fail(circulation.ValueCodeInvalid, w.detailsWithError(circulation.ValueReasonInvalidPayload, err), "invalid line-framed substance")
 		}
-		setMatterSubstanceState(newMatterObj, state)
+		setMatterSubstanceState(w.next, state)
 	}
+	return true
+}
 
-	//any successful write bumps rev (metadata OR payload).
-	// Also: HTTP finalize expects matter.json<tmpSuffix> to exist (even for payload-only writes),
-	// because rev must be committed in matter.json as part of the control-plane boundary.
-	stageMatterJSON := hasMeaningPatch || hasFunctionalPatch || hasBriquePatch || hasSemanticPatch || hasDataUpdate || openHTTP
-
-	// We must stamp a rev into matter.json *before* commit (it is part of the boundary).
-	// If the commit fails, we don't expose the rev. After successful commit(s), we return it.
-	var stagedRev int64
-	var stagedMatterBytes []byte
-	if stageMatterJSON {
-		stagedRev, err = nextRevision(revisionFloor)
-		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{
-					circulation.KeyReason:    circulation.ValueReasonAlgoFailure,
-					circulation.KeyMatterID:  matterID,
-					circulation.KeyErrorText: err.Error(),
-				},
-				"failed to generate a strictly increasing revision"))
-			return
-		}
-		setBriqueRev(newMatterObj, stagedRev)
-		b, err := json.MarshalIndent(newMatterObj, "", "  ")
-		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonJSONInvalid, circulation.KeyMatterID: matterID},
-				"failed to marshal updated matter.json"))
-			return
-		}
-		stagedMatterBytes = b
-		if !openHTTP {
-			if err := os.WriteFile(tmpMatter, b, 0o644); err != nil {
-				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-					map[string]any{circulation.KeyReason: circulation.ValueReasonFilesystemError, circulation.KeyMatterID: matterID},
-					fmt.Sprintf("failed to write matter.json%s: %v", tmpSuffix, err)))
-				return
-			}
+// stageDescriptor stamps the next revision into the descriptor before the
+// commit (the revision is part of the commit boundary: a failed commit does not
+// expose it). An inline write stages the descriptor file; an upload hands the
+// bytes to its lease.
+func (w *matterWrite) stageDescriptor() bool {
+	rev, err := nextRevision(w.revisionFloor)
+	if err != nil {
+		return w.fail(circulation.ValueCodeInternal, w.detailsWithError(circulation.ValueReasonAlgoFailure, err),
+			"failed to generate a strictly increasing revision")
+	}
+	w.stagedRev = rev
+	setBriqueRev(w.next, rev)
+	b, err := json.MarshalIndent(w.next, "", "  ")
+	if err != nil {
+		return w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonJSONInvalid), "failed to marshal updated matter.json")
+	}
+	w.stagedBytes = b
+	if !w.openHTTP {
+		if err := os.WriteFile(w.tmpMatter, b, 0o644); err != nil {
+			return w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonFilesystemError),
+				fmt.Sprintf("failed to write matter.json%s: %v", tmpSuffix, err))
 		}
 	}
+	return true
+}
 
-	// --- HTTP upload path (brique-mode only) ---
-	// Contract:
-	// - the upload uses lease-unique temporary files without holding a matter handler or lock.
-	// - finalizeWriteLeaseAfterUpload takes the per-matter lock, rechecks the bound revision,
-	//   then commits payload and descriptor.
-	if openHTTP {
-		if l.subHTTP == nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure, circulation.KeyMatterID: matterID},
-				"substance http getter not available"))
+// briqueSection returns the brique section of the new descriptor, created when
+// absent (the catalogue projection is always a map).
+func (w *matterWrite) briqueSection() map[string]any {
+	section, _ := w.next[circulation.KeyBrique].(map[string]any)
+	if section == nil {
+		section = map[string]any{}
+		w.next[circulation.KeyBrique] = section
+	}
+	return section
+}
+
+func (w *matterWrite) sourceIntentionID() string {
+	if w.in.Correlation != nil {
+		return w.in.Correlation.RootIntentionID
+	}
+	return ""
+}
+
+// openUploadLease answers an upload request (brique mode only) with a write
+// lease. The upload uses lease-unique temporary files without holding a Matter
+// handler or lock; finalizeWriteLeaseAfterUpload takes the per-Matter lock,
+// rechecks the revision bound here, then commits payload and descriptor.
+func (w *matterWrite) openUploadLease() {
+	l := w.l
+	if l.subHTTP == nil {
+		w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonAlgoFailure), "substance http getter not available")
+		return
+	}
+	h, err := l.subHTTP.OpenWriteLeaseFor(l, l.frame.ContextDir, w.matterID, w.subExt,
+		w.currentRev, // the deferred commit is bound to the exact revision observed under the lock
+		w.sourceIntentionID(), w.briqueSection(), w.stagedBytes, 0, w.expectedSHA256)
+	if err != nil {
+		d := w.details(circulation.ValueReasonIOFailure)
+		d[circulation.KeyError] = err.Error()
+		w.fail(circulation.ValueCodeInternal, d, "failed to open write lease")
+		return
+	}
+	if failure := l.bindLeaseToCallerResult(h.RID, w.in, "write"); failure != leaseBindOK {
+		if failure == leaseBindQuota {
+			w.fail(circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonQuotaReached}, "lease quota reached")
 			return
 		}
+		w.fail(circulation.ValueCodeUnavailable,
+			circulation.ReasonDetails(circulation.ValueReasonLeaseUnbound, circulation.ValueOutcomeNotRun), "lease authorization unavailable")
+		return
+	}
+	l.emitResponseOK(w.in, map[string]any{
+		circulation.KeyOK:       true,
+		circulation.KeyMatterID: w.matterID,
+		circulation.KeyHTTPData: h,
+	})
+}
 
-		// Bind the deferred commit to the exact revision observed under the lock.
-		expectedRev := currentRev
-
-		synAny, exists := newMatterObj[circulation.KeyBrique]
-		synMap, _ := synAny.(map[string]any)
-		if !exists || synMap == nil {
-			synMap = map[string]any{}
-			newMatterObj[circulation.KeyBrique] = synMap
+// commitInline stages the payload, then commits payload and descriptor through
+// the recoverable per-Matter transaction journal: an interrupted multi-file
+// replacement is rolled forward when the Matter loop starts again.
+func (w *matterWrite) commitInline() {
+	l := w.l
+	if w.hasData {
+		if err := os.WriteFile(w.tmpPayload, w.payload, 0o644); err != nil {
+			w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonFilesystemError),
+				fmt.Sprintf("failed to write payload tmp: %v", err))
+			return
 		}
-		sourceIntentionID := ""
-		if in.Correlation != nil {
-			sourceIntentionID = in.Correlation.RootIntentionID
-		}
-
-		h, err := l.subHTTP.OpenWriteLeaseFor(
-			l,
-			l.frame.ContextDir,
-			matterID,
-			subExt,
-			expectedRev,
-			sourceIntentionID,
-			synMap,
-			stagedMatterBytes,
-			0,
-			expectedSHA256,
-		)
+	}
+	sourceIntentionID := w.sourceIntentionID()
+	var eventMarker *matterEventMarker
+	if w.mode == circulation.ValueModeBrique {
+		var err error
+		eventMarker, err = l.prepareMatterEventMarker(w.matterID, w.stagedRev, false, matterWrittenEventParams(w.matterID, w.stagedRev, sourceIntentionID))
 		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{
-					circulation.KeyReason:   circulation.ValueReasonIOFailure,
-					circulation.KeyError:    err.Error(),
-					circulation.KeyMatterID: matterID,
-				},
-				"failed to open write lease"))
+			w.fail(circulation.ValueCodeInternal,
+				map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()}, "failed to stage durable matter event")
 			return
 		}
-
-		if failure := l.bindLeaseToCallerResult(h.RID, in, "write"); failure != leaseBindOK {
-			if failure == leaseBindQuota {
-				l.emitResponseError(errorResp(in, circulation.ValueCodeRefused,
-					map[string]any{circulation.KeyReason: circulation.ValueReasonQuotaReached}, "lease quota reached"))
-				return
-			}
-			l.emitResponseError(errorResp(in, circulation.ValueCodeUnauthorized,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure}, "lease authorization unavailable"))
-			return
+	}
+	steps := make([]matterTransactionStep, 0, 2)
+	if w.hasData {
+		steps = append(steps, matterTransactionStep{Temporary: filepath.Base(w.tmpPayload), Final: filepath.Base(w.finalPayload)})
+	}
+	steps = append(steps, matterTransactionStep{Temporary: filepath.Base(w.tmpMatter), Final: filepath.Base(w.finalMatter)})
+	if err := commitMatterTransaction(w.root, w.matterID, circulation.ValueOpWrite, steps); err != nil {
+		if _, journalErr := os.Stat(matterTransactionPath(w.root, w.matterID)); os.IsNotExist(journalErr) {
+			l.abandonMatterEventMarker(eventMarker)
 		}
-		l.emitResponseOK(in, map[string]any{
-			circulation.KeyOK:       true,
-			circulation.KeyMatterID: matterID,
-			circulation.KeyHTTPData: h,
-		})
+		w.fail(circulation.ValueCodeInternal, w.details(circulation.ValueReasonFilesystemError),
+			fmt.Sprintf("failed to commit matter transaction: %v", err))
 		return
 	}
 
-	// --- Inline write path (no HTTP) ---
-	// Stage payload and descriptor, then commit them through the recoverable
-	// per-Matter transaction journal. An interrupted multi-file replacement is
-	// deterministically rolled forward when the Matter loop starts again.
-	if hasDataUpdate {
-		if err := os.WriteFile(tmpPayload, payloadBytes, 0o644); err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonFilesystemError, circulation.KeyMatterID: matterID},
-				fmt.Sprintf("failed to write payload tmp: %v", err)))
-			return
-		}
-	}
-	sourceIntentionID := ""
-	if in.Correlation != nil {
-		sourceIntentionID = in.Correlation.RootIntentionID
-	}
-	var eventMarker *matterEventMarker
-	if mode == circulation.ValueModeBrique {
-		eventMarker, err = l.prepareMatterEventMarker(matterID, stagedRev, false, matterWrittenEventParams(matterID, stagedRev, sourceIntentionID))
-		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()}, "failed to stage durable matter event"))
-			return
-		}
-	}
-	if !stageMatterJSON {
-		// If we staged tmpMatter only because openHTTP (but openHTTP=false here), remove it.
-		_ = os.Remove(tmpMatter)
-	} else {
-		steps := make([]matterTransactionStep, 0, 2)
-		if hasDataUpdate {
-			steps = append(steps, matterTransactionStep{Temporary: filepath.Base(tmpPayload), Final: filepath.Base(finalPayload)})
-		}
-		steps = append(steps, matterTransactionStep{Temporary: filepath.Base(tmpMatter), Final: filepath.Base(finalMatter)})
-		if err := commitMatterTransaction(mRoot, matterID, circulation.ValueOpWrite, steps); err != nil {
-			if _, journalErr := os.Stat(matterTransactionPath(mRoot, matterID)); os.IsNotExist(journalErr) {
-				l.abandonMatterEventMarker(eventMarker)
-			}
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonFilesystemError, circulation.KeyMatterID: matterID},
-				fmt.Sprintf("failed to commit matter transaction: %v", err)))
-			return
-		}
-	}
-
-	// After successful commits, the rev we return must be the one actually staged into matter.json.
-	newRev := stagedRev
-	if stageMatterJSON && newRev == 0 {
-		// Should not happen, but avoid returning 0.
-		newRev = shared.AnyToInt64(entry.Brique[circulation.KeyRevision])
-	}
-
-	// update catalog projection + persist.
-	synAny, ok := newMatterObj[circulation.KeyBrique]
-	synMap, _ := synAny.(map[string]any)
-	if !ok || synMap == nil {
-		// invariant runtime : catalog.Brique est toujours un map
-		synMap = map[string]any{}
-		newMatterObj[circulation.KeyBrique] = synMap
-	}
-
-	l.catalogSetMatter(matterID, CatalogEntry{Brique: synMap})
-
-	l.emitResponseOK(in, map[string]any{
+	l.catalogSetMatter(w.matterID, CatalogEntry{Brique: w.briqueSection()})
+	l.emitResponseOK(w.in, map[string]any{
 		circulation.KeyOK:       true,
-		circulation.KeyMatterID: matterID,
-		circulation.KeyRevision: newRev,
+		circulation.KeyMatterID: w.matterID,
+		circulation.KeyRevision: w.stagedRev,
 	})
-
-	// Notify subscribers (brique-mode only). Wrapper-mode notifications live in wrapper.
-	if mode == circulation.ValueModeBrique {
+	// Notify subscribers (brique mode only). Wrapper-mode notifications live in the wrapper.
+	if w.mode == circulation.ValueModeBrique {
 		_ = l.completeMatterEventMarker(eventMarker)
-		l.notifyBriqueMatterWritten(matterID, newRev, sourceIntentionID)
+		l.notifyBriqueMatterWritten(w.matterID, w.stagedRev, sourceIntentionID)
 	}
 }
 
@@ -1018,7 +962,7 @@ func (l *MatterLoop) capStructurePatch(msg circulation.Message) {
 			"failed to write structure tmp"))
 		return
 	}
-	if err := filesystem.AtomicReplace(tmp, path); err != nil {
+	if err := publishMatterFile(tmp, path); err != nil {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
 			map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()},
 			"failed to commit structure file"))

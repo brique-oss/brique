@@ -101,7 +101,7 @@
                 {
                   "then": {
                     "invoke": {
-                      "@capacity": "/root/agentic/test/infer.fake",
+                      "@capacity": "/root/atelier/validation_agentic/scenarios/infer.fake",
                       "await_response": true,
                       "with": {
                         "request": "$input.request"
@@ -113,7 +113,7 @@
                 {
                   "then": {
                     "invoke": {
-                      "@capacity": "/root/agentic/test/infer.recorded",
+                      "@capacity": "/root/atelier/validation_agentic/scenarios/infer.recorded",
                       "await_response": true,
                       "with": {
                         "request": "$input.request"

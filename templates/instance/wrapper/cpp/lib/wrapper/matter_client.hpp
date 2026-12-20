@@ -135,6 +135,17 @@ inline std::string dump_lines(const std::vector<std::string>& lines) {
 }
 
 // The pause after a lost race, attempt number `attempt` (0 for the first): random up to a bound that doubles up to a cap.
+// Run step until it returns a value or all attempts report a revision conflict.
+template <class Step, class Pause>
+auto retry_on_conflict(long long attempts, Step step, Pause pause) -> decltype(step()) {
+    for (long long attempt = 0; attempt < attempts; ++attempt) {
+        auto result = step();
+        if (result) return result;
+        pause(attempt);
+    }
+    return {};
+}
+
 inline double guarded_write_pause_ms(int attempt, double random, long long base_ms, long long cap_ms) {
     double bound = static_cast<double>(base_ms);
     for (int i = 0; i < attempt && i < 30; ++i) bound *= 2;
@@ -299,7 +310,7 @@ public:
                 std::string* result = nullptr) {
         const long long attempts = setting_value("BRIQUE_CAS_ATTEMPTS");
         static thread_local std::mt19937_64 generator{std::random_device{}()};
-        for (long long attempt = 0; attempt < attempts; ++attempt) {
+        const auto updated = retry_on_conflict(attempts, [&]() -> std::optional<bool> {
             const MatterView view = read(matter_id);
             std::string computed;
             const std::optional<std::string> next = compute(view.content, computed);
@@ -310,11 +321,14 @@ public:
                 return true;
             } catch (const CallError& refused) {
                 if (!is_revision_mismatch(refused)) throw;
+                return std::nullopt;
             }
+        }, [&](long long attempt) {
             const double random = std::uniform_real_distribution<double>(0.0, 1.0)(generator);
             std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(guarded_write_pause_ms(
                 static_cast<int>(attempt), random, setting_value("BRIQUE_CAS_PAUSE_BASE_MS"), setting_value("BRIQUE_CAS_PAUSE_CAP_MS"))));
-        }
+        });
+        if (updated) return *updated;
         throw CallError("conflict", "revision conflicts on " + matter_id + " exhausted " + std::to_string(attempts) + " attempts",
                         "{\"reason\":\"concurrency_failure\",\"what\":" + json::quote(matter_id) + ",\"attempts\":" + std::to_string(attempts) + "}");
     }

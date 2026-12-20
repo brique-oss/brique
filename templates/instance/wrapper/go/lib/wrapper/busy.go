@@ -11,13 +11,9 @@ import (
 
 // A callee that is busy refuses BEFORE running the call (the Matter loop of the engine, the pending-work queue of a wrapper):
 // asking again is safe. A call that timed out is never asked again, it may have run. The rules are shared by the three runtimes
-// and fixed by vectors/busy_retry.json.
-
-const (
-	defaultBusyAttempts = 8    // attempts in all, the first included
-	defaultBusyBaseMs   = 20   // pause before the second attempt, doubled each time ...
-	defaultBusyCapMs    = 1000 // ... up to this, each pause multiplied by a random factor from 0.5 to 1.5
-)
+// and fixed by vectors/busy_retry.json. The budget is the BRIQUE_BUSY_* settings (settings.go): attempts in all, the first
+// included; pause before the second attempt, doubled each time up to the cap, each pause multiplied by a random factor
+// from 0.5 to 1.5.
 
 func isBusyResponse(resp *ResponseMsg) bool {
 	if resp == nil || resp.Status != StatusError || resp.Error == nil {

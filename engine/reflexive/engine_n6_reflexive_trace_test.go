@@ -134,8 +134,13 @@ func TestEngine_N6_REF_24_TraceInspectFollowsOneIntentionTimeline(t *testing.T) 
 		if resp.Status != circulation.ValueStatusOK {
 			return false
 		}
+		// Wait for what is checked below: the family enter and exit and the traced response, which is
+		// written after the exit and may lag behind it under load.
 		events := traceEventsFromResp(t, resp)
-		return len(events) >= 3
+		return len(events) >= 3 && eventHas(events, func(ev map[string]any) bool {
+			_, ok := ev[circulation.KeyResponseJSON]
+			return ok
+		})
 	}, "trace timeline for one intention")
 
 	events := traceEventsFromResp(t, resp)

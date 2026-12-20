@@ -77,17 +77,8 @@ dist/pulse/adapters/**
 
 validation/**
 
-# Generated dependency/build state may appear while template conformance tests
-# run. It is neither a template source nor stable enough to package.
-# vsce gives any inclusion pattern precedence over exclusions.
-templates/**/target/**
-templates/**/node_modules/**
-templates/**/.venv/**
-templates/**/venv/**
-templates/**/__pycache__/**
-templates/**/.pytest_cache/**
-templates/**/.mypy_cache/**
-templates/**/.ruff_cache/**
+# Instance creation belongs to the Launcher, which packages its own template.
+templates/**
 
 # Ni le launcher ni le code source Go ne font partie de l'extension VS Code :
 # le launcher se construit depuis le dépôt (npm run setup), et ses paquets runtime pèsent des centaines de Mo.
@@ -103,8 +94,16 @@ go.mod
 go.sum
 components.json
 tailwind.config.ts
-/brique-browser-host
-/brique-launcher
+# vsce does not anchor patterns that start with "/": name the root binaries without it.
+brique
+brique.exe
+brique-sec
+brique-sec.exe
+brique-browser-host
+brique-launcher
+# Linux binaries carried by the Launcher for deployments and the review workspace.
+bin/linux-*/**
+review/**
 bin/brique-launcher
 bin/brique-launcher.exe
 bin/brique-launcher.png

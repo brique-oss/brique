@@ -22,6 +22,7 @@ import {
   type Response,
 } from "../circulation/index.js";
 import { createIntentionId } from "../circulation/intention.js";
+import { awaitResponse } from "./awaitResponse.js";
 
 import type { TransportConnectionState, Unsubscribe } from "../transport/Transport.js";
 import { TransportManager } from "../transport/TransportManager.js";
@@ -135,6 +136,26 @@ export class PulseRuntime {
 
     this.subscribeToConfiguredTransport();
     this.watchConnection();
+    this.keepShownFlows();
+  }
+
+  /**
+   * I-07: finished flows are cleaned after a delay, but the flow a UI path
+   * shows stays while the path shows it; the flow it replaces is let go.
+   */
+  private keepShownFlows(): void {
+    const shown = new Map<UIPath, IntentionId>();
+    this.transportSubscriptions.push(this.projection.paths.subscribe((path, intentionId) => {
+      const previous = shown.get(path);
+      if (previous === intentionId) return;
+      if (intentionId) {
+        this.flows.pin(intentionId);
+        shown.set(path, intentionId);
+      } else {
+        shown.delete(path);
+      }
+      if (previous) this.flows.unpin(previous);
+    }));
   }
 
   /**
@@ -299,7 +320,7 @@ export class PulseRuntime {
         if (result.ok === true) {
           resolve(result);
         } else {
-          reject(new Error(typeof result.reason === "string" ? result.reason : "Intention file action refused"));
+          reject(intentionFileRefusal(result.reason));
         }
       });
       try {
@@ -345,68 +366,21 @@ export class PulseRuntime {
       ].join(" ")
     );
 
-    return new Promise<Response>((resolve, reject) => {
-      let settled = false;
-      let timeout: ReturnType<typeof setTimeout> | null = null;
-
-      const onLoss = (err: Error) => settle(() => reject(err));
-
-      const cleanup = () => {
-        this.inFlight.delete(onLoss);
-        unsubscribe();
-        if (timeout) {
-          clearTimeout(timeout);
-          timeout = null;
-        }
-      };
-
-      const settle = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        fn();
-      };
-
-      const armTimeout = () => {
-        if (timeout) clearTimeout(timeout);
-        timeout = setTimeout(() => {
-          settle(() => {
-            reject(new Error(`Timed out waiting for response: ${intentionId}`));
-          });
-        }, this.responseTimeoutMs);
-      };
-
-      const unsubscribe = this.subscribeToIntention(intentionId, (msg) => {
-        if (!isResponseMessage(msg)) return;
-
-        // An intermediate "running" response marks a long-running capacity
-        // still in progress: stay subscribed for the eventual final
-        // response, and push the timeout budget back out — only silence
-        // beyond responseTimeoutMs should ever reject this promise.
-        if (msg.response.status === "running") {
-          armTimeout();
-          return;
-        }
-
-        settle(() => {
-          resolve(msg.response);
-        });
-      });
-
-      armTimeout();
-
-      this.transports.get(this.transportName).send(message).then(() => {
-        if (settled) return;
+    return awaitResponse<Response>({
+      subscribe: (onMessage) => this.subscribeToIntention(intentionId, onMessage),
+      send: () => this.transports.get(this.transportName).send(message),
+      extract: (msg) => (isResponseMessage(msg as CirculationMessage) ? (msg as { response: Response }).response : undefined),
+      isRunning: (response) => response.status === "running",
+      timeoutMs: this.responseTimeoutMs,
+      timeoutError: () => new Error(`Timed out waiting for response: ${intentionId}`),
+      afterSend: (fail) => {
         if (this.closed) {
-          settle(() => reject(runtimeClosedError()));
+          fail(runtimeClosedError());
           return;
         }
-        this.inFlight.add(onLoss);
-      }).catch((err) => {
-        settle(() => {
-          reject(err);
-        });
-      });
+        this.inFlight.add(fail);
+        return () => { this.inFlight.delete(fail); };
+      },
     });
   }
 
@@ -496,6 +470,11 @@ export class PulseRuntime {
     return () => {};
   }
 
+  /** Opens the transport again now; after "replaced" this takes the route back from the other window. */
+  reconnect(): void {
+    this.transports.get(this.transportName).reconnect?.();
+  }
+
   subscribeToDisplayMode(callback: (mode: DisplayMode) => void): () => void {
     return this.projection.subscribeToDisplayMode(callback);
   }
@@ -556,6 +535,16 @@ function normalizeCorrelation(
 function connectionLostError(): Error {
   const err = new Error("Connection lost before the response") as Error & { code?: string };
   err.code = "connection_lost";
+  return err;
+}
+
+/** The engine's refusal of an intention file action: `code` is "refused" and `reason` the engine's typed reason
+ * (replay_quota, authentication_failed…), for the caller to decide on (review X3-14). */
+function intentionFileRefusal(reason: unknown): Error {
+  const typed = typeof reason === "string" && reason !== "" ? reason : "refused";
+  const err = new Error(typed === "refused" ? "Intention file action refused" : typed) as Error & { code?: string; reason?: string };
+  err.code = "refused";
+  err.reason = typed;
   return err;
 }
 

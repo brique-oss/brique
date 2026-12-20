@@ -36,6 +36,8 @@ const (
 	deliveryUnavailable
 	deliveryStopped
 	deliveryInvalid
+	// deliveryBusy: the queue of the destination stayed full for the whole wait (review X3-02).
+	deliveryBusy
 )
 
 type deliveryResult struct {
@@ -54,6 +56,8 @@ func (s deliveryStatus) String() string {
 		return "stopped"
 	case deliveryInvalid:
 		return "invalid"
+	case deliveryBusy:
+		return "busy"
 	default:
 		return "unknown"
 	}
@@ -61,6 +65,19 @@ func (s deliveryStatus) String() string {
 
 func (r deliveryResult) accepted() bool {
 	return r.Status == deliveryAccepted
+}
+
+// reason is what the sender is told of a failed delivery. Nothing of the message reached its destination, so its
+// outcome is not_run (review X3-01): no room (busy), Communication stopping, or a destination that cannot take it.
+func (r deliveryResult) reason() string {
+	switch r.Status {
+	case deliveryBusy:
+		return circulation.ValueReasonBusy
+	case deliveryStopped:
+		return circulation.ValueReasonContextStopped
+	default:
+		return circulation.ValueReasonContextUnreachable
+	}
 }
 
 func newDeliveryResult(status deliveryStatus, target string, err error) deliveryResult {
@@ -167,8 +184,8 @@ func (l *CommLoop) failExternalDispatch(request junction.Delivery, msg circulati
 	if result.Err != nil {
 		detail = result.Err.Error()
 	}
-	l.sendToTrace(msg, circulation.ValueTraceCommReject, circulation.ValueReasonContextUnreachable, detail)
-	l.rejectAdmittedExternal(request, msg, externalDestinationUnavailable)
+	l.sendToTrace(msg, circulation.ValueTraceCommReject, result.reason(), detail)
+	l.rejectAdmittedExternal(request, msg, externalDestinationUnavailable, circulation.ReasonDetails(result.reason(), circulation.ValueOutcomeNotRun))
 }
 
 // failDelivery reports a message that could not be delivered. When it is a request that an admitted external

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,13 +33,16 @@ type createInstanceJob struct {
 }
 
 type createInstanceResult struct {
-	Alias        string             `json:"alias"`
-	Root         string             `json:"root"`
-	Authority    MCPAuthorityResult `json:"mcp_authority"`
-	PythonReady  bool               `json:"python_ready"`
-	WrapperReady bool               `json:"wrappers_ready"`
-	Publication  string             `json:"publication"`
-	Warnings     []string           `json:"warnings,omitempty"`
+	Alias             string             `json:"alias"`
+	Root              string             `json:"root"`
+	Authority         MCPAuthorityResult `json:"mcp_authority"`
+	EnvironmentsReady bool               `json:"environments_ready"`
+	WrapperReady      bool               `json:"wrappers_ready"`
+	Publication       string             `json:"publication"`
+	Warnings          []string           `json:"warnings,omitempty"`
+	// PolicyNotes are the warnings of the access policy compiler for the new instance: what it grants that amounts to
+	// running code or calling widely (engine/SECURITY.md §1.4). They describe the template's choices, not a failure.
+	PolicyNotes []string `json:"policy_notes,omitempty"`
 }
 
 func (ui *WebUI) createInstance(r *http.Request) (any, int, error) {
@@ -75,7 +79,7 @@ func (ui *WebUI) createInstance(r *http.Request) (any, int, error) {
 	ui.creationMu.Lock()
 	defer ui.creationMu.Unlock()
 	if ui.creationJob.Running {
-		return nil, http.StatusConflict, fmt.Errorf("creation of %q is already in progress", ui.creationJob.Alias)
+		return nil, http.StatusConflict, inProgress(fmt.Sprintf("creation of %q is already in progress", ui.creationJob.Alias))
 	}
 	if err := ui.workspaceContext.Err(); err != nil {
 		return nil, http.StatusServiceUnavailable, err
@@ -151,7 +155,31 @@ func (ui *WebUI) runInstanceCreation(options CreateInstanceOptions) {
 		return
 	}
 	result.Alias, result.Root = instance.Alias, instance.RootPath
+	result.PolicyNotes = policyNotes(ui.workspaceContext, options.SecurityBinary, instance.RootPath)
 	ui.creationJob.Result = &result
+}
+
+// policyNotes asks brique-sec, without changing anything, what the compiler warns about in the instance's access
+// source. Nothing is returned when it cannot tell: the notes inform, they never block a creation.
+func policyNotes(ctx context.Context, securityBinary, root string) []string {
+	if securityBinary == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, securityBinary, "--root", root, "compile")
+	var output bytes.Buffer
+	command.Stdout = &output
+	if err := command.Run(); err != nil {
+		return nil
+	}
+	var notes []string
+	for _, line := range strings.Split(output.String(), "\n") {
+		if note, ok := strings.CutPrefix(strings.TrimSpace(line), "warning: "); ok && note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return notes
 }
 
 func (ui *WebUI) firstPublication(ctx context.Context, options CreateInstanceOptions, root string) (PublicationRecord, error) {
@@ -179,11 +207,11 @@ func prepareNewInstance(ctx context.Context, securityBinary, root string,
 		result.Warnings = append(result.Warnings, err.Error()+". See root/mcp/document/mcp_operations.md §4 to finish by hand.")
 	}
 	progress("environments", "", 0, 0)
-	pythonWarnings := preparePythonEnvironments(ctx, filepath.Dir(root), func(name string, index, total int) {
+	environmentWarnings := prepareEnvironments(ctx, filepath.Dir(root), func(name string, index, total int) {
 		progress("environments", name, index, total)
 	})
-	result.PythonReady = len(pythonWarnings) == 0
-	result.Warnings = append(result.Warnings, pythonWarnings...)
+	result.EnvironmentsReady = len(environmentWarnings) == 0
+	result.Warnings = append(result.Warnings, environmentWarnings...)
 	progress("wrappers", "", 0, 0)
 	wrapperWarnings := prepareLocalWrappers(ctx, root, func(name string, index, total int) {
 		progress("wrappers", name, index, total)

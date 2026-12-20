@@ -4,9 +4,13 @@ bin/
 *.DS_Store
 *.jsonl
 *.bin
-validation/
+/validation/
 *.vsix
-runtime/
+/runtime/
 target/
 /cmd/brique-sec/brique-sec
-brique-launcher
+# Binaries built at the root or in their command directory; the command sources stay tracked.
+/brique-launcher
+/cmd/brique-launcher/brique-launcher
+# The code review workspace is kept out of Git.
+/review/

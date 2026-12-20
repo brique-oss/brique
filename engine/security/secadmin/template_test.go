@@ -19,6 +19,7 @@ package secadmin
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -27,6 +28,81 @@ import (
 )
 
 const templateSecurityDir = "../../../templates/instance/security"
+
+// Test the policy shipped with the instance template using the same evaluator
+// as brique-sec simulate, before an instance is provisioned.
+func TestInstanceTemplateMCPPolicy(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(templateSecurityDir, "access.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := policysrc.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policysrc.Validate(src); err != nil {
+		t.Fatal(err)
+	}
+
+	type policyCase struct {
+		principal, verb, target string
+		allowed                 bool
+	}
+	cases := []policyCase{
+		{"local.mcp_reader", "call", "/root/llm/capacity/infer", true},
+		{"local.mcp_remote", "call", "/root/mcp/client/capacity/call", false},
+		{"local.mcp_remote", "call", "/root/mcp/client/capacity/status", false},
+		{"local.mcp_remote", "call", "/root/llm/capacity/infer", true},
+		{"local.mcp_remote", "write", "/root/agentic/matter/x", false},
+		{"local.mcp_reader", "call", "/root/mcp/capacity/brique.intention", true},
+		{"local.ui", "call", "/root/agentic/runtime/capacity/pilot.activate", true},
+		{"local.ui", "define", "/root/mcp/client/capacity/call", false},
+		{"local.ui", "define", "/root/agentic/runtime/capacity/pilot.activate", true},
+		{"local.ui", "control", "/root/mcp/client", false},
+		{"local.ui", "control", "/root/agentic", true},
+		{"local.ui", "write", "/root/mcp/client/matter/x", false},
+		{"local.ui", "read", "/root/mcp/client/capacity/call", true},
+		{"local.mcp_reader", "call", "/ROOT/MCP/Client/capacity/CALL", false},
+		{"local.ui", "write", "/root/mcp/client/matter/Commande_CMD-1042", false},
+	}
+	for _, capacity := range []string{"call", "tools", "status"} {
+		target := "/root/mcp/client/capacity/" + capacity
+		cases = append(cases,
+			policyCase{"local.mcp_reader", "call", target, false},
+			policyCase{"local.ui", "call", target, false},
+			policyCase{"local.agentic_core_python", "call", target, true},
+			policyCase{"local.agentic_core_rust", "call", target, true},
+		)
+	}
+	for _, principal := range []string{"local.agentic_core_python", "local.agentic_core_rust"} {
+		cases = append(cases,
+			policyCase{principal, "call", "/root/llm/capacity/infer", true},
+			policyCase{principal, "call", "/root/agentic/mailbox/capacity/mailbox.send", true},
+			policyCase{principal, "write", "/root/agentic/matter/x", true},
+			policyCase{principal, "define", "/root/agentic/capacity/x", false},
+			policyCase{principal, "write", "/root/agentic/matter/Commande_CMD-1042", true},
+		)
+	}
+	for _, principal := range []string{"local.llm_core_rust", "local.llm_core_python"} {
+		cases = append(cases,
+			policyCase{principal, "read", "/root/llm/matter/model_configuration", true},
+			policyCase{principal, "call", "/root/llm/capacity/infer", true},
+			policyCase{principal, "call", "/root/mcp/client/capacity/call", false},
+			policyCase{principal, "write", "/root/llm/matter/model_configuration", false},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.principal+"/"+tc.verb+tc.target, func(t *testing.T) {
+			decision, err := SimulateSourceAs(src, tc.principal, "", tc.verb, tc.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decision.Allowed != tc.allowed {
+				t.Errorf("decision = %+v, want allowed=%v", decision, tc.allowed)
+			}
+		})
+	}
+}
 
 // The template carries local profiles under a reserved name. Init names the
 // instance and signs those rights with its own keys.
@@ -45,9 +121,15 @@ func TestTheInstanceTemplateInitializesWithItsLocalPolicy(t *testing.T) {
 	if src.InstanceID != hostdir.TemplateInstanceID || len(src.Peers) != 0 || len(src.Secrets) != 0 {
 		t.Fatalf("the template source is %+v", src)
 	}
-	for _, name := range []string{"local.ui", "local.mcp_reader", "local.mcp_remote", "local.agentic_core_rust", "local.llm_core_rust"} {
+	for _, name := range []string{"local.ui", "local.mcp_reader", "local.mcp_remote", "local.agentic_core_rust", "local.agentic_core_python", "local.llm_core_rust", "local.llm_core_python"} {
 		if principal := src.Principals[name]; principal == nil || principal.Kind != "local" || len(principal.Grants) == 0 {
 			t.Fatalf("template is missing local policy for %s", name)
+		}
+	}
+	// The Python and Rust cores are interchangeable: a capacity moved from one to the other keeps the same doors.
+	for python, rust := range map[string]string{"local.agentic_core_python": "local.agentic_core_rust", "local.llm_core_python": "local.llm_core_rust"} {
+		if !reflect.DeepEqual(src.Principals[python], src.Principals[rust]) {
+			t.Fatalf("%s and %s have different policies", python, rust)
 		}
 	}
 

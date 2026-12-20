@@ -17,12 +17,12 @@
 import { useCallback, useMemo, useState } from "react";
 import { useBriqueSubstrate } from "../../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../../Brique_Substrate/capability/index.js";
-import type { StructureNode } from "../../../Brique_Substrate/capability/typed.js";
+import { COMPLETE_HIERARCHY_READ, INCOMPLETE_SUBTREE_NOTICE, subtreeContexts } from "../subtreeContexts.js";
 
 type RebuildState =
   | { kind: "idle" }
   | { kind: "running" }
-  | { kind: "done"; updatedCount: number; durationMs: number }
+  | { kind: "done"; updatedCount: number; durationMs: number; notice?: string }
   | { kind: "error"; message: string };
 
 export type SemanticFieldSectionProps = {
@@ -38,7 +38,7 @@ export function SemanticFieldSection({ selectedContext }: SemanticFieldSectionPr
 
   const canRebuild = !!selectedContext && state.kind !== "running";
 
-  const runUpdate = useCallback(async (contexts: string[]) => {
+  const runUpdate = useCallback(async (contexts: string[], notice?: string) => {
     setState({ kind: "running" });
     try {
       const result = await capabilityClient.meaning.update("/root", { context: contexts });
@@ -50,6 +50,7 @@ export function SemanticFieldSection({ selectedContext }: SemanticFieldSectionPr
         kind: "done",
         updatedCount: result.payload.updated_elements_count,
         durationMs: result.payload.duration_ms,
+        notice,
       });
     } catch (err) {
       setState({ kind: "error", message: err instanceof Error ? err.message : "meaning.update failed" });
@@ -65,22 +66,14 @@ export function SemanticFieldSection({ selectedContext }: SemanticFieldSectionPr
     if (!selectedContext) return;
     setState({ kind: "running" });
     try {
-      // Collect all context IDs in the subtree via read.structure (depth 8)
-      const structResult = await capabilityClient.read.structure(selectedContext, { depth: 8 });
-      const contexts: string[] = [selectedContext];
-      if (structResult.ok && structResult.payload?.root) {
-        function collectContexts(node: StructureNode, parentPath: string) {
-          for (const child of node.children ?? []) {
-            if (child.kind === "context" && child.name) {
-              const childPath = `${parentPath}/${child.name}`;
-              contexts.push(childPath);
-              collectContexts(child, childPath);
-            }
-          }
-        }
-        collectContexts(structResult.payload.root, selectedContext);
+      // The whole context hierarchy under the selection (I-05).
+      const structResult = await capabilityClient.read.structure(selectedContext, COMPLETE_HIERARCHY_READ);
+      if (!structResult.ok || !structResult.payload) {
+        setState({ kind: "error", message: structResult.error?.message ?? "the subtree could not be read" });
+        return;
       }
-      await runUpdate(contexts);
+      const subtree = subtreeContexts(structResult.payload, selectedContext);
+      await runUpdate([selectedContext, ...subtree.contexts], subtree.incomplete ? INCOMPLETE_SUBTREE_NOTICE : undefined);
     } catch (err) {
       setState({ kind: "error", message: err instanceof Error ? err.message : "meaning.update tree failed" });
     }
@@ -127,6 +120,7 @@ export function SemanticFieldSection({ selectedContext }: SemanticFieldSectionPr
         <p style={styles.success}>
           {state.updatedCount} element{state.updatedCount !== 1 ? "s" : ""} updated
           {" "}· {state.durationMs}ms
+          {state.notice ? <> · <span role="status">{state.notice}</span></> : null}
         </p>
       )}
       {state.kind === "error" && (

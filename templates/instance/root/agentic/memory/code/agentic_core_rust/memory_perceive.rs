@@ -104,8 +104,13 @@ fn key_of(r: &Value) -> Key {
     (py::str_of(r.get("ctx_id").unwrap_or(&Value::Null)), py::str_of(r.get("name").unwrap_or(&Value::Null)))
 }
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:capacity name="memory.perceive">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #situation --------------------------------------------------------------------------------------------------
+    // <brique:section id="#situation">
     let s = situation(params)?;
     let element_ids: Vec<String> = s.elements.iter().map(memory::element_id).collect();
     let mut unavailable: Vec<Value> = Vec::new();
@@ -119,11 +124,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             other => other,
         }
     };
+    // <brique:section id="#search">
+    // <brique:section id="#situated">
     let mut situated: HashSet<Key> = HashSet::new();
     for c in &s.contexts {
         let rows = guarded("context", json!(c), query(port, c, "strict", vec![]), &mut unavailable)?;
         situated.extend(rows.iter().map(key_of));
     }
+    // <brique:section id="#associative">
     let mut associated: HashSet<Key> = HashSet::new();
     if !element_ids.is_empty() {
         let rows = guarded(
@@ -134,6 +142,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         )?;
         associated.extend(rows.iter().map(key_of));
     }
+    // <brique:section id="#semantic">
     let mut semantic: HashSet<Key> = HashSet::new();
     if !s.filters.is_empty() {
         let upper: Vec<Value> = s
@@ -149,18 +158,23 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         semantic.extend(rows.iter().map(key_of));
     }
     // --- #aggregate: #merge, #exclude, #select ---------------------------------------------------------------------------
+    // <brique:section id="#aggregate">
+    // <brique:section id="#merge">
     let mut matches: HashSet<Key> =
         if !s.contexts.is_empty() || !s.elements.is_empty() { situated.union(&associated).cloned().collect() } else { semantic.clone() };
     if !s.filters.is_empty() && (!s.contexts.is_empty() || !s.elements.is_empty()) {
         matches.retain(|m| semantic.contains(m));
     }
+    // <brique:section id="#exclude">
     matches.retain(|m| !s.excluded.contains(&memory::element_id(&memory::ref_of(&m.0, &m.1, "document"))));
+    // <brique:section id="#select">
     let group = |m: &Key| if associated.contains(m) { 0 } else if situated.contains(m) { 1 } else { 2 };
     let mut ordered: Vec<Key> = matches.into_iter().collect();
     ordered.sort_by(|a, b| (group(a), &a.0, &a.1).cmp(&(group(b), &b.0, &b.1)));
     let mut truncated = ordered.len() as i64 > s.limit;
     let selected: Vec<Key> = ordered.into_iter().take(s.limit as usize).collect();
     // which encountered elements each selected memory is associated with: its own descriptor says it
+    // <brique:section id="#reasons">
     let mut holds: HashMap<Key, Vec<Value>> = HashMap::new();
     let contexts: BTreeSet<String> = selected.iter().filter(|m| associated.contains(*m)).map(|m| m.0.clone()).collect();
     for ctx_id in contexts {
@@ -178,9 +192,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
     }
     // --- #related: the ready memories that revise, contradict or complement the selected ones (agentic_memory section 93) ---
+    // <brique:section id="#related">
     let (related, missed) = memory::related_by(port, &selected, SCAN);
     unavailable.extend(missed);
     // --- #evoke: the evocations through memory.read, within the size bound ------------------------------------------------
+    // <brique:section id="#evoke">
     let mut memories: Vec<Value> = Vec::new();
     if !selected.is_empty() {
         let refs: Vec<Value> = selected.iter().map(|m| memory::ref_of(&m.0, &m.1, "document")).collect();
@@ -210,3 +226,4 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     }
     Ok(obj(json!({"memories": memories, "truncated": truncated, "unavailable": unavailable})))
 }
+// </brique:capacity>

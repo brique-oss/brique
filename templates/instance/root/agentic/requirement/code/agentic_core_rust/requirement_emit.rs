@@ -39,19 +39,28 @@ fn text_or(value: Option<&Value>, default: &str) -> String {
     if py::truthy(value) { py::str_of(value.unwrap_or(&Value::Null)) } else { default.into() }
 }
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:import name="/root/agentic/requirement/requirement.candidate.validate" signature="capacity" resolution="wrapper_internal">
+// <brique:import name="/root/agentic/requirement/requirement.document.compose" signature="capacity" resolution="wrapper_internal">
+// <brique:capacity name="requirement.emit">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate -------------------------------------------------------------------------------------------------
-    let candidate = requirement::check_candidate(params.get("candidate").unwrap_or(&Value::Null))?;
+    let candidate = port.call("/root/agentic/requirement/requirement.candidate.validate", &json!({"candidate": params.get("candidate")}))?["candidate"].clone();
     let (ctx_id, name) = (py::str_of(&candidate["context"]), py::str_of(&candidate["id"]));
-    // --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
-    let fingerprint = requirement::candidate_hash(&candidate);
-    let descriptor = requirement::descriptor(&candidate, &fingerprint);
-    let content = requirement::substance(&candidate);
+    let composed = port.call("/root/agentic/requirement/requirement.document.compose", &json!({"candidate": candidate}))?;
+    let fingerprint = py::str_of(&composed["candidate_hash"]);
+    let descriptor = composed["descriptor"].clone();
+    let content = composed["substance"].clone();
     // --- #create, or #reconcile with the Document of the same name ---------------------------------------------------
     let text = py::dumps(&descriptor, py::Dumps { sort_keys: false, ensure_ascii: false, compact: false });
+    // <brique:section id="#calls">
+    // <brique:section id="#create">
     let created = requirement::item(&requirement::reflexive(port, &ctx_id, "edit.create",
         &json!({"items": [{"type": "document", "name": name, "content_json": text}]}))?);
     let (mut state, mut status) = (json!(requirement::PENDING), json!(requirement::OPEN));
+    // <brique:section id="#reconcile">
     if !py::truthy(created.get("ok")) {
         let error = py::obj(created.get("error"));
         let details = py::obj(error.get("details"));
@@ -76,12 +85,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         restore_substance(port, &ctx_id, &name, &content)?;
     } else {
         // --- #write: the path is the engine's, from the architectural identity; the file is replaced at once ----------------
+        // <brique:section id="#write">
         let (found, path) = memory::read_targets(port, &ctx_id, &[name.clone()])?.remove(&name).unwrap_or((false, Value::Null));
         if !found {
             return Err(unresolved(&ctx_id, &name));
         }
         port.file_write(&py::str_of(&path), &content)?;
         // --- #publish: ready (the state only, never the status), then indexed before ready is reported -------------------
+        // <brique:section id="#publish">
         let patched = requirement::item(&requirement::reflexive(port, &ctx_id, "edit.patch_meaning", &json!({"items": [{"type": "document", "name": name,
             "semantic_patch": {"operations": [{"op": "set", "path": ["objective", "requirement", "state"], "value": requirement::READY}]}}]}))?);
         if !py::truthy(patched.get("ok")) {
@@ -90,8 +101,10 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
                 text_or(error.get("message"), "the Requirement could not be marked ready"), crate::details! {"context": ctx_id, "id": name}));
         }
     }
-    let indexed = requirement::discoverable(port, &ctx_id, &name, "objective.requirement.state", requirement::READY, "requirement_emit")?;
+    let indexed = requirement::discoverable(port, &ctx_id, &name, "objective.requirement.state", requirement::READY)?;
     // --- #confirm ----------------------------------------------------------------------------------------------------
+    // <brique:section id="#confirm">
     Ok(obj(json!({"requirement": memory::ref_of(&ctx_id, &name, "document"),
         "state": if indexed { requirement::READY } else { requirement::PENDING }, "status": status, "created": was_created, "indexed": indexed})))
 }
+// </brique:capacity>

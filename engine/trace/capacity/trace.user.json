@@ -49,19 +49,21 @@
         "morphing": "A user trace request becomes either one admitted local user trace event in the trace pipeline or a no-op acknowledgement when trace policy declines persistence.",
         "invariants": [
           "The capability never exposes the trace JSONL internals to the caller.",
-          "The trace event, when admitted, is local to the addressed context.",
-          "The response reports admission into the trace pipeline, not durable write completion."
+          "The trace event, when admitted, is local to the addressed context, and its family is the caller's type.",
+          "The response reports admission into the trace pipeline, not durable write completion.",
+          "user_text, reason_code and intention_id are trimmed of surrounding whitespace before any check; intention_id defaults to the identifier of the call."
         ],
         "success": [
-          "On success, the response payload contains status, accepted, and trace_kind.",
+          "On success, the response payload contains status=ok, accepted, and trace_kind=user.",
           "When accepted is true, one user trace event has entered the local trace ingestion pipeline.",
-          "When accepted is false, the request was well-formed but local trace policy declined persistence."
+          "When accepted is false, the request was well-formed but tracing is off or the local user trace gate declines it; nothing is written."
         ],
         "failure": [
-          "The capability fails invalid when required user trace params are missing or malformed.",
-          "The capability fails invalid with reason payload_too_large (details.field, details.max) when user_text exceeds 8192 bytes, or reason_code or intention_id exceeds 128 bytes, after trimming surrounding whitespace.",
-          "The capability fails not_found when the trace family receives an unknown trace capability name through the same path.",
-          "The capability fails unavailable when the local trace ingestion ring cannot admit the requested user trace."
+          "code invalid, reason \"payload is missing\": params or user_text is missing or blank (details.field=user_text).",
+          "code invalid, reason \"payload is invalid\", details.field=trace_kind: trace_kind is present and is not user.",
+          "code invalid, reason payload_too_large (details.field, details.max): user_text exceeds 8192 bytes, or reason_code or intention_id exceeds 128 bytes.",
+          "code not_found, reason unknown_cap: the trace family receives another capability name.",
+          "code unavailable, reason busy, outcome not_run: the local trace ingestion ring is full; nothing was written."
         ],
         "notes": [
           "This capability is intended to be called through a normal intention, including from wrappers.",

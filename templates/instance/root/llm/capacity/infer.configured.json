@@ -1,6 +1,7 @@
 {
   "brique": {
     "cap_name": "infer.configured",
+    "max_duration_s": 600,
     "kind": "compiled",
     "wrapper": "llm_core_rust",
     "rel_ctx": "",

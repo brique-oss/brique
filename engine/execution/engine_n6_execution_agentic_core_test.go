@@ -72,8 +72,8 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 	patchN6ExecutionContextForRuntime(t, filepath.Join(agenticDir, "context.json"), "", false)
 	linkN6RustTarget(t, agenticDir, "agentic_core_rust", target)
 	// Keep the pilot run and continuity creation in Python to exercise cross-wrapper calls.
-	for _, name := range []string{"pilot.activate", "pilot.infer", "continuity.create"} {
-		editJSON(t, filepath.Join(agenticDir, "capacity", name+".json"), func(doc map[string]any) {
+	for name, context := range map[string]string{"pilot.activate": "runtime", "pilot.infer": "cognition", "continuity.create": "continuity"} {
+		editJSON(t, filepath.Join(agenticDir, context, "capacity", name+".json"), func(doc map[string]any) {
 			brique := doc["brique"].(map[string]any)
 			brique["wrapper"], brique["kind"], brique["lang"] = "agentic_core_python", "interpreted", "python"
 		})
@@ -81,7 +81,7 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 	// a pilot_definition for the continuity: its model is not reached, /root/llm does not exist here
 	pilot := `{"id": "pilot_t", "prompt": "p", "model": {"provider": "fake", "model": "m"}, "parameters": {}, "default_projection": {"limit": 20}, "known_capacities": [], "rules": []}`
 	descriptor := fmt.Sprintf(`{"brique": {"kind": "matter", "revision": 1, "substance_framing": "bytes", "substance_mode": "brique", "substance_size_bytes": %d,
-		"substance_type": "text"}, "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+		"substance_type": "text"}, "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
 		"objective": {"name": "pilot_t", "type": "pilot_definition", "description": "a pilot of the test"}, "subjective": {}}`, len(pilot))
 	for name, text := range map[string]string{"pilot_t.json": pilot, "pilot_t.matter.json": descriptor} {
 		if err := os.WriteFile(filepath.Join(agenticDir, "matter", name), []byte(text), 0o644); err != nil {
@@ -91,9 +91,9 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 
 	h := startEngineN6ExecutionHarnessOnRootDir(t, rootDir)
 	const agentic = "/root/agentic"
-	call := func(id, capacity string, params map[string]any) circulation.Response {
+	call := func(id, context, capacity string, params map[string]any) circulation.Response {
 		t.Helper()
-		sendToN6ExecutionContext(t, h, agentic, mkEngineN6ExecutionIntention(id, agentic, capacity, circulation.ValueTypeUser, params))
+		sendToN6ExecutionContext(t, h, context, mkEngineN6ExecutionIntention(id, context, capacity, circulation.ValueTypeUser, params))
 		for {
 			msg := recvEngineN6ExecutionMsgTimeout(t, h.sinkCh, id+" response", 90*time.Second) // the engine builds the Rust wrapper on its first call
 			if msg.Kind == circulation.ValueKindResponse && msg.Response.Status != circulation.ValueStatusRunning {
@@ -110,12 +110,12 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 		return mustExecutionPayloadMap(t, resp.Payload)
 	}
 
-	created := payload(call("create", "continuity.create", map[string]any{"continuity_id": "c1", "initial_intention": "help",
+	created := payload(call("create", agentic+"/continuity", "continuity.create", map[string]any{"continuity_id": "c1", "initial_intention": "help",
 		"pilot_ref": map[string]any{"context": agentic, "matter_id": "pilot_t"}}))
 	if created["created"] != true {
 		t.Fatalf("continuity.create (Python): %v", created)
 	}
-	sent := payload(call("send", "mailbox.send", map[string]any{"continuity_id": "c1",
+	sent := payload(call("send", agentic+"/mailbox", "mailbox.send", map[string]any{"continuity_id": "c1",
 		"message": map[string]any{"id": "m1", "from": "user:1", "kind": "user", "content": "hello"}}))
 	if sent["seq"] != float64(2) || sent["wake"] != true {
 		t.Fatalf("mailbox.send (Rust): %v", sent)
@@ -123,7 +123,7 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 	// the run (Python) took the message through mailbox.read (Rust), asked a model that is not there, and wrote why in the journal
 	deadline := time.Now().Add(90 * time.Second)
 	for i := 0; ; i++ {
-		view := payload(call(fmt.Sprintf("project-%d", i), "continuity.project", map[string]any{"continuity_id": "c1", "mode": "replace",
+		view := payload(call(fmt.Sprintf("project-%d", i), agentic+"/continuity", "continuity.project", map[string]any{"continuity_id": "c1", "mode": "replace",
 			"projection": map[string]any{"include_kinds": []any{"user", "error"}}}))
 		messages, _ := view["projection"].(map[string]any)["messages"].([]any)
 		failed := false
@@ -142,7 +142,7 @@ func TestEngine_N6_EXEC_AgenticCoreServesFromPythonAndRustTogether(t *testing.T)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	stranded := payload(call("stranded", "continuity.stranded", map[string]any{"continuity_ids": []any{"c1"}}))
+	stranded := payload(call("stranded", agentic+"/continuity", "continuity.stranded", map[string]any{"continuity_ids": []any{"c1"}}))
 	if stranded["examined"] != float64(1) {
 		t.Fatalf("continuity.stranded (Rust): %v", stranded)
 	}

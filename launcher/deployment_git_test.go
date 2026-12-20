@@ -372,3 +372,27 @@ func TestDeploymentGitRequiresTrustedSSHCommitSignatures(t *testing.T) {
 		t.Fatalf("unsigned pull = %v", err)
 	}
 }
+
+// The origin of a deployed instance is read with the contract's parser before the deployment starts: the scp form
+// is recorded as ssh://, an origin the server cannot use stops the request at once (review F-03).
+func TestTheGitOriginOfADeploymentIsCheckedBeforeItStarts(t *testing.T) {
+	for origin, want := range map[string]string{
+		"git@github.com:me/world.git":        "ssh://git@github.com/me/world.git",
+		"https://git.example/world.git":      "https://git.example/world.git",
+		"https://me:token@git.example/w.git": "",
+	} {
+		directory := t.TempDir()
+		for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", origin}} {
+			if output, err := exec.Command("git", append([]string{"-C", directory}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, output)
+			}
+		}
+		got, err := deploymentGitOrigin(context.Background(), directory)
+		if got != want || (err == nil) != (want != "") {
+			t.Fatalf("origin %s = %q, %v; want %q", origin, got, err, want)
+		}
+	}
+	if got, err := deploymentGitOrigin(context.Background(), t.TempDir()); got != "" || err != nil {
+		t.Fatalf("an instance without Git = %q, %v", got, err)
+	}
+}

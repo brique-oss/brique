@@ -22,6 +22,7 @@ def called(run: Run, tool: str, **params) -> int:
 class RealScenarios(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
 
     async def asyncTearDown(self):
         try:
@@ -143,7 +144,7 @@ class RealScenarios(unittest.IsolatedAsyncioTestCase):
             run.check("actions_are_not", "capacity_intention" not in run.facts["kinds"])
             run.check("one_inference_per_prompt", run.facts["inferences"] == 4)
         await self.play("R07C", ["Je suis la cliente C1 : où en sont toutes mes commandes ouvertes ?"], judge,
-                        pilot_ref={"context": "/root/agentic/test", "capacity": "review_orders_real"})
+                        pilot_ref={"context": "/root/atelier/validation_agentic/scenarios", "capacity": "review_orders_real"})
 
 
     # -- R08: ordinary capacities, prompts and a sub-continuity in one Capacity pilot --------------------------------------
@@ -164,7 +165,7 @@ class RealScenarios(unittest.IsolatedAsyncioTestCase):
             run.check("sub_continuity_has_its_own_history", "pilot" in run.facts["child_kinds"] and run.facts["child_kinds"][0] == "user")
         # the plan needs the identifiers of its child in the message: it cannot build them itself
         await self.play("R08", [{"customer_id": "C1", "child_id": kid, "child_message_id": f"{kid}_task"}], judge,
-                        pilot_ref={"context": "/root/agentic/test", "capacity": "investigate_orders_real"})
+                        pilot_ref={"context": "/root/atelier/validation_agentic/scenarios", "capacity": "investigate_orders_real"})
 
 
 if __name__ == "__main__":

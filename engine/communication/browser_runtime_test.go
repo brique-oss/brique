@@ -65,7 +65,7 @@ func TestConfiguredBrowserSinkComposesCurrentSecurityAndTransport(t *testing.T) 
 	_, loop, _ := newSignedExternalTestLoop(t)
 	loop.cfg.BrowserBridge = BrowserBridgeCfg{Declared: true, Enabled: true,
 		AllowPublicInternet: true, MaxAddresses: 8, OpenTimeout: time.Second}
-	loop.ingress = make(chan IngressItem, 1)
+	loop.ingress = make(chan *IngressItem, 1)
 	loop.browserUI = make(map[string]func(circulation.Message) error)
 	sink, err := loop.NewConfiguredBrowserSink(func(string, []byte) error { return nil }, func(string) {}, nil)
 	if err != nil || sink == nil {

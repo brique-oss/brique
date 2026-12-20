@@ -42,7 +42,7 @@ func (l *ExecutionLoop) answerPanic(in circulation.Intention, source ...junction
 		l.traceResponseError(in.IntentionID, circulation.ValueCodeInternal, text)
 		if len(source) == 1 {
 			if _, external := source[0].ExternalAdmission(); external {
-				l.emitExternalExecutionError(source[0], circulation.ValueCodeInternal, "internal error")
+				l.emitExternalExecutionProblem(source[0], circulation.ValueCodeInternal, "handler_panic", "internal error")
 				return
 			}
 		}

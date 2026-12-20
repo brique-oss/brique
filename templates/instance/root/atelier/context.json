@@ -1,16 +1,47 @@
 {
   "brique": {
-    "children_list": [
-      "validation_agentic"
-    ],
+    "children_list": [],
+    "_children_list_note": "The validation_agentic Context is started explicitly by its scenario driver when validation is requested.",
     "ctx_ext_name": "",
     "ctx_name": "atelier",
     "ctx_version": "1",
     "engine_config": {
-      "communication": {},
-      "execution": {},
-      "matter": {},
-      "reflexive": {},
+      "communication": {
+        "ingress_buffer": 16,
+        "egress_buffer": 16,
+        "interfaces": [
+          {
+            "config": {
+              "allow_any_origin": false,
+              "egress_enabled": true,
+              "idle_timeout_ms": 0,
+              "ingress_enabled": true,
+              "path": "/atelier/validation_agentic/scenarios/ws",
+              "read_limit": 0,
+              "read_timeout_ms": 0,
+              "request_timeout_ms": 0,
+              "tls_cert_file": "",
+              "tls_insecure_skip_verify": false,
+              "tls_key_file": "",
+              "tls_server_name": "",
+              "write_timeout_ms": 0
+            },
+            "driver": "ws",
+            "name": "it_driver",
+            "type": "ui"
+          }
+        ]
+      },
+      "execution": {
+        "max_concurrent_jobs": 16
+      },
+      "matter": {
+        "max_handlers": 32
+      },
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

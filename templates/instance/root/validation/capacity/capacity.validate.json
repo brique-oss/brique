@@ -1,0 +1,73 @@
+{
+  "brique": {
+    "cap_name": "capacity.validate",
+    "kind": "interpreted",
+    "wrapper": "validation_capacity_validation",
+    "rel_ctx": "",
+    "lang": "python"
+  },
+  "objective": {
+    "name": "capacity.validate",
+    "description": "Observes whether a designated Capacity conforms to its exposed contract in the experimental conditions declared by its tests."
+  },
+  "functional": {
+    "#root": {
+      "role": "Discover the owner-maintained contractual tests of a Capacity, check their declared coverage, run them, and report the observation.",
+      "inputs": {
+        "params": {
+          "capacity_ref": {
+            "type": "string"
+          },
+          "test_pattern": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "capacity_ref": {"type": "string"},
+          "observed_at": {"type": "string"},
+          "outcome": {"type": "string"},
+          "contract": {"type": "object"},
+          "guarantees": {"type": "array"},
+          "tests": {"type": "array"},
+          "uncovered": {"type": "array"},
+          "stale_references": {"type": "array"},
+          "ambiguous_references": {"type": "array"},
+          "waivers": {"type": "array"},
+          "limitations": {"type": "array"},
+          "errors": {"type": "array"},
+          "summary": {"type": "object"}
+        }
+      },
+      "effects": {
+        "experiment": "Tests using the real engine may transform the Instance; each test owns preparation and cleanup, while the validator releases only the technical resources it creates."
+      },
+      "transformation_contract": {
+        "morphing": "A Capacity reference and the tests owned by its Context become a time-stamped, detailed observation of contractual coverage and conformance.",
+        "invariants": [
+          "The exposed Capacity contract is the sole source of contractual guarantees; validation never modifies the contract, implementation, or tests.",
+          "Test discovery is rooted in the test directory of the Capacity's owning Context and requires no central Capacity-to-test registry.",
+          "Coverage records declared associations between tests and guarantees and is distinct from code coverage or a semantic judgment about assertion quality.",
+          "Each reported guarantee has a deterministic content-derived id and its complete contract description; coverage references use the pair rather than an array position alone.",
+          "A waiver or experimental impossibility is reported and never counted as an effectively exercised guarantee.",
+          "Tests choose their initial state, dependencies, substitutions, observations, use of FakeEngine, and use of the connected real engine.",
+          "Validation grants no additional authority and creates no persistent certification or validity status."
+        ],
+        "success": [
+          "The result identifies the Capacity, contract, guarantees, associated tests, execution results, uncovered guarantees, stale or ambiguous associations, waivers, limitations, and execution errors.",
+          "outcome is conformant only when every guarantee is covered by at least one test that was executed successfully and no validation error prevents the experiment.",
+          "outcome is non_conformant when the experiment was performed and at least one associated test failed.",
+          "outcome is incomplete when tests can run but coverage is incomplete, stale, ambiguous, waived, skipped, or not executed.",
+          "outcome is unverifiable when discovery, contract loading, or execution cannot be performed reliably."
+        ],
+        "failure": [
+          "Fails as an invalid request when capacity_ref is not an absolute Brique Capacity reference.",
+          "Fails as not found when the owning Context or Capacity descriptor does not exist.",
+          "A test assertion failure is an observation in a successful validation response, not a failure of capacity.validate itself."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

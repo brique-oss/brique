@@ -42,7 +42,7 @@ package context
 //   STRESS_08 — read_batch vs N individual reads: measures whether batch amortises catalog overhead
 //   STRESS_09 — SQLite meaning.query concurrency: reflexive is stateless but SQLite serialises concurrent readers beyond n=8
 //   STRESS_10 — reflexive inbox saturation + filesystem I/O: reflexive jobs do disk reads per slot; reveal I/O-bound ceiling
-//   STRESS_11 — comm ctxIn saturation: forwardToContext blocks on depth-16 channel; reveals back-pressure under N concurrent cross-context sends
+//   STRESS_11 — comm ctxIn saturation: forwardToContext waits (bounded) on depth-16 channel; reveals back-pressure under N concurrent cross-context sends
 //   STRESS_12 — externalReplyToPub mutex under HTTPS load: sync.Mutex serialises all external round-trips registration/lookup
 //   STRESS_13 — scattered fan-out × inbox saturation: one scattered intention spawns N sub-intentions that all hit the reflexive inbox at once
 //   STRESS_14 — SQLite read/write contention: meaning.rebuild competes with concurrent meaning.query calls on the same projection
@@ -211,7 +211,7 @@ func TestEngine_N8_STRESS_01_InboxSaturation(t *testing.T) {
 // N8_STRESS_02 — DSL sequential chain depth cost
 //
 // Each step in a DSL >sequence adds one full round-trip through:
-//   intention → execution inbox → runUserJob goroutine → invokeAndAwait
+//   intention → execution inbox → runUserJobAuthorized goroutine → invokeAndAwait
 //   → comm → wrapper → response → dispatchResponse → pending channel
 //
 // This test measures that cost directly by running:
@@ -1542,16 +1542,17 @@ func TestEngine_N8_STRESS_10_ReflexiveInboxSaturationWithIO(t *testing.T) {
 // N8_STRESS_11 — Comm ctxIn channel saturation (inter-context back-pressure)
 //
 // forwardToContext sends directly into ctxIn (depth 16) without a goroutine.
-// It blocks until the destination context's loopInterContextIngress drains.
-// Under N concurrent cross-context sends, once the 16 slots fill, all N
-// senders block in forwardToContext.
+// It waits at most contextOfferWait (1 s) for the destination context's
+// loopInterContextIngress to drain, then refuses the message as unavailable.
+// Under N concurrent cross-context sends, once the 16 slots fill, the senders
+// wait in forwardToContext.
 //
 // This test sends bursts of increasing size from root into alpha_child's
 // reflexive family, measuring sender blocking duration as the channel
 // saturates beyond depth 16.
 //
 // Architectural signal: send_blocked rising sharply above burst=16 confirms
-// ctxIn saturation. The back-pressure is clean (no drops) but reveals the
+// ctxIn saturation. The back-pressure is clean (a refusal is traced and answered) but reveals the
 // point where the inter-context channel becomes the bottleneck.
 // -----------------------------------------------------------------------------
 

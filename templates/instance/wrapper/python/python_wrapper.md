@@ -564,7 +564,7 @@ It owns:
 
 Errors are `TransitError(reason)`: reference not found, type mismatch, wrong wrapper, unreadable file, unsupported.
 
-Emitting return values for the caller is an opt-in of the wrapper (`transit.emit_returns`, off by default), because a caller written before this model expects plain data. Even in compatibility mode, the transport rejects any complete serialized control message over 4 MiB; a capacity must return a matter reference instead. The caller is local when its origin context is under the boundary context and its origin capacity is bound in the registry (`WrapperRuntime.is_local_caller`); a DSL capacity is never local.
+A return value is plain data, as in every runtime: it is never emitted as `@object` or `@file`. The transport rejects any complete serialized control message over 4 MiB; a capacity whose result could exceed it returns a matter reference instead. A capacity that receives a result resolves its references like parameters (`await result.value(name)`), so a caller never needs to know how a value travelled. The caller is local when its origin context is under the boundary context and its origin capacity is bound in the registry (`WrapperRuntime.is_local_caller`); a DSL capacity is never local.
 
 #### Interface
 
@@ -601,7 +601,7 @@ It:
 * chooses the path: through the engine, or a direct function call when `direct=True`, which is allowed only for a capacity bound in this wrapper
 * returns the response payload as a `Params`, so the result is read the same way on both paths
 * releases what it posted when the target is not found, answers with an error, or the send fails; not on an engine-routed timeout, since the callee may still take it; nothing without a response to wait for
-* applies one timeout model to both paths: an inactivity budget, renewed by `notify_running`; no `timeout_s` means no timeout; a timed-out direct task is cancelled and awaited through cleanup before parameter release
+* applies one timeout model to both paths: an inactivity budget, renewed by `notify_running`; no `timeout_s` means `BRIQUE_CALL_SILENCE_MS` through the engine and no timeout on the direct path; a timed-out direct task is cancelled and awaited through cleanup before parameter release
 
 Whether an internal call goes through the engine so that it is traced is the architect's configuration, not a decision of hosted code.
 
@@ -622,10 +622,13 @@ It should expose operations equivalent to:
 2. The Lifecycle Manager initializes core components.
 3. The Hosted Code Adapter Layer imports or constructs the hosted runtime elements.
 4. The Runtime Registry loads the wrapper binding configuration module.
-5. The Runtime Registry validates every binding key, callable, matter accessor and shutdown hook, then fails startup with a precise error if one is invalid.
+5. The Runtime Registry validates every binding key, callable, matter accessor and lifecycle hook, then fails startup with a precise error if one is invalid.
 6. The Transport Client connects to the engine, retrying a short connection-refused startup race five times with bounded exponential backoff. Exhaustion is a non-zero process failure.
-7. The receive loop is started.
-8. The wrapper sends `wrapper_ready`.
+7. The wrapper starts its scheduler and sends `wrapper_ready`.
+8. The runtime invokes the optional `startup` hooks declared in the bindings and schedules returned awaitables.
+9. The receive loop services requests and Responses, including Responses to initialization calls. Capacities that depend on startup resources await the corresponding task.
+
+On disconnect or stop, pending Responses are cancelled, startup tasks are cancelled and awaited, and the runtime drains work before executing shutdown hooks.
 
 ### 6.2 Capacity Invocation Flow
 
@@ -907,7 +910,7 @@ An implementation may choose:
 * per-outbound-wait timeout
 * externally configured timeout
 
-The reference runtime applies an inactivity budget to capacity calls (`timeout_s`), on the engine path and on the direct path alike. A `running` response, or `notify_running` on the direct path, renews it. An exhausted budget raises `asyncio.TimeoutError`. Without `timeout_s` there is no timeout. A call that timed out is never asked again by the runtime: it may have run. A capacity that may last asks for a heartbeat with `async with runtime.keepalive():` (period `BRIQUE_HEARTBEAT_MS`; never automatic).
+The reference runtime applies an inactivity budget to capacity calls (`timeout_s`), on the engine path and on the direct path alike. A `running` response, or `notify_running` on the direct path, renews it. An exhausted budget raises `asyncio.TimeoutError`. Without `timeout_s`, a call through the engine uses `BRIQUE_CALL_SILENCE_MS` (10 s) and a direct call has no timeout. A call that timed out is never asked again by the runtime: it may have run. A capacity that may last asks for a heartbeat with `async with runtime.keepalive():` (period `BRIQUE_HEARTBEAT_MS`; never automatic). A capacity runs for at most its maximum duration (`brique.max_duration_s` of its descriptor, passed by the engine, or `BRIQUE_MAX_DURATION_MS`, 2 min; Wrapper.md §9.1): past it the caller is answered `timeout` (`max_duration_exceeded`), its task is cancelled and awaited through its cleanup, `notify_running` sends nothing more, and a result it still returns is dropped (`late_result_dropped` in the log).
 
 ---
 

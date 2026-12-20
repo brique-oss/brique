@@ -121,7 +121,7 @@ func (o *OutboundAPI) sendRawOnce(intention map[string]any, onRunning RunningFun
 	}
 
 	resume := o.yieldSlot()
-	resp, ok := awaitFinalResponseWith(ch, 30*time.Second, onRunning)
+	resp, ok := awaitFinalResponseWith(ch, callSilence(), onRunning)
 	resume()
 	if !ok {
 		return nil, &TimeoutError{IntentionID: id}
@@ -270,7 +270,7 @@ func (o *OutboundAPI) emitOnce(p OutboundParams) (map[string]any, error) {
 	}
 
 	resume := o.yieldSlot()
-	resp, ok := awaitFinalResponseWith(ch, 30*time.Second, p.OnRunning)
+	resp, ok := awaitFinalResponseWith(ch, callSilence(), p.OnRunning)
 	resume()
 	if !ok {
 		return nil, &TimeoutError{IntentionID: id}
@@ -297,6 +297,11 @@ func responsePayload(resp *ResponseMsg) (map[string]any, error) {
 // Only a terminal response completes the wait.
 func awaitFinalResponse(ch <-chan *ResponseMsg, timeout time.Duration) (*ResponseMsg, bool) {
 	return awaitFinalResponseWith(ch, timeout, nil)
+}
+
+// callSilence is how long an awaited call may hear nothing (no answer and no `running`) before it is given up (BRIQUE_CALL_SILENCE_MS).
+func callSilence() time.Duration {
+	return time.Duration(settingInt("BRIQUE_CALL_SILENCE_MS")) * time.Millisecond
 }
 
 func awaitFinalResponseWith(ch <-chan *ResponseMsg, timeout time.Duration, onRunning RunningFunc) (*ResponseMsg, bool) {

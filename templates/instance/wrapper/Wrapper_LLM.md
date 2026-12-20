@@ -23,7 +23,7 @@ Condensed operational reference. Full rationale: `wrapper/Wrapper.md`. Read that
 - Wrapper = runtime membrane, engine ↔ code. One process per `wrapper_name` per boundary context.
 - Engine projects only capacities + matters. Descriptors carry no runtime symbols — bindings live in code (`bindings.py`), never JSON.
 - Binding key: `(context_relative_path, brique_name) → live callable/accessor`. Dict lookup, static, loaded once at bootstrap.
-- Wrapper resolution is **strictly local per context, no parent inheritance**. A wrapper declared in `parent/context.json` is NOT reachable from `parent/child`. Every capacity that runs inside a shared wrapper process must be declared in the owning context's own tree, even if its code physically imports from elsewhere.
+- Wrapper resolution uses the explicit `brique.wrapper` name and the instance-wide registered wrapper boundary. A child Context can declare Capacities served by its parent's named wrapper: keep the descriptors, code contributions and contract tests in the declaring Context, set `brique.rel_ctx` to its path relative to the boundary, and register the matching binding. Each named wrapper has its own process. Shared source code may serve several identities, while each Capacity descriptor selects one wrapper. Agentic uses this arrangement for Rust and Python.
 - Hosted code stays Brique-agnostic: no transport, no envelopes, no routing logic inside capacity code.
 - Capacity is stateless between calls. Anything persistent → matter, not capacity-local state.
 - An engine-delivered external call may arrive in `brique.wrapper/1`. The
@@ -61,7 +61,7 @@ Condensed operational reference. Full rationale: `wrapper/Wrapper.md`. Read that
 }
 ```
 Source-change detection is off unless the wrapper entry sets `"source_check_interval_ms"` (e.g. `1000`). `watch` is relative to `<context_dir>/code/<wrapper_name>/` (the example assumes a context directly under the instance's `root/`; one `../` per directory level) and makes the engine restart the wrapper when the shared library changes.
-Wrapper output is discarded unless `"run":{"log":{"enabled":true,"max_bytes":1048576}}` is set on the wrapper entry (off by default): the stdout/stderr of the process then go to `<context_dir>/tmp/wrapper_<wrapper_name>/wrapper.log` (bounded by `max_bytes`, one `.1` file kept; `/k/<secret>` is redacted), and a wrapper that exits before it is ready reports its exit status and last output lines in `ready_error`. Turn it on when a wrapper dies at startup without an explanation.
+Wrapper output is discarded unless `"run":{"log":{"enabled":true,"max_bytes":1048576}}` is set on the wrapper entry (off by default): the stdout/stderr of the process then go to `<context_dir>/tmp/wrapper_<wrapper_name>/wrapper.log` (bounded by `max_bytes`, one `.1` file kept; `/k/<secret>` is redacted), and a wrapper that exits before it is ready reports its exit status and last output lines in `ready_error`. Turn it on when a wrapper dies at startup without an explanation. Independently of that option, the LLM and agentic wrappers keep the real reason of an unexpected capacity failure in `<BRIQUE_WORKDIR>/unexpected_errors.jsonl` (one JSON line per failure), bounded the same way: 1 MiB, one `.1` file kept. In the LLM wrappers, only untyped failures are written, each under the `error_id` that the caller received with `internal / wrapper_capacity_failed`: search the file for that `error_id`. A refusal of the provider is typed (`inference`, with `details.reason`, `details.status` and `details.provider_message`, the provider's own message cut at 300 characters with the key and any key-like word masked) and is not written.
 Wrapper defaults shown above: globally bounded execution, bounded pending queue, 64 MiB maximum serialized `@file` payload, one-hour transient lifetime. Responses and stop control bypass the work queue. A full queue refuses an awaited call with `code:"refused", details.reason:"busy"`, before running it; the runtime already asks again with a growing random pause (`BRIQUE_BUSY_ATTEMPTS`, 8 by default), so never write a retry loop for it. Python, Go, C++ and Rust automatically switch transit above the file limit to a transient Matter; use a semantic Matter explicitly only when data must survive.
 3. Capacity descriptor (`capacity/<name>.json`) must set `brique.kind:"interpreted"`, `brique.lang:"python"`, `brique.wrapper:"<wrapper_name>"`, `brique.rel_ctx:"<context relative to wrapper root, "" if same as boundary>"`.
 
@@ -69,7 +69,7 @@ Wrapper defaults shown above: globally bounded execution, bounded pending queue,
 
 **`bindings.py` = pure import + assembly. Zero business logic.**
 
-The Python runtime validates binding keys and callables at bootstrap. Invalid capacity symbols, matter accessors or shutdown hooks fail startup immediately; they are never silently skipped.
+The Python runtime validates binding keys and callables at bootstrap. Invalid capacity symbols, matter accessors or lifecycle hooks fail startup immediately.
 
 If `bindings.py` contains a function or class that does real work → wrong. Extract it.
 
@@ -116,11 +116,19 @@ def build_bindings(runtime) -> dict[str, Any]:
             ("image", "import.recolte"): import_recolte,
         },
         "matters": {},
+        "startup": [],
         "shutdown": [],
     }
 ```
 
 `build_bindings` may be `def` or `async def` — registry awaits it only if awaitable.
+
+Use the optional `startup` list for wrapper-owned initialization that needs the engine. Bind a dedicated callable (for example
+`functools.partial(start_configuration, runtime)`). After connecting and sending `wrapper_ready`, the generic runtime invokes the
+hooks once with wrapper authority, before receiving requests. It schedules returned awaitables while the receive loop services
+their Responses. A Capacity that needs an initialized resource awaits its initialization task. Keep the callable and the resource
+initialization in their own module. Startup tasks are cancelled and awaited when the connection closes, before shutdown hooks.
+Unexpected asynchronous hook failures are logged as `startup_hook_failed`.
 
 Tuple key `(rel_ctx, cap_name)`: `rel_ctx` must equal that capacity's own `brique.rel_ctx` in its descriptor, exactly.
 
@@ -215,7 +223,7 @@ out = await res.value("image")
 
 `call` emits each parameter in the right form, moves every `MatterRef` to `intention.matters` with the parameter name as `repr`, picks the path, and releases what it posted if the callee is not found or answers with an error (not on an engine timeout). A timed-out direct call is cancelled and awaited through cleanup before release. Errors: a typed `CapacityCallError` (engine path: `Busy`, `RevisionMismatch`, `LineCountMismatch`, `ConnectionLost`, `NotFound`; carries the engine code, message and details), the callee's own exception (direct path), `asyncio.TimeoutError`. Use `emit_intention` / `emit_and_wait` directly only for non-capacity targets (`matter.*`, `meaning.query`, traces).
 
-Returns are plain data unless the wrapper turned on `runtime.transit.emit_returns`; do not return `@file`/`@object` yourself. The serialized control message is always capped at 4 MiB; return a matter reference when compatibility mode would otherwise exceed it.
+Returns are plain data in every runtime; do not return `@file`/`@object` yourself. The serialized control message is capped at 4 MiB; return a matter reference when a result could exceed it.
 
 A temporary object remains transit. The runtime may create an ephemeral destination Matter only to cross an instance boundary; it is not a semantic binding and is deleted after successful `get`.
 
@@ -243,7 +251,7 @@ def write_cache(value: object) -> dict:
 
 Say that you are still working, zero/one/many times, before the final `return`: Python `await runtime.notify_running()`, Go `params.NotifyRunning()`, C++ `runtime.notify_running()`, Rust `params.notify_running()`. No-op outside capacity execution — always safe. Does not replace the final return value. No descriptor flag needed.
 
-For work that may last, ask for a heartbeat (a `running` at once, then one every `BRIQUE_HEARTBEAT_MS`, 10 s, until the block ends): Python `async with runtime.keepalive():`, Go `stop := params.Keepalive(); defer stop()`, C++ `wrapper::Keepalive alive(runtime);`, Rust `let _alive = params.keepalive();`. It is never automatic: ask for it where the work may last, never around code that could be stuck.
+For work that may last, ask for a heartbeat (a `running` at once, then one every `BRIQUE_HEARTBEAT_MS`, 3 s, until the block ends): Python `async with runtime.keepalive():`, Go `stop := params.Keepalive(); defer stop()`, C++ `wrapper::Keepalive alive(runtime);`, Rust `let _alive = params.keepalive();`. It is never automatic: ask for it where the work may last, never around code that could be stuck.
 
 ## Shared mechanisms — same behavior in Python, Go, C++ and Rust (Wrapper.md §14.1)
 
@@ -280,6 +288,54 @@ Model as an outbound intention to a trace-writing capability (`trace_kind:"user"
 ```
 `wrapper_internal` = same wrapper root, native call. `engine_external` = outside root, via intention.
 
+## Contractual validation of a Capacity
+
+The Capacity contract, not the hosted function, is the validation reference. Keep implementation unit tests in the implementation's
+language. Put contractual tests in the Context that declares the Capacity and write them in Python for
+`/root/validation/capacity.validate`; they target the Capacity reference, not a wrapper implementation.
+
+Use one contractual test file per Capacity, `test_<capacity_name>_contract.py` with dots replaced by underscores. Keep shared preconditions and fixtures in support modules. The file associated with the Capacity contains its `@covers` declarations; interactions with other Capacities may be part of a scenario.
+
+### The movement the LLM must preserve
+
+Treat definition, realization, and validation as one traceable movement, not as independent files:
+
+1. **Define and formalize.** Retrieve the current Capacity descriptor and read its complete `transformation_contract`. The contract fixes
+   the guarantees to preserve; neither existing code nor existing tests may silently redefine them.
+2. **Develop or inspect the realization.** Follow the descriptor's resolution and wrapper binding into the hosted implementation. Relate
+   each contract guarantee to observable behavior and to the implementation paths that are meant to realize it. Keep language-level unit
+   tests beside that implementation.
+3. **Construct the contractual experiment.** Run `capacity.validate` once to obtain the current guarantees and their `{id, description}`
+   pairs. In the declaring Context, associate tests with those guarantees and choose the necessary preconditions, FakeEngine or RealEngine,
+   substitutions, observations, and cleanup.
+4. **Interpret and iterate.** Run validation, then inspect uncovered, stale, ambiguous, skipped, failing, and unsupported results. Passing
+   associations establish observations under their declared conditions; they do not replace semantic review of the assertions or
+   inspection of the realization.
+
+When taking over an existing wrapper, begin again from the current Capacity contract. Do not assume that its tests still describe the
+current Capacity merely because they execute. Use the validation report to recover the guarantee-to-test map, read the associated test
+body and its experimental world, then inspect the bound implementation. For every guarantee, ask separately whether a relevant test
+exists, whether its assertions actually exercise the guarantee, and whether the implementation contains the behavior those assertions
+are intended to observe. Report missing tests, insufficient experiments, and apparently unimplemented guarantees as distinct findings.
+
+After a contract change, rerun validation before updating annotations. An unchanged clause keeps its content-derived id even if moved; an
+added clause is uncovered; a removed clause leaves a stale reference; a reformulated clause produces a new id. Never replace an old id
+mechanically just to restore green coverage: first decide whether the existing test and implementation still satisfy the new meaning.
+
+- Associate every exercised `morphing`, `invariants`, `success`, or `failure` clause with `@covers`, copying both its generated `id` and
+  complete `description` from the validation report. Never use an opaque array position by itself.
+- Let the test choose `FakeEngine` or `RealEngine`; this is not a parameter chosen by the caller of `capacity.validate`.
+- In either environment, the test owns its preconditions, action, observations, and cleanup.
+- FakeEngine may construct state directly, invoke setup transformations, substitute dependencies, inject failures/conflicts, or launch the
+  real configured wrapper through its normal protocol. It never falls back implicitly to the nominal Instance.
+- RealEngine prepares state through ordinary Brique transformations with the validation wrapper's real authority. Its effects are real;
+  there is no implicit rollback.
+- Validate the realization named by the Capacity descriptor. Do not call a convenient host-language function directly unless the test
+  explicitly declares that substitution.
+- Contract coverage is not code coverage and is not proof that assertions are semantically sufficient.
+
+Read `root/validation/document/capacity_validation.md` before implementing or validating contractual tests.
+
 ## Invariants (do not violate)
 
 - One wrapper runtime process per wrapper name + boundary context. No per-subcontext process.
@@ -292,8 +348,13 @@ Model as an outbound intention to a trace-writing capability (`trace_kind:"user"
 - Wrapper-owned files (`ext_ref`): single writer, atomic replace for state, a JSONL line is committed by its LF.
 - Wrapper never does global routing / global context reconstruction / meaning interpretation — that's the engine's job.
 
-## Known-bad pattern still present in this instance — do not copy
+## Known-bad patterns of older wrappers — do not copy
 
-`root/rag_old/code/rag/bindings.py` and `root/musique/favorits/radio_france/code/rf_favoris_scrap/bindings.py` implement full service classes with business logic directly inside `bindings.py` (hundreds of lines). This predates the one-file-per-capacity rule above. Do not use them as a template. If asked to touch one, prefer extracting into the layout above over adding more inline logic.
+An instance built from an older template may hold wrappers that predate the one-file-per-capacity rule above:
 
-`root/photographie/code/import/bindings.py` and `root/atelier/code/prompt_engine/bindings.py` are close — `bindings.py` is pure aggregation — but their contributed code is one `capacities.py` per contributing context (grouping several capacities in one file/class), not one file per capacity. Follow the stricter one-file-per-capacity rule in this document for new code, not this older per-context grouping.
+- a `bindings.py` that implements full service classes with business logic inline (hundreds of lines);
+- a `bindings.py` that is pure aggregation, but over one `capacities.py` per contributing context that groups several capacities in one
+  file or class.
+
+Do not use them as a template. If asked to touch one, prefer extracting its capacities into the layout above over adding more inline
+logic or more capacities to the grouped file.

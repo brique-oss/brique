@@ -116,3 +116,46 @@ func TestEngine_N6_ReflexiveNamesArePortable(t *testing.T) {
 		t.Errorf("read.document in another case was refused: %v", errMap)
 	}
 }
+
+// A new context is a segment of a context id, and the security layer names it in policies and trust ceilings only
+// if it is an identifier it accepts. Creating or duplicating a context under another name would leave a context
+// that no policy can name.
+func TestEngine_N6_ReflexiveContextNamesFollowTheSecurityIdentifierRule(t *testing.T) {
+	h := newEngineN6Harness(t)
+	create := func(name string) map[string]any {
+		resp := callN6Reflexive(t, h, shared.RootContextID, "n6-ctx-create-"+name, "edit.create", map[string]any{
+			circulation.KeyItems: []any{map[string]any{circulation.KeyType: circulation.ValueContext, circulation.KeyName: name}},
+		})
+		return mustResultItems(t, resp)[0].(map[string]any)
+	}
+	for _, name := range []string{"1orders", "_orders", "-orders", strings.Repeat("a", 65)} {
+		item := create(name)
+		if ok, _ := item[circulation.KeyOK].(bool); ok {
+			t.Errorf("context %q was created", name)
+			continue
+		}
+		errMap, _ := item[circulation.KeyError].(map[string]any)
+		if details, _ := errMap["details"].(map[string]any); details[circulation.KeyReason] != "invalid_name" {
+			t.Errorf("context %q: %v, want reason invalid_name", name, item)
+		}
+		if _, err := os.Stat(filepath.Join(h.rootDir, name)); err == nil {
+			t.Errorf("context %q exists on disk", name)
+		}
+	}
+	if item := create("orders"); item[circulation.KeyOK] != true {
+		t.Fatalf("context orders was refused: %v", item)
+	}
+
+	duplicate := func(target string) map[string]any {
+		resp := callN6Reflexive(t, h, shared.RootContextID, "n6-ctx-dup-"+target, "edit.duplicate", map[string]any{
+			circulation.KeyItems: []any{map[string]any{circulation.KeyType: circulation.ValueContext, circulation.KeySourceName: "orders", circulation.KeyTargetName: target}},
+		})
+		return mustResultItems(t, resp)[0].(map[string]any)
+	}
+	if item := duplicate("9copy"); item[circulation.KeyOK] == true {
+		t.Error("context orders was duplicated as 9copy")
+	}
+	if item := duplicate("orders.copy"); item[circulation.KeyOK] != true {
+		t.Errorf("context orders.copy was refused: %v", item)
+	}
+}

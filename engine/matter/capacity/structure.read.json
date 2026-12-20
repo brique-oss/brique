@@ -63,8 +63,10 @@
           "The returned sections are assembled from the local catalog projection and structure descriptor file."
         ],
         "failure": [
-          "The capacity fails when structure_id is missing or the addressed structure is absent from the runtime catalog.",
-          "The capacity fails when the catalog entry is not actually a structure or when the descriptor cannot be read."
+          "code invalid, reason \"structure id is missing\": the structure identifier is missing.",
+          "code refused, reason \"structure id is unknown\": the structure is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"wrong kind element\": the catalog entry is not a structure.",
+          "code internal, reason \"failure during IO operation\" or code invalid, reason \"payload is invalid\": the descriptor cannot be read or decoded."
         ],
         "notes": [
           "All three selector booleans default to true when omitted: omitting all of them returns the full descriptor.",

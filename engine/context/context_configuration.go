@@ -251,6 +251,9 @@ func LoadContextDescriptor(contextDir string, contextId string) (ContextDescript
 	}
 
 	rawCfg := getAnyMap(syn, configuration.KeyEngineCfg)
+	if _, err := configuration.ContextProjectionEnabled(syn); err != nil {
+		return ContextDescriptor{}, fmt.Errorf("%s: %w", briqueContextFilename, err)
+	}
 	desc.EngineConfig = make(map[shared.FamilyName]any)
 	for k, v := range rawCfg {
 		desc.EngineConfig[shared.FamilyName(k)] = v

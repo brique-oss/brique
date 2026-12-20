@@ -5,12 +5,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { verifyLockfile } from "./lockfile-check.mjs";
+import { ABANDONED_STAGE_AGE_MS, removeAbandonedStages } from "./abandoned-stages.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -91,4 +92,21 @@ test("build-runtime refuses a target other than the deployment platforms", () =>
   const result = spawnSync(process.execPath, ["scripts/build-runtime.mjs", "--output", "/nonexistent/x", "--target", "darwin/arm64"], { cwd: repository, encoding: "utf8" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--target linux\/amd64\|linux\/arm64/);
+});
+
+test("an abandoned work directory is removed and a recent one is kept", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "brique-stage-cleanup-"));
+  try {
+    const old = path.join(parent, "brique-runtime-old");
+    const recent = path.join(parent, "brique-runtime-recent");
+    const unrelated = path.join(parent, "other-old");
+    for (const directory of [old, recent, unrelated]) await mkdir(directory);
+    const past = new Date(Date.now() - ABANDONED_STAGE_AGE_MS - 60_000);
+    await utimes(old, past, past);
+    await utimes(unrelated, past, past);
+    assert.deepEqual(await removeAbandonedStages(parent, "brique-runtime-"), [old]);
+    assert.deepEqual((await readdir(parent)).sort(), ["brique-runtime-recent", "other-old"]);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });

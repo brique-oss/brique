@@ -1,0 +1,162 @@
+{
+  "brique": {
+    "cap_name": "requirement.candidate.validate",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.candidate.validate",
+    "description": "Turn the candidate into a structurally valid requirement value."
+  },
+  "functional": {
+    "#root": {
+      "role": "Turn the candidate into a structurally valid requirement value.",
+      "inputs": {
+        "params": {
+          "candidate": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "candidate": {
+            "type": "object",
+            "_comment": "The candidate, validated."
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A proposed need becomes a structurally valid requirement candidate or an explicit refusal.",
+        "invariants": [
+          "Structural validation is not a proof that the need is real or relevant."
+        ],
+        "failure": [
+          "invalid: the candidate does not conform to requirement_candidate (missing, empty or mistyped property, invalid id, expected_results empty, an association that is not an element_ref of an admitted kind, semantic that is not a nested object of short values)."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#structure": {
+                "role": "Check presence, non-emptiness and types of the properties of requirement_candidate: id, context, evocation, description, requirement.situation, need and purpose non-empty strings; constraints a list of strings; expected_results a non-empty list of strings; semantic an object.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A value becomes a conforming candidate or invalid."
+                }
+              }
+            },
+            {
+              "#identity": {
+                "role": "Check that id is a valid Brique name, with the same rule as memory.memorize.",
+                "inputs": {
+                  "params": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed name becomes a valid Document name or invalid."
+                }
+              }
+            },
+            {
+              "#context": {
+                "role": "Check that candidate.context is an absolute canonical Context path.",
+                "inputs": {
+                  "params": {
+                    "context": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A proposed location becomes a canonical Context path or invalid."
+                }
+              }
+            },
+            {
+              "#associations": {
+                "role": "Check that each association is an element_ref of kind capacity, matter, document, schema or structure with a canonical Context path.",
+                "inputs": {
+                  "params": {
+                    "associations": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Proposed associations become well-formed element references or invalid.",
+                  "invariants": [
+                    "The existence of an associated element is not checked at emission, as for a memory: an association may name an element renamed or removed later. A future element is described in the need, never referenced."
+                  ]
+                }
+              }
+            },
+            {
+              "#semantic": {
+                "role": "Check that semantic is a nested object whose leaves are short scalar values the vocabulary can hold, with the same rule as memory.memorize.",
+                "inputs": {
+                  "params": {
+                    "semantic": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Free meanings become a nested qualification the projection can index or invalid."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

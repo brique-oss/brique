@@ -66,6 +66,10 @@ type SessionOptions struct {
 }
 
 type Session struct {
+	// requestMu keeps the requests of the page in their order; mu guards the state only and is never held while the
+	// sink is called, so an event the engine delivers meanwhile (Deliver) is never blocked behind a request that
+	// waits for the engine (review G-01).
+	requestMu       sync.Mutex
 	mu              sync.Mutex
 	gatewayAlias    string
 	gatewayRevision uint64
@@ -166,6 +170,8 @@ func NewSession(options SessionOptions) (*Session, error) {
 }
 
 func (session *Session) Handle(raw []byte) Response {
+	session.requestMu.Lock()
+	defer session.requestMu.Unlock()
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.closed {
@@ -205,7 +211,7 @@ func (session *Session) Handle(raw []byte) Response {
 		if decodeStrict(raw, &request) != nil || !session.matches(request.SessionID) {
 			return failure(sequence, "invalid_session")
 		}
-		session.closeAllLocked()
+		session.closeAllUnlocked(session.closeAllLocked())
 		return Response{Format: BridgeProtocol, Kind: "disconnect", Sequence: sequence, OK: true}
 	default:
 		return failure(sequence, "unsupported_kind")
@@ -240,8 +246,15 @@ func (session *Session) open(raw []byte, sequence uint64) Response {
 	}
 	binding := Binding{SessionID: session.sessionID, ChannelID: channelID, Origin: origin,
 		DocumentID: request.DocumentID, FrameID: request.FrameID, UIName: request.UIName, Descriptor: descriptor}
-	if err := session.sink.Open(binding); err != nil {
+	session.mu.Unlock()
+	err = session.sink.Open(binding)
+	session.mu.Lock()
+	if err != nil {
 		return failure(sequence, "open_refused")
+	}
+	if session.closed { // closed while the engine opened it: undo
+		session.closeAllUnlocked([]Binding{binding})
+		return failure(sequence, "session_closed")
 	}
 	session.channels[channelID] = binding
 	return Response{Format: BridgeProtocol, Kind: "open", Sequence: sequence, OK: true,
@@ -258,7 +271,13 @@ func (session *Session) message(raw []byte, sequence uint64) Response {
 		return failure(sequence, "unknown_channel")
 	}
 	payload, err := decodeBounded(request.PayloadB64, maxBridgePayloadBytes, false)
-	if err != nil || session.sink.Message(binding, payload) != nil {
+	if err != nil {
+		return failure(sequence, "message_refused")
+	}
+	session.mu.Unlock()
+	err = session.sink.Message(binding, payload)
+	session.mu.Lock()
+	if err != nil {
 		return failure(sequence, "message_refused")
 	}
 	return Response{Format: BridgeProtocol, Kind: "message", Sequence: sequence, OK: true,
@@ -285,15 +304,18 @@ func (session *Session) closeChannel(raw []byte, sequence uint64) Response {
 		return failure(sequence, "unknown_channel")
 	}
 	delete(session.channels, request.ChannelID)
-	session.sink.Close(binding)
+	session.closeAllUnlocked([]Binding{binding})
 	return Response{Format: BridgeProtocol, Kind: "close", Sequence: sequence, OK: true,
 		SessionID: session.sessionID, ChannelID: request.ChannelID}
 }
 
 func (session *Session) Close() {
 	session.mu.Lock()
-	defer session.mu.Unlock()
-	session.closeAllLocked()
+	bindings := session.closeAllLocked()
+	session.mu.Unlock()
+	for _, binding := range bindings {
+		session.sink.Close(binding)
+	}
 }
 
 // Invalidate removes a channel whose engine-side transport disappeared. The
@@ -310,7 +332,9 @@ func (session *Session) Invalidate(channelID string) bool {
 		return false
 	}
 	delete(session.channels, channelID)
+	session.mu.Unlock()
 	session.sink.Close(binding)
+	session.mu.Lock()
 	return true
 }
 
@@ -335,15 +359,31 @@ func (session *Session) Deliver(channelID string, payload []byte) (Event, error)
 	return event, nil
 }
 
-func (session *Session) closeAllLocked() {
+// closeAllLocked closes the session and returns the channels it had, for the sink to close once mu is released.
+func (session *Session) closeAllLocked() []Binding {
 	if session.closed {
-		return
+		return nil
 	}
+	bindings := make([]Binding, 0, len(session.channels))
 	for channelID, binding := range session.channels {
 		delete(session.channels, channelID)
-		session.sink.Close(binding)
+		bindings = append(bindings, binding)
 	}
 	session.closed = true
+	return bindings
+}
+
+// closeAllUnlocked tells the sink, with mu released for the calls, that bindings are closed. It is called with mu
+// held and returns with mu held.
+func (session *Session) closeAllUnlocked(bindings []Binding) {
+	if len(bindings) == 0 {
+		return
+	}
+	session.mu.Unlock()
+	defer session.mu.Lock()
+	for _, binding := range bindings {
+		session.sink.Close(binding)
+	}
 }
 
 func (session *Session) matches(sessionID string) bool {

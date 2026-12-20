@@ -15,6 +15,8 @@
     "engine_version": "0.0.0",
     "engine_config": {
       "communication": {
+        "ingress_buffer": 16,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "config": {
@@ -30,10 +32,16 @@
         "wrapper_boundary": []
       },
       "execution": {
+        "max_concurrent_jobs": 16,
         "wrappers": []
       },
-      "matter": {},
-      "reflexive": {},
+      "matter": {
+        "max_handlers": 32
+      },
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

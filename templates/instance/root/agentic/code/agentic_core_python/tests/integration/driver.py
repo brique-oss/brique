@@ -17,11 +17,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 import websockets
 
-URL = os.environ.get("BRIQUE_IT_WS", "ws://127.0.0.1:8080/agentic/test/ws")   # dedicated UI route of the test context
+URL = os.environ.get("BRIQUE_IT_WS", "ws://127.0.0.1:8080/atelier/validation_agentic/scenarios/ws")   # dedicated UI route of Atelier
 UI = "it_driver"
 SLOW_CALL_S = float(os.environ.get("BRIQUE_IT_SLOW_CALL_S", "12"))    # a call longer than this triggers the diagnostic of the wrapper (see Driver._dump_wrapper_tasks)
 AGENTIC = "/root/agentic"
-TEST = "/root/agentic/test"
+ATELIER = "/root/atelier"
+VALIDATION = f"{ATELIER}/validation_agentic"
+TEST = f"{VALIDATION}/scenarios"
 PILOT_ID = "it_pilot"
 PILOT_REF = {"context": TEST, "matter_id": PILOT_ID}          # the pilots of the tests live in the test context
 
@@ -32,7 +34,7 @@ AGENTIC_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__fi
 def wrapper_of(capacity: str = "pilot.activate") -> str:
     """The wrapper that serves a capacity of /root/agentic, as its descriptor says (agentic_core_python or agentic_core_rust): the one a
     scenario restarts when it takes away the process holding a run."""
-    with open(os.path.join(AGENTIC_DIR, "capacity", f"{capacity}.json"), encoding="utf-8") as handle:
+    with open(os.path.join(AGENTIC_DIR, "runtime", "capacity", f"{capacity}.json"), encoding="utf-8") as handle:
         return (json.load(handle).get("brique") or {}).get("wrapper") or "agentic_core_python"
 
 
@@ -59,18 +61,55 @@ class Driver:
         self.ws = None
         self._pending: Dict[str, asyncio.Future] = {}
         self._reader: Optional[asyncio.Task] = None
+        self._started_validation = False
         self.created: List[str] = []
 
     async def __aenter__(self) -> "Driver":
         self.ws = await websockets.connect(self.url, max_size=None)
         self._reader = asyncio.ensure_future(self._read())
+        try:
+            try:
+                await self.call(VALIDATION, "read.state", "reflexive", {"include": ["context"]})
+            except DriverError as error:
+                if error.reason != "context_unreachable":
+                    raise
+                await self.call(ATELIER, "context.start", "control", {"child": "validation_agentic"}, timeout=60)
+                self._started_validation = True
+            await self._require_validation_projection()
+            await self.call(TEST, "wrapper.start", "execution", {"name": "test_tools"}, timeout=60)
+        except BaseException:
+            await self.__aexit__()
+            raise
         return self
 
+    async def _require_validation_projection(self) -> None:
+        response = await self.call(VALIDATION, "read.meaning", "reflexive", {"input": [
+            {"element_kind": "context", "element_name": "validation_agentic", "sections": ["brique"]},
+        ]})
+        result = response.get("result", [])
+        if not result or not result[0].get("ok"):
+            raise RuntimeError("Cannot read the Validation Agentic Context descriptor")
+        projection = result[0].get("descriptor", {}).get("brique", {}).get("projection", {})
+        if projection.get("enable") is not True:
+            raise RuntimeError("Agentic scenarios require brique.projection.enable = true in the isolated test instance's "
+                               "root/atelier/validation_agentic/context.json")
+        await self.call("/root", "meaning.update", "reflexive", {"sync": True}, timeout=60)
+        projected = await self.call("/root", "meaning.query", "reflexive", {"ctx_id": VALIDATION, "element_kind": "context"})
+        if not projected.get("result"):
+            raise RuntimeError("Validation Agentic is outside the semantic projection; check its ancestors' projection.enable settings")
+
     async def __aexit__(self, *exc) -> None:
-        if self._reader:
-            self._reader.cancel()
-        if self.ws:
-            await self.ws.close()
+        try:
+            if self._started_validation:
+                self._started_validation = False
+                await self.call(ATELIER, "context.stop", "control", {"child": "validation_agentic"}, timeout=60)
+        finally:
+            if self._reader:
+                self._reader.cancel()
+                self._reader = None
+            if self.ws:
+                await self.ws.close()
+                self.ws = None
 
     async def _reconnect(self) -> None:
         if self._reader:
@@ -193,12 +232,12 @@ class Driver:
         params = {"continuity_id": cid, "pilot_ref": pilot_ref or PILOT_REF, "initial_intention": intention}
         if parent:
             params["parent_id"] = parent
-        await self.call(AGENTIC, "continuity.create", "user", params)
+        await self.call(f"{AGENTIC}/continuity", "continuity.create", "user", params)
         self.created.append(cid)
 
     async def send(self, cid: str, mid: str, content: Any = "hello", kind: str = "user", **extra) -> Dict[str, Any]:
         message = dict({"id": mid, "from": "user:1", "kind": kind, "content": content}, **extra)
-        return await self.call(AGENTIC, "mailbox.send", "user", {"continuity_id": cid, "message": message})
+        return await self.call(f"{AGENTIC}/mailbox", "mailbox.send", "user", {"continuity_id": cid, "message": message})
 
     async def open_gate(self, gate: str) -> None:
         await self.call(TEST, "test.open_gate", "user", {"gate": gate})
@@ -266,7 +305,7 @@ class Driver:
     async def cleanup(self, *cids: str) -> None:
         for cid in list(dict.fromkeys(list(cids) + self.created)):
             try:
-                await self.call(AGENTIC, "continuity.delete", "user", {"continuity_id": cid, "cascade": True})
+                await self.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": cid, "cascade": True})
             except DriverError:
                 pass
         self.created.clear()

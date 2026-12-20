@@ -1,5 +1,5 @@
 // The requests for input of a conversation: what a pilot asked the person, and the window where the person answers
-// (document/capacity_input_request.md). The texts below are PROVISIONAL, to be validated by the architect.
+// (/root/agentic/input/document/capacity_input_request). The texts below are PROVISIONAL, to be validated by the architect.
 import React, { useState } from "react";
 import type { InputItem } from "./model/journal.ts";
 import { closedText } from "./model/input.ts";

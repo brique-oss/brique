@@ -27,6 +27,7 @@ import {
 } from "../../../../Brique_Substrate/projection/Flow/flowData.js";
 import { useOpen } from "../../../Overlay/OpenContext.js";
 import { usePreview } from "../../../Overlay/PreviewContext.js";
+import { isModKey } from "../../../shared/platformKeys.js";
 import type { FlowCapacityTarget } from "../../contracts.js";
 import type { FlowExpansion } from "./contracts.js";
 import type { FlowLayoutBox } from "./flowLayoutModel.js";
@@ -552,7 +553,7 @@ function BriqueToken({
   ref: BriqueRef;
   briqueRefCallbacks?: FlowBriqueRefCallbacks;
 }) {
-  const { requestPreview } = usePreview();
+  const { requestPreview, dismissPreview } = usePreview();
   const { requestOpen } = useOpen();
   const colors = BRIQUE_TOKEN_COLORS[briqueRef.kind];
   const navigable = briqueRef.kind !== "runtime-input" && briqueRef.kind !== "runtime-alias";
@@ -567,7 +568,8 @@ function BriqueToken({
     const { context, name } = parsed;
     const elementKind = refKindToElementKind(briqueRef.kind);
 
-    if (e.metaKey) {
+    if (isModKey(e)) {
+      dismissPreview();
       briqueRefCallbacks.onActivateContext(context);
       return;
     }

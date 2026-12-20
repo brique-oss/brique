@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "read.state",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_read.go",
+    "file": "engine/reflexive/reflexive_read_state.go",
     "function": "capReadState"
   },
   "objective": {
@@ -17,7 +17,9 @@
         "params": {
           "include": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "Explicit allow-list of sections to include. Valid values: 'context', 'trace', 'wrappers', 'families', 'interfaces'. When absent, all five sections are included."
           }
         }
@@ -63,7 +65,9 @@
               "last_exit_at": "string — RFC3339Nano UTC timestamp of last exit, empty if never exited",
               "stop_requested_at": "string — RFC3339Nano UTC timestamp when stop was requested (field absent if no stop was requested)",
               "last_error": "string — last error message (field absent if no error)",
-              "ready_error": "string — readiness error message (field absent if no readiness error)"
+              "ready_error": "string — readiness error message of the last launch (field absent if no readiness error)",
+              "degraded": "boolean — true when the last launch failed (present with ready_error). The failure is not kept beyond its launch: a later call starts the wrapper again after 5 s, or once a source is newer for a build failure; wrapper.restart starts it again at once",
+              "ready_failed_at": "string — RFC3339Nano UTC timestamp of that failure (present with ready_error)"
             }
           },
           "families": {
@@ -114,14 +118,15 @@
           "read.state is strictly scoped to the current context. It does not access child context runtimes.",
           "When params.include is absent, all five sections are included: context, trace, wrappers, families, interfaces.",
           "Unknown include keys are silently ignored.",
-          "All sections reflect live frame state at the moment of execution."
+          "All sections reflect live frame state at the moment of execution.",
+          "An external caller receives the reduced state: no filesystem path, no process id, no error text that may carry a path."
         ],
         "success": [
           "Returns a payload containing only the requested sections.",
           "Each section reflects the current live runtime state of the context."
         ],
         "failure": [
-          "Fails only when frame access required for the requested sections cannot be completed."
+          "read.state does not fail once admitted: a section whose source is missing is returned empty."
         ]
       }
     }

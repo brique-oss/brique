@@ -1,4 +1,4 @@
-// Pure model of the requests for input of a conversation (document/capacity_input_request.md). A function of the view of a journal.
+// Pure model of the requests for input of a conversation (/root/agentic/input/document/capacity_input_request). A function of the view of a journal.
 
 import type { InputItem, ViewItem } from "./journal";
 

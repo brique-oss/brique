@@ -26,6 +26,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
+	"sync"
 	"time"
 
 	"brique_engine/engine/circulation"
@@ -65,7 +67,7 @@ func controlIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, readLimit
 
 		item := IngressItem{Endpoint: rt.Type, IfaceName: rt.Name, Msg: msg}
 		select {
-		case rt.Ingress <- item:
+		case rt.Ingress <- &item:
 			w.WriteHeader(http.StatusAccepted)
 		case <-done:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -75,7 +77,77 @@ func controlIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, readLimit
 	}
 }
 
-func signedExternalIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, readLimit int64, addressRate int) http.HandlerFunc {
+// Concurrent body reads on the signed listener: a slow sender holds a read, never a verification
+// slot. The total bounds memory (each read is capped by readLimit and the read timeout); the share
+// of one address keeps a few slow senders from taking every read.
+const (
+	maxSignedBodyReads           = 256
+	maxSignedBodyReadsPerAddress = 8
+	verificationSlotCount        = 32
+	// ClientAddressHeader carries the client address from a trusted reverse proxy (trusted_proxy).
+	ClientAddressHeader = "X-Brique-Client-Address"
+)
+
+// bodyReads counts the reads in progress, in total and per address bucket.
+type bodyReads struct {
+	mu        sync.Mutex
+	total     int
+	byAddress map[string]int
+}
+
+func (reads *bodyReads) acquire(bucket string) bool {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	if reads.total >= maxSignedBodyReads || reads.byAddress[bucket] >= maxSignedBodyReadsPerAddress {
+		return false
+	}
+	reads.total++
+	reads.byAddress[bucket]++
+	return true
+}
+
+func (reads *bodyReads) release(bucket string) {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	reads.total--
+	if reads.byAddress[bucket]--; reads.byAddress[bucket] <= 0 {
+		delete(reads.byAddress, bucket)
+	}
+}
+
+// clientBucket is the budget bucket of a request. Behind a reverse proxy every request comes
+// from the proxy's address: when the direct peer is one of trustedProxies, the single client
+// address it forwards in ClientAddressHeader names the bucket instead. Anyone else's header is
+// ignored.
+func clientBucket(r *http.Request, trustedProxies map[string]bool) string {
+	if len(trustedProxies) > 0 {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			if direct, err := netip.ParseAddr(host); err == nil && trustedProxies[direct.Unmap().String()] {
+				if values := r.Header.Values(ClientAddressHeader); len(values) == 1 {
+					if client, err := netip.ParseAddr(strings.TrimSpace(values[0])); err == nil {
+						return remoteBucket(net.JoinHostPort(client.String(), "0"))
+					}
+				}
+			}
+		}
+	}
+	return remoteBucket(r.RemoteAddr)
+}
+
+// TrustedProxySet parses the trusted_proxy list: exact IP addresses.
+func TrustedProxySet(values []string) (map[string]bool, error) {
+	set := map[string]bool{}
+	for _, value := range values {
+		address, err := netip.ParseAddr(strings.TrimSpace(value))
+		if err != nil {
+			return nil, fmt.Errorf("trusted_proxy %q is not an IP address", value)
+		}
+		set[address.Unmap().String()] = true
+	}
+	return set, nil
+}
+
+func signedExternalIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, readLimit int64, addressRate int, trustedProxies map[string]bool) http.HandlerFunc {
 	if addressRate <= 0 {
 		addressRate = defaultAddressRatePerSecond
 	}
@@ -87,7 +159,8 @@ func signedExternalIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, re
 	// Signature verification is deliberately bounded independently from the
 	// HTTP server's connection limit. A flood cannot create an unbounded number
 	// of concurrent public-key operations.
-	verificationSlots := make(chan struct{}, 32)
+	verificationSlots := make(chan struct{}, verificationSlotCount)
+	reads := &bodyReads{byAddress: map[string]int{}}
 	neutral := func(w http.ResponseWriter) {
 		// Deliberately indistinguishable from an ordinary reverse-proxy route that
 		// does not exist: no Brique-specific header or body is emitted.
@@ -102,9 +175,23 @@ func signedExternalIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, re
 
 		// Before the body is read and before the queue: a stranger with no key can still fill
 		// the queue every peer shares, so each address has a budget of its own.
-		if !byAddress.Allow(remoteBucket(r.RemoteAddr), budget) {
+		bucket := clientBucket(r, trustedProxies)
+		if !byAddress.Allow(bucket, budget) {
 			// An address over its budget gets the same neutral answer as any stranger (D-23): a 429 would
 			// tell an unknown sender that a Brique entry point is here.
+			neutral(w)
+			return
+		}
+		// The body is read (bounded in size, in time by the server's read timeout, and in number)
+		// before a verification slot is taken: a slow sender never holds one (B-02).
+		if !reads.acquire(bucket) {
+			neutral(w)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, readLimit)
+		body, err := io.ReadAll(r.Body)
+		reads.release(bucket)
+		if err != nil {
 			neutral(w)
 			return
 		}
@@ -112,12 +199,6 @@ func signedExternalIngressHandler(rt *InterfaceRuntime, done <-chan struct{}, re
 		case verificationSlots <- struct{}{}:
 			defer func() { <-verificationSlots }()
 		default:
-			neutral(w)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, readLimit)
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
 			neutral(w)
 			return
 		}

@@ -19,6 +19,10 @@
             "type": "string",
             "_comment": "Required. Supported values: context, capacity, matter, structure, schema, document, message, intention, response."
           },
+          "resource_profile": {
+            "type": "string",
+            "_comment": "Optional for context templates. One of light, standard, intensive. Defaults to light."
+          },
           "include_raw": {
             "type": "boolean",
             "_comment": "Optional, default false. When true, also return descriptor_json (and dsl_reference_json for item_type=capacity): the raw source JSON string preserving original key order. Only needed when the caller intends to reproduce that exact key order in a later write (e.g. via content_json on edit.create). Omit for read-only inspection to avoid paying for a duplicate payload."
@@ -34,6 +38,14 @@
           "template": {
             "type": "object",
             "_comment": "Parsed template descriptor as a structured object."
+          },
+          "resource_profiles": {
+            "type": "array",
+            "_comment": "For context templates, selectable profiles ordered from light to intensive."
+          },
+          "resource_profile": {
+            "type": "string",
+            "_comment": "For context templates, the profile materialized in template and descriptor_json."
           },
           "descriptor_json": {
             "type": "string",
@@ -56,8 +68,9 @@
           "Template retrieval succeeds without mutating local context state."
         ],
         "failure": [
-          "The capacity fails when params.item_type is missing or unsupported.",
-          "The capacity fails when the corresponding embedded template cannot be loaded or parsed."
+          "code invalid, reason \"missing params\" or missing_item_type: params or item_type is missing.",
+          "code invalid, reason unsupported_item_type: item_type is not a supported element type; reason invalid_resource_profile: resource_profile is not light, standard or intensive.",
+          "code configuration, reason template_load_failed: the embedded template cannot be loaded or parsed."
         ],
         "notes": [
           "This capability is a template lookup helper for editors and generators.",

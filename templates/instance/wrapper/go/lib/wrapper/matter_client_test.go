@@ -121,8 +121,8 @@ func TestMatterClientVectors(t *testing.T) {
 		t.Errorf("inline append limit %d, want %d", InlineAppendMax, v.Append.InlineMaxBytes)
 	}
 	for _, c := range v.Pause.Cases {
-		high := float64(guardedWritePause(c.Attempt, 1, v.Pause.BaseMs, v.Pause.CapMs).Microseconds()) / 1000
-		if high != c.MaxMs || guardedWritePause(c.Attempt, 0, v.Pause.BaseMs, v.Pause.CapMs) != 0 {
+		high := float64(GuardedWritePause(c.Attempt, 1, v.Pause.BaseMs, v.Pause.CapMs).Microseconds()) / 1000
+		if high != c.MaxMs || GuardedWritePause(c.Attempt, 0, v.Pause.BaseMs, v.Pause.CapMs) != 0 {
 			t.Errorf("attempt %d: pause up to %v ms, want %v", c.Attempt, high, c.MaxMs)
 		}
 	}

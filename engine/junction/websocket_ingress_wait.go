@@ -32,7 +32,7 @@ func (s *webSocketRouteState) ingressWait() time.Duration {
 // waitForIngress offers the item to the full ingress channel until a place frees up or the wait ends. It returns whether the item was taken.
 // The read loop that calls it reads nothing from its socket meanwhile, so the peer is slowed by its own TCP window instead of losing its
 // connection. A wait of 100 ms or more is written in the connection diagnostics (at most five lines a second).
-func (s *webSocketRouteState) waitForIngress(item InterfaceIngressItem) bool {
+func (s *webSocketRouteState) waitForIngress(item *InterfaceIngressItem) bool {
 	started := time.Now()
 	timer := time.NewTimer(s.ingressWait())
 	defer timer.Stop()

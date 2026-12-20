@@ -25,7 +25,7 @@
           },
           "derived_from": {
             "type": "any",
-            "_comment": "Optional. Lineage value stored as-is in the matter descriptor under the 'derived_from' key. Accepts any JSON value: a string, an array of strings (e.g. source matter IDs), an object, or any other JSON-serializable value. The engine does not interpret or validate its shape."
+            "_comment": "Optional. Lineage of the derived Matter, stored at the top level of matter.json under 'derived_from' as a list of strings: a string is a list of one source; in an array, each non-empty string is kept (trimmed) and each object { context, matter_id } becomes \"<context>::<matter_id>\". Other values and empty items are dropped; when nothing is left the field is null. The engine does not otherwise interpret the sources."
           },
           "payload": {
             "type": "any",
@@ -66,19 +66,24 @@
         "morphing": "A caller-supplied derived matter definition and lineage becomes a new committed local matter with explicit lineage carried in its descriptor and local catalog presence.",
         "invariants": [
           "If target_matter_id is omitted, the capacity generates a fresh local matter identifier.",
-          "The provided derived_from value is stored opaquely and not normalized by the engine.",
-          "Payload materialization follows the same brique-mode-only rule as matter.create."
-          ,"Optional source_guards validate local source snapshots without interpreting derived_from."
+          "derived_from is stored as a list of source strings (see its input): a string is one source, an object { context, matter_id } becomes \"<context>::<matter_id>\", anything else is dropped. The engine never resolves or checks the sources.",
+          "Payload materialization follows the same brique-mode-only rule as matter.create.",
+          "Optional source_guards validate local source snapshots without interpreting derived_from."
         ],
         "success": [
           "On success, matter.derive returns ok=true, the concrete matter_id of the derived target, and the committed revision.",
-          "Successful derivation writes matter.json, preserves the caller-supplied lineage field, and updates the local catalog."
+          "Successful derivation writes matter.json, records the normalized lineage, and updates the local catalog."
         ],
         "failure": [
-          "The capacity refuses derivation when the designated or generated target matter_id already exists in the runtime catalog.",
-          "The capacity fails when the matter descriptor or payload cannot be marshaled or committed to disk.",
-          "The capacity refuses payload writes when the supplied matter metadata resolves to a non-brique substance mode.",
-          "The capacity refuses an initial payload above inline_max_bytes with reason=payload_too_large."
+          "code invalid, reason \"request invalid\" or \"payload is invalid\": a parameter has the wrong type or shape.",
+          "code refused, reason \"matter id is unknown\": the source Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code refused, reason \"invalid matter mode no payload allowed\": a payload is supplied for a Matter whose substance mode is not brique.",
+          "code refused, reason payload_too_large: inline data above inline_max_bytes (256 KiB by default); use http_data=true.",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code refused, reason byte_size_mismatch: the supplied expected byte size is not the current one; nothing is applied.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": the commit cannot be written; a failure before the recovery journal is durable leaves the Matter untouched, a later one is rolled forward at the next start.",
+          "The Matter write guards of engine/README.md (Engine capacity contract) apply: quarantine, pending recovery, disk floor, byte budget, heavy-operation rate and lease quota."
         ],
         "notes": [
           "Derivation creates a new local matter rather than mutating an existing one.",

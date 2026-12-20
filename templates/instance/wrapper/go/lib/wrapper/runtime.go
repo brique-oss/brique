@@ -145,12 +145,14 @@ func (r *Runtime) Run(buildBindings func(*Runtime) BindingsFragment) error {
 		r.router.Route(raw)
 	})
 
-	// stop requested -> cancellation hooks and the work context -> wait for the handlers -> shutdown hooks
+	// stop requested -> cancellation hooks, the work context and the pending calls -> wait for the handlers ->
+	// shutdown hooks. The pending calls are freed BEFORE the handlers are waited for: a handler waiting for a
+	// response that can no longer come would otherwise hold the process for its whole silence budget.
 	r.registry.RunCancel()
 	r.cancelWork()
+	r.correlator.CancelAll("wrapper stopped")
 	r.scheduler.Close()
 	r.registry.RunShutdown()
-	r.correlator.CancelAll("wrapper stopped")
 
 	if receiveErr != nil && !isExpectedClose(receiveErr) {
 		return receiveErr

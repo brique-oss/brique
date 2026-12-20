@@ -22,13 +22,16 @@ import type { TransportConnectionState } from "../../pulse/runtime/transport/Tra
 const OPEN_TIMEOUT_MS = 10_000;
 const BASE_RETRY_DELAY_MS = 200;
 const MAX_RETRY_DELAY_MS = 30_000;
-// 12 attempts, pauses doubling from 0.2 s up to 30 s: about 2 min 45 s of an engine that is down (a restart of the engine takes well under that).
-const MAX_RETRIES = 12;
-/** Application close code of the engine: a newer connection took this route (see pulse WebSocketTransport). */
+// No limit (I-06/H-02): pauses doubling from 0.2 s up to 30 s, for as long as the engine is down (a restart, an Update).
+const MAX_RETRIES = Number.POSITIVE_INFINITY;
+/**
+ * Application close code of the engine: a newer connection took this route (see pulse WebSocketTransport).
+ * The relay reports "replaced" and stays down until reconnect(): the user taking back control (decision A, H-10).
+ */
 const CLOSE_CODE_REPLACED = 4001;
 
 export type LocalWebSocketRelayOptions = {
-  /** Reconnection attempts after a loss before giving up (default 12, about 2 min 45 s; the count restarts at each successful connection). */
+  /** Reconnection attempts after a loss before giving up (default: no limit; the count restarts at each successful connection). */
   maxRetries?: number;
   baseRetryDelayMs?: number;
   maxRetryDelayMs?: number;
@@ -40,6 +43,8 @@ export interface SparkTransportRelay {
   send(serialized: string): Promise<void>;
   subscribe(callback: (serialized: string) => void): () => void;
   subscribeToConnectionState(callback: (state: TransportConnectionState) => void): () => void;
+  /** Connects again now, at a freshly resolved address; takes the route back after "replaced". */
+  reconnect(): void;
   close(): void;
 }
 
@@ -53,6 +58,11 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
   private closed = false;
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Set once a first connection was attempted: later opens resolve the address again (H-02).
+  private started = false;
+  // Set by close code 4001; only reconnect() clears it.
+  private replaced = false;
+  private resolving: Promise<void> | null = null;
   private state: TransportConnectionState = "disconnected";
   private readonly messageSubscribers = new Set<(serialized: string) => void>();
   private readonly stateSubscribers = new Set<(state: TransportConnectionState) => void>();
@@ -70,13 +80,30 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
   }
 
   open(): void {
-    if (this.closed || this.socket) return;
-    this.connect();
+    if (this.closed || this.socket || this.replaced) return;
+    if (!this.started) {
+      this.started = true;
+      this.connect();
+      return;
+    }
+    // A later open — a send after a loss, the retries spent or not: a fresh
+    // address and a fresh retry budget, never the old address again (H-02).
+    this.restartReconnection();
+  }
+
+  reconnect(): void {
+    if (this.closed) return;
+    this.replaced = false;
+    this.started = true;
+    if (this.socket) return;
+    this.restartReconnection();
   }
 
   async send(serialized: string): Promise<void> {
     assertSerializedSize(serialized);
+    if (this.replaced) throw new Error("Spark transport replaced: this route was opened in another window");
     this.open();
+    if (this.resolving) await this.resolving;
     const socket = await this.waitForOpen();
     await new Promise<void>((resolve, reject) => {
       socket.send(serialized, (error) => error ? reject(error) : resolve());
@@ -136,10 +163,15 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
       // close drives the state transition and bounded reconnect.
     });
     socket.on("close", (code: number) => {
-      if (this.socket === socket) this.socket = null;
-      this.setState("disconnected");
+      if (this.socket !== socket) return;
+      this.socket = null;
       // Replaced by another client of the route: reconnecting would displace it in turn.
-      if (code === CLOSE_CODE_REPLACED) return;
+      if (code === CLOSE_CODE_REPLACED && !this.closed) {
+        this.replaced = true;
+        this.setState("replaced");
+        return;
+      }
+      this.setState("disconnected");
       if (!this.closed) this.scheduleReconnect();
     });
   }
@@ -150,21 +182,37 @@ export class LocalWebSocketRelay implements SparkTransportRelay {
     this.retries += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      void this.reconnect();
+      if (!this.resolving) this.resolving = this.reconnectNow();
     }, delay);
   }
 
-  private async reconnect(): Promise<void> {
-    if (this.closed || this.socket) return;
-    if (this.resolveReconnectUrl) {
+  private restartReconnection(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retries = 0;
+    if (!this.resolving) this.resolving = this.reconnectNow();
+  }
+
+  private reconnectNow(): Promise<void> {
+    return (async () => {
+      // Yield first: `resolving` is assigned before this body can clear it.
+      await Promise.resolve();
       try {
-        this.url = await this.resolveReconnectUrl();
-      } catch {
-        this.scheduleReconnect();
-        return;
+        if (this.closed || this.socket || this.replaced) return;
+        if (this.resolveReconnectUrl) {
+          try {
+            this.url = await this.resolveReconnectUrl();
+          } catch {
+            this.scheduleReconnect();
+            return;
+          }
+        }
+        if (this.closed || this.socket || this.replaced) return;
+        this.connect();
+      } finally {
+        this.resolving = null;
       }
-    }
-    this.open();
+    })();
   }
 
   private waitForOpen(): Promise<WebSocket> {

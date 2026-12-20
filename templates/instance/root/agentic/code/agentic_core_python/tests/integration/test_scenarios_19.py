@@ -432,7 +432,7 @@ class S67AtelierDelegation(AtelierScenario):
     async def test_a_pilot_delegates_the_inquiry_and_receives_the_result(self):
         d, p, c = self.d, "it_s67_delegation_p", "it_s67_delegation_c"
         await self.reset_atelier()
-        make_child = {"id": "mk_{{call}}", "target_capacity": "/root/agentic/continuity.create", "await_response": True,
+        make_child = {"id": "mk_{{call}}", "target_capacity": "/root/agentic/continuity/continuity.create", "await_response": True,
                       "parameters": {"continuity_id": c, "pilot_ref": FAKE_PILOT, "initial_intention": "Enquêter sur l'expédition.", "parent_id": p}}
         await d.reset_world([
             {"when": {"continuity": p, "stimulus": "active_wait_result", "call_index": 3}, "then": {"output": say("La fille confirme: EXP-42 est retardée.")}},

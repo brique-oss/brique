@@ -33,7 +33,7 @@ The pilot supplies a candidate, using the Brique Schema gabarit convention (`fun
     "constraints": ["Configurable at invocation"],
     "expected_results": ["Distinguish satisfiable, unsatisfiable and unknown"]
   },
-  "associations": [{"ctx_id":"/root/agentic","element_kind":"capacity","name":"pilot.activate"}],
+  "associations": [{"ctx_id":"/root/agentic/runtime","element_kind":"capacity","name":"pilot.activate"}],
   "semantic": {"cognition":{"reasoning":{"method":"constraint_resolution"}}}
 }
 ```
@@ -51,7 +51,7 @@ Descriptor `<id>.json` and substance `<id>.requirement` (JSON despite extension)
     "requirement":{
       "state":"pending",
       "status":"open",
-      "associated_element_id":["ctx:/root/agentic:capacity:pilot.activate"],
+      "associated_element_id":["ctx:/root/agentic/runtime:capacity:pilot.activate"],
       "candidate_hash":"<SHA-256 of canonical candidate>",
       "meaning":{"cognition":{"reasoning":{"method":"constraint_resolution"}}}
     }
@@ -119,8 +119,8 @@ This version aligns with the supplied Memory implementation, rather than the ear
 
 ## 9. Implementation
 
-What is realized, against this specification, in both wrappers (`agentic_core_python` first, `agentic_core_rust` kept identical by the
-shared corpus `root/agentic/vectors/agentic_conformance.json.gz`). The five descriptors are served by `agentic_core_rust`.
+What is realized, against this specification, in both wrappers, with shared contractual tests in the declaring Context.
+The five descriptors are served by `agentic_core_rust`.
 
 - **Location.** `root/agentic/requirement`: `context.json`, five capacity descriptors, five Schemas, this document; the code in
   `code/agentic_core_python/requirement_*.py` and `code/agentic_core_rust/requirement_*.rs`, bound by the wrappers of `/root/agentic`;
@@ -145,10 +145,9 @@ shared corpus `root/agentic/vectors/agentic_conformance.json.gz`). The five desc
   `requirement.resolve`.
 - **Policy.** `pilot.activate` submits `parameters.candidate.context` of an intention to `requirement.emit` to the pilot policy, as for
   `memory.memorize`.
-- **Cognitive vocabulary.** The pilot receives it at each activation (`root/agentic/document/cognitive_vocabulary.md`): `requirement.prepare`
+- **Cognitive vocabulary.** The pilot receives it at each activation (`root/agentic/runtime/document/cognitive_vocabulary.md`): `requirement.prepare`
   does not repeat it.
 - **Pilot and architect.** No requirement section in `pilot_definition` and no change of the inference loop: a pilot assembles
   `requirement_guide` into its prompt and lists the two capacities; the architect framework (`/root/mcp/matter/brique_framework.md`,
   section 6) describes explicit perception, full reading, construction, validation and resolution.
-- **Tests.** `tests/contract/test_requirement.py` (the five contracts line by line, `test_zz_coverage`), the pilot policy scenario in
-  `memory_scenarios.py`, the cognitive scenarios in `cognitive_scenarios.py`; all recorded in the corpus and replayed by `cargo test`.
+- **Contract and implementation tests.** Each Requirement Capacity has its contract file under `requirement/test/`, run against the descriptor-selected wrapper through `/root/validation/capacity.validate`. The Python implementation scenarios and Rust unit tests exercise internal behavior separately.

@@ -52,7 +52,7 @@
       "description": "Prépare un brouillon de réclamation, jamais envoyé. Paramètres : commande_id, motif, faits (objet)."
     },
     {
-      "ref": "/root/agentic/continuity.create",
+      "ref": "/root/agentic/continuity/continuity.create",
       "target_type": "user",
       "description": "Crée une fille. Paramètres : continuity_id (nouveau), pilot_ref = {\"context\": \"/root/atelier/validation_agentic\", \"matter_id\": \"pilote_guide\"}, initial_intention (texte, avec l'identifiant de la continuité parente), parent_id (ton propre continuity_id, indiqué dans le dernier message que tu reçois). Puis envoie-lui son travail par un message de genre continuity et attends-la avec un wait_group sur la continuité."
     }
@@ -70,10 +70,10 @@
   "allowed_capacities": [
     "/root/vocabulary.query",
     "/root/meaning.query",
-    "/root/agentic/continuity.create",
-    "/root/agentic/mailbox.send",
-    "/root/agentic/pilot.activate",
-    "/root/agentic/continuity.project",
+    "/root/agentic/continuity/continuity.create",
+    "/root/agentic/mailbox/mailbox.send",
+    "/root/agentic/runtime/pilot.activate",
+    "/root/agentic/continuity/continuity.project",
     "/root/atelier/validation_agentic/*/matter.read"
   ],
   "allowed_contexts": [

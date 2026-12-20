@@ -12,7 +12,7 @@ An interface that one starts to **converse with Matter pilots**, see one's conve
 
 - A **hierarchical list** of the conversations, with the state of each and the notion of new message.
 - A **conversation window** per lineage, which displays the journal like a chat.
-- **Start a chat**: a root continuity with the guide (`guide_brique`).
+- **Start a chat**: invoke `/root/agentic/runtime/pilot.launch` with the guide Matter `/root/agentic/pilot/guide_brique` as `pilot_ref` and the person's first message.
 - A single user (`user:1`).
 
 Outside the first version: the input request of a workflow (pop-up), the tools in progress, the cost, the controls (suspend, delete), the search for a pilot other than the guide.
@@ -66,6 +66,8 @@ A decision of the pilot (`completion`) repeats its messages and its intentions, 
 
 The header of the window carries two buttons. **Stop** (becomes **Resume** when the conversation is suspended) and **Delete** (with confirmation, and mention of the sub-continuities that go with it). These are control messages (`suspend`, `resume`, `delete` with `cascade`) sent by `mailbox.send` to the head continuity: the engine applies them at a safe point, the interface writes nothing else. After a deletion, the selection is emptied.
 
+A run that died with the wrapper (engine stop, rebuild after a `build.watch` change) is not restarted by itself (decision J2-02). The runtime Matter does not change when the process stops, so the interface asks `continuity.stranded` about the continuities whose runtime says `running` or `waiting`, and about the open one, when that set changes and every `watchdogMs`. A stranded continuity is shown **interrupted** in the list and the window, with a sentence under the stream; **Stop** becomes **Resume**, which calls `pilot.recover` for that continuity (no message created, no intention replayed). A collapsed parent carries a `!` badge when a hidden sub-conversation is interrupted.
+
 ## "New message"
 
 A **read cursor** per lineage: up to which line the user has read. It is a persistent state, therefore in a Matter and not in the interface. The capacity `reading.mark` (monotonic: the cursor never goes back, see `capacity_reading_mark.md`) writes the `reading_cursors` Matter; the interface calls it when the window is open and the end of the journal is visible, and reads the Matter through a subscription. The "new" messages are those of the pilot (`pilot`), of a child (`continuity`) and the errors (`error`) placed after the cursor. The badge of the list counts these lines.
@@ -78,7 +80,7 @@ A **read cursor** per lineage: up to which line the user has read. It is a persi
 | `running` | running |
 | `waiting` | waiting for a tool |
 | `suspended` | suspended |
-| does not restart (`continuity.stranded`) | stranded |
+| does not restart (`continuity.stranded`) | interrupted |
 | archived (has a successor) | superseded by the rest of the conversation |
 
 The texts of the interface (buttons, empty states, separators) are in English, like the guide; they are gathered in the model (`STATE_LABELS`, `METRIC_LABELS`, `INPUT_LABELS`) or in the components.
@@ -91,7 +93,7 @@ The texts of the interface (buttons, empty states, separators) are in English, l
 
 ## Verified on the real engine
 
-Done with the Pulse hooks in a test render, against the started engine (scripts in `code/agentic_core/tests/ui_pulse/`):
+The original Pulse qualification was performed in a test render against the started engine. Observations from that qualification:
 
 1. **The events arrive for the four Matters of a continuity.** The journal emits one `matter_appended` per line appended, with consecutive `lineOffset` and `totalLines`; `runtime_<id>` and `mailbox_<id>` emit `matter_written` (about four runtime writes and three mailbox writes per message processed); the header does not move as long as nothing is written to it.
 2. **`useMatterSubscription` notifies without refreshing**: the status goes to `stale` and the data stays old. It is `useMatter` with `subscribe` and `refetchOnEvent` that re-reads. The data read is an object `{ bytes, byte_range, kind, size, total_bytes }`, the content is in `bytes`.
@@ -208,6 +210,6 @@ The data comes from the journal; the token detail comes from the `inference_meas
 
 ## Open decisions
 
-- **A single client per route (engine).** The local WebSocket routes (wrappers, Spark, the local block) keep one connection per route: a new connection replaces the old one, which receives the close code 4001 and does not reconnect. One local interface at a time needs nothing more. Several simultaneous clients are a web-mode need, and the public web entry (`communication/public_websocket.go`) and the browser bridge already give each connection its own channel, with limits and cleanup at close. Not needed for local use; to revisit only if a scenario uses the local routes with several clients.
+- **A single client per route (engine).** The local WebSocket routes (wrappers, Spark, the local block) keep one connection per route: a new connection replaces the old one, which receives the close code 4001 and does not reconnect by itself: its window shows that it was opened elsewhere and offers **Take back control** (decision A, review H-10). One local interface at a time needs nothing more. Several simultaneous clients are a web-mode need, and the public web entry (`communication/public_websocket.go`) and the browser bridge already give each connection its own channel, with limits and cleanup at close. Not needed for local use; to revisit only if a scenario uses the local routes with several clients.
 - **The texts of the interface** (state labels, wait lines, connection banner, buttons, separators, metrics and input labels) are provisional and wait for the validation of the architect.
 - **A periodic restart of the continuities that have an unprocessed mailbox entry**: to decide after measuring (a wake-up lost because the process stopped is today recovered only by a new message or by `pilot.recover`).

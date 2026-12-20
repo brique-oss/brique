@@ -9,7 +9,7 @@
   },
   "functional": {
     "format": "json",
-    "schema_ref": "/root/agentic/schema/reading_data"
+    "schema_ref": "/root/agentic/continuity/schema/reading_data"
   },
   "objective": {
     "description": "Where each reader has read up to in each conversation.",

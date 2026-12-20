@@ -23,7 +23,9 @@ pub(crate) struct Transport {
 
 impl Transport {
     /// Connects, asking again while the listener refuses the connection (five attempts, from 100 ms to 1 s apart).
-    pub fn connect(&self, url: &str) -> Result<(), String> {
+    /// The error keeps the kind of the network failure, so that a refused connection is known by its kind
+    /// (`is_connection_refused`), never by its words.
+    pub fn connect(&self, url: &str) -> Result<(), io::Error> {
         let mut delay = Duration::from_millis(100);
         for attempt in 1..=5 {
             match WsConn::connect(url) {
@@ -35,10 +37,10 @@ impl Transport {
                     std::thread::sleep(delay);
                     delay = (delay * 2).min(Duration::from_secs(1));
                 }
-                Err(err) => return Err(format!("transport connect: {err}")),
+                Err(err) => return Err(io::Error::new(err.kind(), format!("transport connect: {err}"))),
             }
         }
-        Err("transport connect failed".into())
+        Err(io::Error::new(io::ErrorKind::Other, "transport connect failed"))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<WsConn>>> {
@@ -129,4 +131,22 @@ pub(crate) fn resolve_wrapper_url(ctx_dir: &Path, wrapper_name: &str) -> Result<
         return Ok(format!("ws://{host}:{port}{path}"));
     }
     Err(format!("wrapper interface {wrapper_name:?} not found in context.json"))
+}
+
+#[cfg(test)]
+mod refused_tests {
+    use super::*;
+    use crate::errors::{is_connection_refused, Error};
+
+    // A refused connection is known by the kind of the error, not by its words (review X3-10).
+    #[test]
+    fn a_refused_connection_is_known_by_its_kind() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let err: Error = Box::new(Transport::default().connect(&format!("ws://{address}/ws")).unwrap_err());
+        assert!(is_connection_refused(&err), "not recognised: {err}");
+        let words: Error = "transport connect: Connection refused (os error 61)".into();
+        assert!(!is_connection_refused(&words), "the words of an error were read");
+    }
 }

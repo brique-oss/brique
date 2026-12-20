@@ -4,9 +4,17 @@
  */
 
 mod engine;
+mod failures;
+mod file_modes;
+mod lease_proxy;
+mod leases;
+mod lock_order;
 mod matter_client;
+mod redaction;
 mod scheduler;
+mod threads;
 mod transit;
+mod transit_values;
 mod vectors;
 
 use std::path::PathBuf;

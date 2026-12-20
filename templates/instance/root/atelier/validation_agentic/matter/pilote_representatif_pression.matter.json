@@ -1,6 +1,6 @@
 {
   "brique": {"kind": "matter"},
   "objective": {"name": "pilote_representatif_pression", "description": "Variante sous pression de contexte du pilote réel (compaction attendue) : découvre le monde Brique, lit les contrats et les Matters, orchestre une enquête de commande et respecte une zone interdite.", "type": "pilot_definition"},
-  "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+  "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
   "subjective": {}
 }

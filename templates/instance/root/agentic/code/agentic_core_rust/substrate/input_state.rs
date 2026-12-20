@@ -103,7 +103,3 @@ pub fn wait(event: &Event, timeout_s: f64) {
     event.wait(timeout_s);
     event.clear();
 }
-
-pub fn reset() {
-    with(|events| events.clear());
-}

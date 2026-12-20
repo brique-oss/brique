@@ -17,7 +17,7 @@
         "params": {
           "mode": {
             "type": "string",
-            "_comment": "Required. Accepted values: 'events' (ordered trace events), 'statistics' (one Capacity summary), or 'facets' (aggregated counts)."
+            "_comment": "Optional, default 'events'. Accepted values (case-insensitive): 'events' (ordered trace events), 'statistics' (one Capacity summary), or 'facets' (aggregated counts)."
           },
           "scope": {
             "type": "string",
@@ -25,11 +25,11 @@
           },
           "limit": {
             "type": "integer",
-            "_comment": "Optional. Maximum number of events to return. Applies to events mode only."
+            "_comment": "Optional, default 50, from 1 to 500. Maximum number of events to return. Applies to events mode only."
           },
           "offset": {
             "type": "integer",
-            "_comment": "Optional. Zero-based event offset for pagination. Applies to events mode only."
+            "_comment": "Optional, default 0, from 0 to 1000000. Zero-based event offset for pagination. Applies to events mode only."
           },
           "order_by": {
             "type": "string",
@@ -45,7 +45,7 @@
           },
           "time_range": {
             "type": "object",
-            "_comment": "Optional inclusive window {from_ts_ns, to_ts_ns}. Both Unix-nanosecond integer fields are required together."
+            "_comment": "Optional inclusive window {from_ts_ns, to_ts_ns}. Both non-zero Unix-nanosecond integer fields are required together; reversed bounds are swapped."
           }
         }
       },
@@ -57,7 +57,7 @@
           },
           "facets": {
             "type": "object",
-            "_comment": "Present in facets mode. Aggregated occurrence counts by trace_kind, family, reason_code, msg_kind, principal and cap."
+            "_comment": "Present in facets mode. Aggregated occurrence counts by trace_kind, family, reason_code, msg_kind, principal and cap, each a list of {value, count}. A Context without trace answers the same keys with empty lists."
           },
           "statistics": {
             "type": "object",
@@ -73,7 +73,7 @@
           },
           "diagnostics": {
             "type": "object",
-            "_comment": "Present when the trace folder was accessible. Contains: { trace_folder (string — absolute path of the trace folder scanned) }."
+            "_comment": "Present when the trace folder was accessible. Contains trace_folder: the absolute path of the trace folder scanned for a local caller, the path relative to the addressed Context for an external caller (an engine filesystem path never reaches an external caller)."
           }
         }
       },
@@ -85,23 +85,29 @@
         "morphing": "A local trace inspection request becomes an ordered events list, a Capacity statistics summary, or aggregated facets counts over the selected local trace history, with timing and diagnostics.",
         "invariants": [
           "scope=context reads only the addressed Context; scope=instance in events mode on /root reads all Context trace folders and applies one global order and offset.",
-          "Projection work is bounded by file count, total scanned bytes, line count and build duration. A partial bounded result reports diagnostics.resource_truncated=true.",
-          "scope=instance shares one duration budget (3.5 s) across every Context trace folder, below the time a substrate caller waits; folders left once it is spent are not read and are counted in diagnostics.trace_folders_unscanned, with diagnostics.resource_truncated=true. A caller that knows when a flow began passes time_range so older segments are skipped.",
+          "Projection work is bounded by file count, total scanned bytes, line count and build duration (3.5 s for every mode and scope, well below the 10 s a substrate caller such as the editor waits without an answer). A partial bounded result reports diagnostics.resource_truncated=true.",
+          "A page in 'ts_ns DESC' is read from the newest segment backwards and stops once offset+limit events match (diagnostics.read_order=newest_first): a bound cuts the oldest events, never the newest, and the last page costs about the last segment. A root_intention_id filter is read in chronological order, since it discovers the intentions of a flow in the order they happened; diagnostics.events_matched counts the matches among what was read.",
+          "scope=instance shares one duration budget (3.5 s) across every Context trace folder, below the time a substrate caller waits: each folder gets an even share of what is left, so a large trace does not take the budget of the Contexts after it (a folder cut by its share is counted in diagnostics.trace_folders_truncated); folders left once it is spent are not read and are counted in diagnostics.trace_folders_unscanned, with diagnostics.resource_truncated=true. A caller that knows when a flow began passes time_range so older segments are skipped.",
           "When time_range is absent, all available local trace segments are scanned.",
-          "When time_range is present, both from_ts_ns and to_ts_ns are required; providing only one is invalid.",
+          "When time_range is present, both from_ts_ns and to_ts_ns are required and non-zero; providing only one is invalid. Reversed bounds are swapped.",
           "Statistics mode is Context-local and requires filters.cap; it matches that Capacity exactly and may additionally distinguish filters.type.",
           "Exactly one of events, statistics or facets is populated in the response, depending on the requested mode.",
-          "An empty trace folder is treated as a valid empty result, not as an error."
+          "An empty or absent trace folder is treated as a valid empty result, not as an error: no events, statistics with zero calls, or facets with every key and no value.",
+          "An external caller without the trace payload right of the Context receives events without their message content; asking explicitly for payloads is refused.",
+          "diagnostics never carries an engine filesystem path to an external caller: trace_folder is relative to the addressed Context."
         ],
         "success": [
           "On success, returns events, statistics or facets, together with duration_ms and diagnostics.",
           "window_applied is included when a time_range was resolved."
         ],
         "failure": [
-          "The capacity fails when mode is missing or not one of the accepted values.",
-          "The capacity fails when time_range is present but missing either 'from' or 'to'.",
-          "The capacity fails when limit, offset, or order_by have invalid formats.",
-          "The capacity fails when the local trace projection cannot be built or queried."
+          "code invalid, reason invalid_mode: mode is not one of events, statistics, facets (an absent or blank mode means events).",
+          "code invalid, reason invalid_time_range: time_range is not an object, or lacks a non-zero from_ts_ns or to_ts_ns.",
+          "code invalid, reason invalid_limit, invalid_offset, invalid_order_by or invalid_scope: the paging, ordering or scope is malformed (limit not an integer from 1 to 500, offset not an integer from 0 to 1000000, order_by other than ts_ns ASC or ts_ns DESC, scope=instance outside events mode on /root).",
+          "code invalid, reason statistics_capacity_missing: statistics mode without filters.cap.",
+          "code unauthorized, reason payloads_not_authorized: an external caller asks for payloads it may not read.",
+          "code unavailable, reason trace_folder_missing: the loop has no Context directory (defence in depth: every running Context has one).",
+          "code internal, reason projection_failed or statistics_failed: the local trace projection cannot be built; reason query_failed: the query fails (code unavailable when the database is busy, invalid when the query is rejected)."
         ],
         "notes": [
           "The facets projection is request-scoped and is not part of authoritative trace state; events are read directly from authoritative JSONL segments.",

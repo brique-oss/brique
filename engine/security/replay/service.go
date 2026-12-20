@@ -19,6 +19,7 @@ const MinimumRetentionAfterExpiry = 30 * time.Second
 type Coordinator interface {
 	Reserve(context.Context, Key, string, time.Time) (Reservation, error)
 	ReserveRefusal(context.Context, Key, string, time.Time) (Reservation, error)
+	ReserveWith(context.Context, Key, string, time.Time, ReserveOptions) (Reservation, error)
 	MarkDispatched(Key, string) error
 	RecordRunning(Key, string, []byte) error
 	Complete(Key, string, []byte) error
@@ -86,12 +87,35 @@ func (service *Service) ReserveRefusal(ctx context.Context, key Key, requestHash
 }
 
 func (service *Service) reserve(ctx context.Context, key Key, requestHash string, expiresAt time.Time, refusalOnly bool) (Reservation, error) {
+	return service.ReserveWith(ctx, key, requestHash, expiresAt, ReserveOptions{RefusalOnly: refusalOnly})
+}
+
+// ReserveOptions qualifies a reservation.
+type ReserveOptions struct {
+	// RefusalOnly: the request is answered with a refusal and never dispatched (ReserveRefusal).
+	RefusalOnly bool
+	// Lifetime > 0 means the envelope expires: its entry leaves no proof once dropped. Lifetime is
+	// the longest life of such an envelope (wire.MaxLifetime).
+	Lifetime time.Duration
+	// RatePerSecond and Burst are the principal's announced rate (0: not limited). The principal
+	// may then hold what that rate needs over the life of an entry, beyond the ledger's default
+	// share: rate × (Lifetime + retention) + burst (decision B of X2-06).
+	RatePerSecond int
+	Burst         int
+}
+
+// ReserveWith reserves a request with its options.
+func (service *Service) ReserveWith(ctx context.Context, key Key, requestHash string, expiresAt time.Time, options ReserveOptions) (Reservation, error) {
 	if service == nil || service.batcher == nil {
 		return Reservation{}, ErrUnavailable
 	}
+	quota := 0
+	if options.RatePerSecond > 0 && options.Lifetime > 0 {
+		quota = int(float64(options.RatePerSecond)*(options.Lifetime+service.retention).Seconds()) + options.Burst
+	}
 	return service.batcher.reserve(ctx, reserveRequest{
 		key: key, requestHash: requestHash, expiresAt: expiresAt, retainUntil: expiresAt.Add(service.retention),
-		refusalOnly: refusalOnly,
+		refusalOnly: options.RefusalOnly, expiring: options.Lifetime > 0, quota: quota,
 	})
 }
 

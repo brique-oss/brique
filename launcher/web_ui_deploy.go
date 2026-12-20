@@ -21,6 +21,10 @@ var sshTargetPattern = regexp.MustCompile(`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA
 type deploymentTarget struct {
 	Host      string `json:"host"`
 	Directory string `json:"directory"`
+
+	// pinned is the signing-key fingerprint a registered deployment must still pin: every script sent to it
+	// checks it first (review F-02). Empty before registration.
+	pinned string
 }
 
 type deploymentTargetReview struct {

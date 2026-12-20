@@ -15,6 +15,11 @@ import (
 	"strings"
 )
 
+// ReadyLinePrefix starts the one stdout line brique-web prints once it serves, followed by
+// its loopback URL. The supervisor waits for it: it is the readiness handshake between the
+// two programs, declared here so that both read the same words.
+const ReadyLinePrefix = "Brique web host ready: "
+
 // ValidateLoopbackAddress reports whether address is an explicit loopback host:port.
 func ValidateLoopbackAddress(address string) error { return RequireLoopbackAddress(address) }
 

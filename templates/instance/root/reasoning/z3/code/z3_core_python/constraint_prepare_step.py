@@ -7,6 +7,7 @@ from constraint_problem import preparation
 
 
 # <brique:capacity name="constraint.prepare_step">
+# <brique:section id="#root">
 async def constraint_prepare_step(params) -> dict:
     """One event of the preparation of constraint.prepare becomes its next step (capacity/constraint.prepare_step.json)."""
     from wrapper.errors import CapacityCallError

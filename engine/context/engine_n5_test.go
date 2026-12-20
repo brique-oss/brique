@@ -292,37 +292,6 @@ func portReachable(addr string) bool {
 	return true
 }
 
-func copyDirRecursiveN5(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", src)
-	}
-	if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
-		if entry.IsDir() {
-			if err := copyDirRecursiveN5(srcPath, dstPath); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := copyFileN5(srcPath, dstPath); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func copyFileN5(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -434,12 +403,6 @@ func childLoop(root *ContextLoop, name string) *ContextLoop {
 	return root.childLoops[name]
 }
 
-func startN5SecurityPair(t *testing.T, rootADir, rootBDir string, regA, regB *junction.ContextCommRegistry, targetB, targetA string) (*manager.Manager, *manager.Manager) {
-	t.Helper()
-	kit := startN5SecurityKit(t, rootADir, rootBDir, regA, regB, targetB, targetA, nil)
-	return kit.managerA, kit.managerB
-}
-
 // n5SourceForB, when set while a harness starts, makes B's first policy a compiled access
 // source instead of the generated names policy. The suites are sequential, so a package
 // variable set by newEngineN5HarnessSource around the start is safe.
@@ -503,7 +466,7 @@ type n5SecurityKit struct {
 	publicA, publicB     ed25519.PublicKey
 }
 
-// startN5SecurityKit is startN5SecurityPair with the policy B grants to A chosen by
+// startN5SecurityKit starts the N5 security pair with the policy B grants to A chosen by
 // the caller (nil: permissive, as in the original suites).
 func startN5SecurityKit(t *testing.T, rootADir, rootBDir string, regA, regB *junction.ContextCommRegistry, targetB, targetA string, allowB func(trust.Catalog) trust.PermissionSet) *n5SecurityKit {
 	t.Helper()
@@ -1304,10 +1267,13 @@ func TestEngine_N5_ENG_08_RemoteRootUnavailableFailsClosed(t *testing.T) {
 		"@ext_"+h.pubB+":/root",
 		n5SinkAID,
 	))
+	// Fails closed: nothing runs, and the caller is told by its own instance that the
+	// outcome is unknown instead of waiting for the silence of the peer.
 	select {
 	case msg := <-h.sinkA:
-		t.Fatalf("unexpected terminal output on remote unavailable: %#v", msg)
-	case <-time.After(500 * time.Millisecond):
+		requireUnknownOutcomeFromTheCaller(t, msg, true, "a remote root that is down")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the caller was left waiting on a remote root that is down")
 	}
 }
 

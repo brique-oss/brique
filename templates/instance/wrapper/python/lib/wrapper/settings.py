@@ -43,7 +43,9 @@ SETTINGS: dict[str, Setting] = {
         Setting("BRIQUE_CAS_ATTEMPTS", 12, 1, "tolerant"),
         Setting("BRIQUE_CAS_PAUSE_BASE_MS", 2, 0, "tolerant"),
         Setting("BRIQUE_CAS_PAUSE_CAP_MS", 50, 0, "tolerant"),
-        Setting("BRIQUE_HEARTBEAT_MS", 10000, 50, "tolerant"),
+        Setting("BRIQUE_HEARTBEAT_MS", 3000, 50, "tolerant"),
+        Setting("BRIQUE_CALL_SILENCE_MS", 10000, 50, "tolerant"),
+        Setting("BRIQUE_MAX_DURATION_MS", 120000, 1000, "tolerant"),
     )
 }
 

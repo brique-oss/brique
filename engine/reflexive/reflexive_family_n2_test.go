@@ -122,7 +122,7 @@ func mkReflexiveIntention(id, cap string) circulation.Message {
 
 func TestReflexiveFamily_N2_REF_01_LocalCapabilityDispatchesResponse(t *testing.T) {
 	h := newReflexiveFamilyN2Harness(t)
-	h.loop.caps["cap_n2_ok"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_ok"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		loop.emitResponseOK(msg.Intention, map[string]any{"ok": true})
 	}
 
@@ -179,7 +179,7 @@ func TestReflexiveFamily_N2_REF_04_SaturationEmitsBusyResponse(t *testing.T) {
 	h := newReflexiveFamilyN2Harness(t)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	h.loop.caps["cap_n2_block"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_block"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		close(blocked)
 		<-release
 		loop.emitResponseOK(msg.Intention, map[string]any{"done": true})
@@ -206,7 +206,7 @@ func TestReflexiveFamily_N2_REF_CONC_01_JobAndOrphanResponseRemainIsolated(t *te
 	h := newReflexiveFamilyN2Harness(t)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	h.loop.caps["cap_n2_mix"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_mix"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		close(blocked)
 		<-release
 		loop.emitResponseOK(msg.Intention, map[string]any{"id": msg.Intention.IntentionID})
@@ -229,7 +229,7 @@ func TestReflexiveFamily_N2_REF_CONC_01_JobAndOrphanResponseRemainIsolated(t *te
 
 func TestReflexiveFamily_N2_REF_CONC_02_AdmittedBurstRemainsNonBlocking(t *testing.T) {
 	h := newReflexiveFamilyN2Harness(t)
-	h.loop.caps["cap_n2_burst"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_burst"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		loop.emitResponseOK(msg.Intention, map[string]any{"id": msg.Intention.IntentionID})
 	}
 
@@ -254,7 +254,7 @@ func TestReflexiveFamily_N2_REF_CONC_03_StopDoesNotDeadlockOrDoubleEmit(t *testi
 	h := newReflexiveFamilyN2Harness(t)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	h.loop.caps["cap_n2_stop"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	h.loop.testCapTable()["cap_n2_stop"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		close(blocked)
 		<-release
 		loop.emitResponseOK(msg.Intention, map[string]any{"done": true})

@@ -39,8 +39,8 @@
             "type": "object",
             "_comment": "Optional atomic semantic patch. Canonical form: { operations: [{ op: 'set'|'add'|'remove'|'delete'|'insert'|'test', path: (string|non-negative integer)[], value?: any }] }. Numeric segments address arrays; string segments address object keys. delete omits value; all other ops require it. Legacy {add:[...], remove:[...]} remains accepted but cannot be mixed with operations. path[0] must be objective, subjective, functional, or brique; those root sections cannot be deleted or replaced by non-objects. semantic_patch never reaches matter substance/data; use params.data or an HTTP upload lease for business content."
           },
-        "data": {
-          "type": "any",
+          "data": {
+            "type": "any",
             "_comment": "Optional small inline substance payload, mutually exclusive with http_data=true. Strings become raw bytes; other values are JSON-marshaled. The encoded payload must not exceed engine_config.matter.inline_max_bytes (256 KiB by default); request an HTTP upload lease for larger content. How matter.read later serializes inline content is controlled separately by brique.substance_type."
           },
           "http_data": {
@@ -73,7 +73,7 @@
       },
       "effects": {
         "matter_descriptor": "matter.json may be rewritten.",
-        "matter_substance": "The substance file (matter/<id>.<format>, extension data when functional.format is absent) may be replaced inline or via an HTTP lease when the matter stays in brique mode.",
+        "matter_substance": "The substance file (matter/<id>.<format>, extension data when functional.format is absent; functional.format is one segment of 1 to 32 letters, digits, '_' or '-', and any other is refused with code invalid) may be replaced inline or via an HTTP lease when the matter stays in brique mode.",
         "subscriptions": "Local brique subscribers may be notified after a successful commit."
       },
       "transformation_contract": {
@@ -91,13 +91,18 @@
           "A successful deferred write returns ok=true, matter_id, and an HTTP upload lease handle in http_data."
         ],
         "failure": [
-          "The capacity fails when matter_id is missing, no patch intent is provided, or a patch payload has the wrong shape.",
-          "The capacity refuses the entire write with a revision-mismatch error when expected_revision differs from the current revision; no requested mutation is applied.",
-          "The capacity fails when payload writing is requested outside brique mode or when the commit boundary cannot be completed.",
-          "Inline data above inline_max_bytes is refused with reason=payload_too_large; data and http_data=true cannot be supplied together.",
-          "A deferred upload fails with a revision conflict when another write commits after the lease was opened and before it is finalized.",
-          "If a multi-file commit is interrupted after its recovery journal is durable, startup deterministically rolls the transaction forward.",
-          "The capacity fails with reason=invalid_patch, and applies none of the requested operations, when any semantic_patch op's path[0] is not one of objective, subjective, functional, brique."
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code refused, reason \"no destination write defined operation canceled\": no patch, data or http_data is supplied.",
+          "code invalid, reason \"request invalid\" or \"payload is invalid\": a parameter has the wrong type or shape. data and http_data=true cannot be supplied together; expected_sha256 requires http_data=true and a hexadecimal SHA-256.",
+          "code invalid, reason \"invalid patch for meaning update\": a semantic_patch operation is malformed, fails, or its path[0] is not objective, subjective, functional or brique; none of the operations is applied.",
+          "code refused, reason \"matter mode incompatible with write\": data is supplied while the Matter is not in brique substance mode.",
+          "code refused, reason \"matter id is not in the catalogue\": the Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code refused, reason payload_too_large: inline data above inline_max_bytes (256 KiB by default); use http_data=true.",
+          "A deferred upload fails with a revision conflict when another write commits after the lease was opened and before it is finalized; the PUT answers the conflict and commits nothing.",
+          "code internal, reason \"failure during IO operation\" or \"error with file system\": the commit cannot be written; a failure before the recovery journal is durable leaves the Matter untouched, a later one is rolled forward at the next start.",
+          "code unavailable, reason lease_unbound, outcome not_run: a lease opened for an external caller cannot be bound to it (its channel closed meanwhile, or no trust runtime); the lease is closed and nothing is done.",
+          "The Matter write guards of engine/README.md (Engine capacity contract) apply: quarantine, pending recovery, disk floor, byte budget, heavy-operation rate and lease quota."
         ],
         "notes": [
           "metadata patches are merged minimally into matter.json; semantic_patch.operations is the canonical precise mutation form and legacy add/remove remains accepted.",

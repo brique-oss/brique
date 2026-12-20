@@ -31,7 +31,7 @@ type wrapperDelegationTransport interface {
 	currentWrapperConnection() (junction.WrapperConnection, bool)
 }
 
-func (l *CommLoop) routeExternalWrapperDispatch(delivery junction.Delivery, wrapperName string) {
+func (l *CommLoop) routeExternalWrapperDispatch(delivery junction.Delivery, wrapperName string, ingress bool) {
 	message, valid := delivery.Message()
 	if !valid || message.Kind != circulation.ValueKindIntention || l == nil || l.frame == nil || l.frame.CtxCommReg == nil {
 		return
@@ -48,6 +48,24 @@ func (l *CommLoop) routeExternalWrapperDispatch(delivery junction.Delivery, wrap
 	}
 	if shared.ContextAddr(l.frame.CtxId) != boundary {
 		l.forwardToContext(boundary, message, delivery)
+		return
+	}
+	// A remote capacity's Execution loop resolves the implementation, but only
+	// the wrapper's owning Context can start it. Retain the private dispatch
+	// metadata through the readiness check before handing the frame to it.
+	if ingress {
+		execution, ok := l.frame.LookupFamily(shared.FamilyExecution)
+		if !ok || execution == nil {
+			l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryUnavailable, wrapperName, fmt.Errorf("execution family unavailable for wrapper delivery")))
+			return
+		}
+		switch outcome, _ := offer(execution, delivery, contextOfferWait, l.done); outcome {
+		case offerAccepted:
+		case offerTimedOut:
+			l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryBusy, wrapperName, fmt.Errorf("execution family queue is full")))
+		default:
+			l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryStopped, wrapperName, fmt.Errorf("communication stopped before wrapper readiness")))
+		}
 		return
 	}
 	l.enqueueExternalWrapperDispatch(delivery, wrapperName, boundary)
@@ -100,7 +118,7 @@ func (l *CommLoop) enqueueExternalWrapperDispatch(delivery junction.Delivery, wr
 	case offerTimedOut:
 		store.Revoke(handle)
 		l.giveUpSlowInterface(wrapperName, runtime, waited)
-		l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryUnavailable, wrapperName, fmt.Errorf("wrapper %s is too slow: no place in its queue for %s", wrapperName, waited.Round(time.Millisecond))))
+		l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryBusy, wrapperName, fmt.Errorf("wrapper %s is too slow: no place in its queue for %s", wrapperName, waited.Round(time.Millisecond))))
 	default:
 		store.Revoke(handle)
 		l.failExternalDispatch(delivery, message, newDeliveryResult(deliveryStopped, wrapperName, fmt.Errorf("communication stopped before wrapper dispatch")))
@@ -171,7 +189,7 @@ func (l *CommLoop) enqueueExternalWrapperReturn(delivery junction.Delivery, wrap
 	case offerTimedOut:
 		l.revokeWrapperDelegation(handle)
 		l.giveUpSlowInterface(wrapperName, runtime, waited)
-		l.reportDeliveryFailure(message, newDeliveryResult(deliveryUnavailable, wrapperName, fmt.Errorf("wrapper %s is too slow: no place in its queue for %s", wrapperName, waited.Round(time.Millisecond))))
+		l.reportDeliveryFailure(message, newDeliveryResult(deliveryBusy, wrapperName, fmt.Errorf("wrapper %s is too slow: no place in its queue for %s", wrapperName, waited.Round(time.Millisecond))))
 	default:
 		l.revokeWrapperDelegation(handle)
 		l.reportDeliveryFailure(message, newDeliveryResult(deliveryStopped, wrapperName, fmt.Errorf("communication stopped before delegated wrapper response")))

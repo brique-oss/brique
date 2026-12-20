@@ -70,6 +70,11 @@ export class AuthoritySwitchTransport implements Transport {
 		return () => { this.stateSubscribers.delete(callback); };
 	}
 
+	reconnect(): void {
+		if (this.closed) return;
+		this.active?.transport.reconnect?.();
+	}
+
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;

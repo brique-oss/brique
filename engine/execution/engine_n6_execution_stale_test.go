@@ -23,6 +23,7 @@ import (
 	"brique_engine/engine/circulation"
 )
 
+//brique:covers wrapper.start | A wrapper that is running, ready and whose sources have not changed is not started again
 func TestEngine_N6_EXEC_05_StaleCompiledRuntimeRebuildsAndRestartsBeforeDispatch(t *testing.T) {
 	h := newEngineN6ExecutionHarness(t)
 

@@ -41,6 +41,7 @@ class DayBase:
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await start_real_atelier(self.d)
         await self.clean()
         await self.d.reset_world()

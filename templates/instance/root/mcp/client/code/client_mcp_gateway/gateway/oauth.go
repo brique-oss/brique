@@ -163,7 +163,7 @@ func newOAuthClient(server *Server) *http.Client {
 			return nil
 		}
 	}
-	transport := &http.Transport{Proxy: nil, DialContext: dialer.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: tlsTimeout,
+	transport := &http.Transport{Proxy: nil, DialContext: dialer.DialContext, ForceAttemptHTTP2: true, TLSClientConfig: egressTLSConfig(), TLSHandshakeTimeout: tlsTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout, MaxResponseHeaderBytes: maxResponseHeaderSize}
 	return &http.Client{
 		Timeout:       30 * time.Second,

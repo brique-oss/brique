@@ -117,6 +117,10 @@ class WorkScheduler:
     async def drain(self) -> None:
         while self._pending:
             await asyncio.gather(*tuple(self._pending), return_exceptions=True)
+            # A finished task leaves _pending through its done callback, which the loop runs later. Since Python 3.12,
+            # gathering tasks that are all done returns without yielding: give the loop a turn so those callbacks
+            # run, or this loop would spin for ever.
+            await asyncio.sleep(0)
 
     async def close(self) -> None:
         self._accepting = False

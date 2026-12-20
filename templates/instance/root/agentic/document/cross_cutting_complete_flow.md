@@ -496,7 +496,7 @@ If the process brutally disappears:
 - `mailbox` keeps the `pending` or `claimed` messages;
 - `runtime` keeps the known operational state.
 
-At restart, a possible orphan `run_id` is detected.
+A subsequent activation or explicit recovery checks the owner encoded in `run_id`, consulting its liveness Capacity if it is another wrapper. Only an orphan run is eligible for takeover. The journal, mailbox and runtime remain the durable recovery sources.
 
 ## 41. Recovery after a crash
 

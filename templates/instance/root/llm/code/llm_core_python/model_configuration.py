@@ -56,6 +56,12 @@ def validate(value, revision):
     return provider, level, MappingProxyType(levels), revision, MappingProxyType(connections)
 
 
+def start_configuration(runtime):
+    """Keep the one configuration snapshot acquired at wrapper startup."""
+    runtime.model_configuration = asyncio.create_task(load_configuration(runtime))
+    return runtime.model_configuration
+
+
 async def load_configuration(runtime):
     try:
         # Startup has wrapper authority and no parent Capacity invocation.
@@ -78,51 +84,3 @@ async def load_configuration(runtime):
         return None, exc if exc.code == "configuration" else _problem("Cannot read model_configuration", cause=exc.reason or exc.code)
     except (asyncio.TimeoutError, OSError, TypeError, ValueError, KeyError) as exc:
         return None, _problem(f"Cannot load model_configuration: {type(exc).__name__}")
-
-
-async def select(runtime, params):
-    async with runtime.scheduler.yielding():
-        configuration, problem = await asyncio.shield(runtime.model_configuration)
-    if problem is not None:
-        raise CapacityCallError(problem.code, str(problem), problem.details)
-    default_provider, default_level, levels, revision, connections = configuration
-    provider = params.get("provider")
-    level = params.get("level")
-    if provider is not None and (not _text(provider) or level is None):
-        raise _problem("A configured provider selection requires an explicit level", "invalid_model_selection")
-    provider = default_provider if provider is None else provider
-    level = default_level if level is None else level
-    if not _text(level) or level not in LEVELS:
-        raise _problem("Unsupported inference level", "invalid_model_selection", provider=provider)
-    route = levels.get((provider, level))
-    if route is None:
-        raise _problem("Provider has no mapping for the requested level", "model_level_unavailable", provider=provider, level=level)
-    result = {**route, "level": level, "configuration_revision": revision}
-    if provider in connections:
-        result["protocol"] = connections[provider]["protocol"]
-    return result
-
-
-async def infer_configured(runtime, params):
-    request = await params.value("request")
-    if not isinstance(request, dict):
-        raise _problem("request must be an object", "invalid_model_selection")
-    constraints = request.get("requirements", {})
-    if not isinstance(constraints, dict):
-        raise _problem("request requirements must be an object", "invalid_model_selection")
-    if request.get("model") is not None or constraints.get("model") is not None:
-        raise _problem("An explicit model requires the direct provider selection", "invalid_model_selection")
-    route = await select(runtime, params)
-    provider, model = route["provider"], route["model"]
-    for constraint in (request.get("provider"), constraints.get("provider")):
-        if constraint is not None and constraint != provider:
-            raise _problem("Requested provider conflicts with the configured provider", "invalid_model_selection", provider=provider)
-    requirements = {**constraints, "provider": provider, "model": model}
-    requirements.pop("reasoning", None)
-    if "effort" in route:
-        requirements["reasoning"] = route["effort"]
-    request = {**request, "provider": provider, "model": model, "requirements": requirements}
-    async with runtime.keepalive():
-        result = await runtime.calls.call(to_context=runtime.ctx_id, to_cap="infer",
-                                          params={"provider": provider, "request": request})
-        return {"response": await result.value("response")}

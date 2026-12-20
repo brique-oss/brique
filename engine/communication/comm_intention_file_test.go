@@ -22,6 +22,14 @@ import (
 	"brique_engine/engine/shared"
 )
 
+//brique:covers intention.export | The signed file profile has no expiry. The active communication policy controls inner payload encryption.
+//brique:covers intention.export | The complete signed envelope is always encrypted to the recipient
+//brique:covers intention.import | The durable anti-replay key is the recipient instance, sender principal and Intention identifier.
+//brique:covers intention.import | reason=replay_duplicate
+//brique:covers intention.import | reason=authentication_failed
+//brique:covers intention.import | Admission is the external admission of a network Intention
+//brique:covers intention.import | reason=rate_limited or external_capability_forbidden
+//brique:covers intention.import | The file opens with the recipient's active or retained message key.
 func TestIntentionFileFromLocalUIToExternalAdmission(t *testing.T) {
 	fixture, _, _ := newSignedExternalTestLoop(t)
 	senderKey, err := signer.New(signer.Descriptor{
@@ -46,7 +54,9 @@ func TestIntentionFileFromLocalUIToExternalAdmission(t *testing.T) {
 		loop := NewCommLoop(&junction.ContextRegistry{CtxId: shared.RootContextID, CtxCommReg: registry}, nil)
 		loop.externalReplyNow = func() time.Time { return now }
 		result := make(chan circulation.Message, 2)
-		loop.browserUI["local-test"] = func(message circulation.Message) error { result <- message; return nil }
+		loop.browserUI = map[string]func(circulation.Message) error{
+			"local-test": func(message circulation.Message) error { result <- message; return nil },
+		}
 		registry.RegisterUI("local-test", shared.RootContextID)
 		loop.Start()
 		t.Cleanup(loop.Stop)

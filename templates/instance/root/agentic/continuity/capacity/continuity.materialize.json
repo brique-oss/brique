@@ -1,0 +1,500 @@
+{
+  "brique": {
+    "cap_name": "continuity.materialize",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "continuity",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "continuity.materialize",
+    "description": "Validate the founding request and materialize the four owned Matters and the cognitive frame of a continuity."
+  },
+  "functional": {
+    "#root": {
+      "role": "Validate the founding request and materialize the four owned Matters and the cognitive frame of a continuity.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "pilot_ref": {
+            "type": "object"
+          },
+          "initial_intention": {
+            "type": "any"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "current_intention": {
+            "type": "any"
+          },
+          "predecessor_id": {
+            "type": "string"
+          },
+          "lineage_id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "any"
+          },
+          "created": {
+            "type": "boolean"
+          }
+        }
+      },
+      "effects": {
+        "continuity": "Creates the continuity header Matter with its founding intention, pilot reference, parent relation, and the reference to its journal.",
+        "mailbox": "Creates the unique empty mailbox Matter associated with the continuity.",
+        "runtime": "Creates the unique idle runtime Matter associated with the continuity.",
+        "journal": "Creates the empty journal Matter (JSON Lines) that holds the durable history of the continuity."
+      },
+      "transformation_contract": {
+        "morphing": "A founding intention and pilot reference become the recoverable owned Matter bundle of an idle continuity.",
+        "invariants": [
+          "A valid continuity always has exactly one associated mailbox.",
+          "A valid continuity always has exactly one associated runtime.",
+          "initial_intention is present at creation.",
+          "current_intention initially equals initial_intention, unless a succession carries the current_intention of its predecessor.",
+          "pilot_ref is present at creation.",
+          "The journal initially holds only the cognitive frame line.",
+          "The first line of the journal is the cognitive frame, copied from its Matter at creation (kind framework); a missing or empty frame refuses the creation before any effect.",
+          "runtime initially has status idle.",
+          "runtime initially has no run_id.",
+          "runtime initially has no current_message_id.",
+          "runtime initially has no active wait groups.",
+          "mailbox initially has no entries.",
+          "Creation does not invoke pilot.activate.",
+          "Creation does not send the first mailbox message.",
+          "The Matter IDs of a continuity are derived deterministically from its continuity_id as continuity_<id> (header), journal_<id>, mailbox_<id>, and runtime_<id>.",
+          "Each step treats an already realized step in its expected state as an idempotent success; a present but contradictory Matter or relation fails as a consistency failure; re-running the creation completes the remaining steps.",
+          "Each created Matter descriptor carries functional.format json and functional.schema_ref to the data schema of its content (continuity_data, mailbox_data or runtime_data), with brique.substance_mode brique and brique.substance_type text; the content itself is the substance passed as the payload of matter.create, never a part of the descriptor. The wrapper validates every content it writes against that schema because the engine does not.",
+          "Each created Matter carries a tracked brique.revision, since every later write is guarded by expected_revision.",
+          "A creation by succession carries predecessor_id, lineage_id and generation; a plain creation starts a new lineage: lineage_id is its own id and generation 1.",
+          "pilot_ref designates exactly one of a pilot_definition Matter { context, matter_id } and a Capacity { context, capacity, limits? }; the Matter or the Capacity must exist, in the context that pilot_ref names (a pilot_definition may live in any context).",
+          "A pilot_ref designates a pilot, not any element that exists: a Matter must be a pilot_definition (its objective.type), a Capacity must declare itself a pilot (objective.agentic.pilot in its descriptor). An ordinary capacity is used by invoking it, never by launching it as a pilot; the refusal says what is missing.",
+          "The journal is created before the continuity header, which references it.",
+          "Parent and Structure relations are established by continuity.create after this transformation."
+        ],
+        "success": [
+          "continuity, mailbox, and runtime Matters are created with the same continuity identity."
+        ],
+        "failure": [
+          "Fails if pilot_ref is missing or invalid.",
+          "Fails if initial_intention is missing.",
+          "Fails if continuity_id designates an existing continuity whose state contradicts the requested creation; an identical existing creation is an idempotent success.",
+          "Fails if parent_id is provided but the parent continuity does not exist.",
+          "Fails if one of the required Matter creations cannot be completed coherently.",
+          "Does not start cognition after partial creation.",
+          "Fails when generation is not a positive integer.",
+          "Fails when pilot_ref designates both or neither of a Matter and a Capacity, or an unknown Matter or Capacity.",
+          "Fails with an invalid request when pilot_ref designates a Matter that is not a pilot_definition or a Capacity that does not declare itself a pilot, before anything is written.",
+          "If a later creation fails after an earlier one succeeded, the earlier Matters remain and re-running the creation completes the missing steps idempotently; no atomic rollback is pretended."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#validate_identity": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Validate the requested continuity identifier and derive its Matter identities.",
+                "transformation_contract": {
+                  "morphing": "A proposed continuity identity becomes a valid identity or invalid."
+                }
+              }
+            },
+            {
+              "#validate_pilot": {
+                "inputs": {
+                  "params": {
+                    "pilot_ref": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Verify that pilot_ref designates an existing pilot_definition Matter or a Capacity declared as a pilot.",
+                "transformation_contract": {
+                  "morphing": "A pilot reference becomes a validated cognitive configuration reference."
+                }
+              }
+            },
+            {
+              "#validate_parent": {
+                "inputs": {
+                  "params": {
+                    "parent_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "valid": {
+                      "type": "boolean"
+                    },
+                    "frame": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "role": "Verify the optional parent continuity before any parent-child relation is established. Read the cognitive frame before any creation.",
+                "transformation_contract": {
+                  "morphing": "An optional parent reference becomes a validated parent relation or an explicit absence."
+                }
+              }
+            },
+            {
+              "#build_initial_state": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "initial_intention": {
+                      "type": "any"
+                    },
+                    "parent_id": {
+                      "type": "string"
+                    },
+                    "pilot_ref": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "continuity_state": {
+                      "type": "object"
+                    },
+                    "mailbox_state": {
+                      "type": "object"
+                    },
+                    "runtime_state": {
+                      "type": "object"
+                    },
+                    "continuity_matter_id": {
+                      "type": "string"
+                    },
+                    "mailbox_matter_id": {
+                      "type": "string"
+                    },
+                    "runtime_matter_id": {
+                      "type": "string"
+                    },
+                    "parent_matter_id": {
+                      "type": "string"
+                    },
+                    "journal_matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "role": "Construct the canonical initial values for the continuity header, mailbox, and runtime, and the Matter IDs of the continuity, its journal, mailbox, and runtime.",
+                "transformation_contract": {
+                  "invariants": [
+                    "continuity_state carries initial_intention and current_intention (initial_intention, or the one a succession gives).",
+                    "continuity_state carries pilot_ref.",
+                    "continuity_state carries journal_ref and no messages.",
+                    "mailbox_state continuity_id matches continuity_id.",
+                    "mailbox_state entries is empty.",
+                    "runtime_state continuity_id matches continuity_id.",
+                    "runtime_state status is idle.",
+                    "runtime_state active_wait_groups is empty.",
+                    "continuity_matter_id, journal_matter_id, mailbox_matter_id, and runtime_matter_id follow the convention continuity_<id> (header), journal_<id>, mailbox_<id>, runtime_<id>."
+                  ],
+                  "morphing": "Validated continuity creation data becomes three canonical initial Matter payloads and the identifier of an empty journal."
+                }
+              }
+            },
+            {
+              "#create_core": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "continuity_state": {
+                      "type": "object"
+                    },
+                    "mailbox_state": {
+                      "type": "object"
+                    },
+                    "runtime_state": {
+                      "type": "object"
+                    },
+                    "continuity_matter_id": {
+                      "type": "string"
+                    },
+                    "mailbox_matter_id": {
+                      "type": "string"
+                    },
+                    "runtime_matter_id": {
+                      "type": "string"
+                    },
+                    "continuity_descriptor": {
+                      "type": "object"
+                    },
+                    "mailbox_descriptor": {
+                      "type": "object"
+                    },
+                    "runtime_descriptor": {
+                      "type": "object"
+                    },
+                    "journal_matter_id": {
+                      "type": "string"
+                    },
+                    "journal_descriptor": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "continuity_created": {
+                      "type": "boolean"
+                    },
+                    "mailbox_created": {
+                      "type": "boolean"
+                    },
+                    "runtime_created": {
+                      "type": "boolean"
+                    },
+                    "journal_created": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#create_journal": {
+                          "inputs": {
+                            "params": {
+                              "descriptor": {
+                                "type": "object"
+                              },
+                              "matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "resolution": {
+                            "invoke": {
+                              "@capacity": "/root/agentic/matter.create",
+                              "as": "created_journal",
+                              "to_type": "matter",
+                              "with": {
+                                "matter": "$input.descriptor",
+                                "matter_id": "$input.matter_id"
+                              }
+                            }
+                          },
+                          "role": "Create the empty journal Matter of the new continuity.",
+                          "transformation_contract": {
+                            "morphing": "A canonical journal descriptor (JSON Lines, line-framed) becomes a committed empty journal Matter whose substance is later filled by matter.append."
+                          }
+                        }
+                      },
+                      {
+                        "#create_continuity": {
+                          "inputs": {
+                            "params": {
+                              "state": {
+                                "type": "object"
+                              },
+                              "matter_id": {
+                                "type": "string"
+                              },
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "resolution": {
+                            "invoke": {
+                              "@capacity": "/root/agentic/matter.create",
+                              "as": "created_continuity",
+                              "to_type": "matter",
+                              "with": {
+                                "matter": "$input.descriptor",
+                                "matter_id": "$input.matter_id",
+                                "payload": "$input.state"
+                              }
+                            }
+                          },
+                          "role": "Create the continuity header Matter.",
+                          "transformation_contract": {
+                            "morphing": "A canonical continuity descriptor and header content become a committed continuity header Matter whose substance is the content."
+                          }
+                        }
+                      },
+                      {
+                        "#create_mailbox": {
+                          "inputs": {
+                            "params": {
+                              "matter_id": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "object"
+                              },
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "resolution": {
+                            "invoke": {
+                              "@capacity": "/root/agentic/matter.create",
+                              "as": "created_mailbox",
+                              "to_type": "matter",
+                              "with": {
+                                "matter": "$input.descriptor",
+                                "matter_id": "$input.matter_id",
+                                "payload": "$input.state"
+                              }
+                            }
+                          },
+                          "role": "Create the mailbox Matter associated with the new continuity.",
+                          "transformation_contract": {
+                            "morphing": "A canonical mailbox descriptor and content become a committed mailbox Matter whose substance is the content."
+                          }
+                        }
+                      },
+                      {
+                        "#create_runtime": {
+                          "inputs": {
+                            "params": {
+                              "matter_id": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "object"
+                              },
+                              "descriptor": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "resolution": {
+                            "invoke": {
+                              "@capacity": "/root/agentic/matter.create",
+                              "as": "created_runtime",
+                              "to_type": "matter",
+                              "with": {
+                                "matter": "$input.descriptor",
+                                "matter_id": "$input.matter_id",
+                                "payload": "$input.state"
+                              }
+                            }
+                          },
+                          "role": "Create the runtime Matter associated with the new continuity.",
+                          "transformation_contract": {
+                            "morphing": "A canonical runtime descriptor and content become a committed runtime Matter whose substance is the content."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "role": "Create the journal, the continuity header, mailbox, and runtime Matters through explicit matter.create invocations, the journal first so that journal_ref never designates an absent Matter.",
+                "transformation_contract": {
+                  "failure": [
+                    "If a later creation fails after an earlier one succeeded, the earlier Matters remain and re-running the creation completes the missing steps idempotently; no atomic rollback is pretended."
+                  ],
+                  "invariants": [
+                    "Each Matter creation is delegated to matter.create.",
+                    "All four Matters represent the same continuity identity.",
+                    "No pilot cognition begins during creation.",
+                    "The journal is created before the continuity header, which references it."
+                  ],
+                  "morphing": "Four canonical descriptors and initial contents become four committed Brique Matters, the journal being empty."
+                }
+              }
+            },
+            {
+              "#frame": {
+                "role": "Append the cognitive frame as the first journal line, with a stable id so retry does not duplicate it.",
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "frame": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The cognitive frame read before creation becomes the durable first journal line."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

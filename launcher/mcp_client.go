@@ -170,7 +170,7 @@ func engineCallAt(ctx context.Context, url, target, capability, targetType strin
 			continue
 		}
 		if response["status"] != "ok" {
-			return nil, fmt.Errorf("%s refused by the engine: %v", capability, response["error"])
+			return nil, engineIntentionRefusal(capability, response["error"])
 		}
 		return response, nil
 	}
@@ -251,6 +251,9 @@ func SetMCP(ctx context.Context, instance Instance, uiWebSocket, profileName, ac
 	if err != nil {
 		return err
 	}
-	_, err = engineCall(ctx, url, capability, "execution", map[string]any{"name": profile.Wrapper})
+	// Starting may build the wrapper first: the same budget as when the workspace starts the Architect.
+	callContext, cancel := context.WithTimeout(ctx, 195*time.Second)
+	defer cancel()
+	_, err = engineCallWithDeadline(callContext, url, capability, "execution", map[string]any{"name": profile.Wrapper})
 	return err
 }

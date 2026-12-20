@@ -327,7 +327,7 @@ func bindWrapperReturn(delivery Delivery, wrapperName string, connection Wrapper
 		restricted: delivery.security.restricted, public: delivery.security.public, localUI: delivery.security.localUI,
 		wrapperBack: &wrapperReturnRoute{wrapperName: strings.TrimSpace(wrapperName), connection: connection, handle: handle},
 	}
-	return Delivery{message: message, security: security}, nil
+	return Delivery{message: messageRef(message), security: security}, nil
 }
 
 // ResolveResponse binds one wrapper response to the exact delegated parent.

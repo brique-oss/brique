@@ -275,19 +275,6 @@ func collectN4Contexts(t *testing.T, loop *ContextLoop, out map[string]*ContextL
 	}
 }
 
-func sendToN4Context(t *testing.T, h *engineN4Harness, ctxID string, msg circulation.Message) {
-	t.Helper()
-	ch, ok := h.reg.ResolveCh(shared.ContextAddr(ctxID))
-	if !ok || ch == nil {
-		t.Fatalf("context channel not found for %s", ctxID)
-	}
-	select {
-	case ch <- contextTestEnvelope(msg):
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timeout sending message to %s", ctxID)
-	}
-}
-
 func n4CommLoop(t *testing.T, h *engineN4Harness, ctxID string) *commpkg.CommLoop {
 	t.Helper()
 	loop := h.contexts[ctxID]

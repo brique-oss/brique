@@ -352,7 +352,8 @@ fn a_file_outside_the_context_tree_or_a_link_is_refused() {
     let escape = format!("{}/../{}", root.display(), outside.file_name().unwrap().to_string_lossy());
     for path in [outside.display().to_string(), escape] {
         let err = transit.resolve(&runtime, &json!({"@file": path, "format": "json"}), &CallScope::default()).unwrap_err();
-        assert!(err.to_string().contains("outside"), "{err}");
+        let reason = err.downcast_ref::<TransitError>().map(|transit| transit.reason.as_str());
+        assert_eq!(reason, Some("invalid_reference"), "{err}");
     }
     assert!(outside.exists(), "a refused file is not deleted");
     #[cfg(unix)]

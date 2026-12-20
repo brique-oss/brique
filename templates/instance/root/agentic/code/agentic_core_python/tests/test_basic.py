@@ -54,7 +54,7 @@ class CreateDelete(Base):
         c = await self.state("c1", "continuity")
         self.assertEqual(c["current_intention"], c["initial_intention"])
         self.assertEqual(len(self.e.structures["continuities"]["functional"]["items"]), 1)
-        self.assertEqual(self.e.matters["continuity_c1"]["functional"], {"format": "json", "schema_ref": "/root/agentic/schema/continuity_data"})
+        self.assertEqual(self.e.matters["continuity_c1"]["functional"], {"format": "json", "schema_ref": "/root/agentic/continuity/schema/continuity_data"})
         self.assertNotIn("schema_ref", self.e.matters["continuity_c1"]["data"])    # the content is the substance only
 
     async def test_create_is_idempotent_and_detects_contradiction(self):
@@ -121,7 +121,7 @@ class Mailbox(Base):
         r = await self.send(msg("m1"))
         self.assertEqual((r["seq"], r["priority"], r["status"], r["wake"]), (2, "normal", "pending", True))
         self.assertEqual([e["message_id"] for e in (await self.state("c1", "mailbox"))["entries"]], ["m1"])
-        self.assertIn("fire:/root/agentic/pilot.activate", self.e.calls)
+        self.assertIn("fire:/root/agentic/runtime/pilot.activate", self.e.calls)
 
     async def test_seq_is_max_plus_one_and_never_revision(self):
         for i in range(1, 4):
@@ -232,7 +232,7 @@ class Mailbox(Base):
         self.e.calls.clear()
         r = await self.send(msg("k2", kind="control", content={"action": "resume"}))
         self.assertEqual((await self.state("c1", "runtime"))["status"], "idle")
-        self.assertTrue(r["wake"]); self.assertIn("fire:/root/agentic/pilot.activate", self.e.calls)
+        self.assertTrue(r["wake"]); self.assertIn("fire:/root/agentic/runtime/pilot.activate", self.e.calls)
 
     async def test_control_deferred_while_running(self):
         await self.acquire()

@@ -48,19 +48,21 @@ func main() {
 		if config.legacyAddr != "" {
 			srv := NewMCPServer(config.legacyAddr, NewMCPHandler(client))
 			srv.guard = newGuard(config.legacyAddr, config.origins)
+			if config.optional {
+				srv.tokens = config.tokens
+			}
 			srv.Start()
 			fragment.Shutdown = append(fragment.Shutdown, srv.Stop)
 		}
 		if config.sdkAddr != "" {
 			sdk := NewSDKServer(config.sdkAddr, client, SDKOptions{Transports: config.transports, Origins: config.origins,
-				Tokens: config.tokens, TokenRate: config.tokenRate})
+				Tokens: config.tokens, TokenRate: config.tokenRate, OptionalTokens: config.optional})
 			sdk.Start()
 			fragment.Shutdown = append(fragment.Shutdown, sdk.Stop)
 		}
 		return fragment
 	}); err != nil {
-		s := err.Error()
-		if strings.Contains(s, "connection refused") {
+		if wrapper.IsConnectionRefused(err) {
 			os.Exit(0)
 		}
 		fmt.Fprintf(os.Stderr, "mcp wrapper fatal error: %v\n", err)
@@ -93,6 +95,7 @@ type serverConfig struct {
 	origins    []string
 	tokens     *tokenStore
 	tokenRate  float64
+	optional   bool // BRIQUE_MCP_AUTH=optional: tokens only once the operator created the list
 }
 
 func serverConfigFromEnv() (serverConfig, error) {
@@ -130,8 +133,19 @@ func serverConfigFromEnv() (serverConfig, error) {
 		if rate, err := strconv.ParseFloat(envOr("BRIQUE_MCP_TOKEN_RATE", "10"), 64); err == nil && rate > 0 {
 			c.tokenRate = rate
 		}
+	case "optional":
+		// The local profiles: open while the wrapper's store holds no token list, as before; once the operator adds a
+		// token, both servers (the legacy one too, which reads the same header) require one.
+		store := os.Getenv("BRIQUE_WRAPPER_STORE")
+		if store == "" {
+			return c, fmt.Errorf("BRIQUE_MCP_AUTH=optional needs the private store of the wrapper (run.store)")
+		}
+		c.tokens, c.optional = newTokenStore(store), true
+		if rate, err := strconv.ParseFloat(envOr("BRIQUE_MCP_TOKEN_RATE", "10"), 64); err == nil && rate > 0 {
+			c.tokenRate = rate
+		}
 	default:
-		return c, fmt.Errorf("BRIQUE_MCP_AUTH must be empty or bearer")
+		return c, fmt.Errorf("BRIQUE_MCP_AUTH must be empty, bearer or optional")
 	}
 	if c.legacyAddr == "" && c.sdkAddr == "" {
 		return c, fmt.Errorf("no MCP server to start: set BRIQUE_MCP_ADDR or BRIQUE_MCP_SDK_ADDR")

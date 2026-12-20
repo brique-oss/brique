@@ -225,7 +225,7 @@ A Response reports a status and payload correlated with the Intention. Routing s
 
 Trace recording is disabled by default and configured independently in every Context. Its `level` controls the represented execution surface: `intentions` records Intention crossings at communication boundaries; `exchanges` adds Responses; `normal` adds family cycles, waits and operational anomalies; `debug` adds internal execution detail. The former `minimal` value remains a compatibility alias for `intentions`, but new configurations use `intentions`.
 
-The separate `payloads` switch controls content, not event coverage. It defaults to `false`: full Intentions, Responses, free-form text and payload-derived keys, sizes and hashes are removed before persistence. The remaining event still carries useful structural metadata when known — correlation identifiers, source and destination Contexts, Capacity and message type, Response status and error code. Setting `payloads: true` is an explicit confidentiality and storage choice and does not change the selected level.
+The separate `payloads` switch controls content, not event coverage. It defaults to `false`: full Intentions, Responses, free-form text and payload-derived keys, sizes and hashes are removed before persistence. A line written on purpose with the `trace.user` Capacity is the exception: its `user_text` is what it records, and it is kept whatever `payloads` says, so do not put a secret or personal data in it. The remaining event still carries useful structural metadata when known — correlation identifiers, source and destination Contexts, Capacity and message type, Response status and error code. Setting `payloads: true` is an explicit confidentiality and storage choice and does not change the selected level.
 
 ```json
 {
@@ -233,6 +233,18 @@ The separate `payloads` switch controls content, not event coverage. It defaults
     "enabled": true,
     "level": "exchanges",
     "payloads": false
+  }
+}
+```
+
+Retention is yours to choose: nothing is removed unless you set it. `max_total_bytes` bounds the bytes the segments of a Context take together (the oldest are removed when a new segment starts; the one being written is kept); `segment_max_bytes` (default 16 MiB) is the size at which a segment rotates. Prefer a bound in bytes: `max_segments` (a number of segments) remains for compatibility. A segment left empty by a failed write is removed and never counted. On a server, or with `level: exchanges` and above, set `max_total_bytes`, for example `268435456` (256 MiB):
+
+```json
+{
+  "trace": {
+    "enabled": true,
+    "level": "exchanges",
+    "max_total_bytes": 268435456
   }
 }
 ```
@@ -537,7 +549,7 @@ A Continuity can launch transformations or delegations and wait for correlated e
   <img alt="Incoming events enter a mailbox containing references, while full messages reside in the journal. One active chain consumes its current message." src="assets/readme/02-inhabit/j04-mailbox.svg">
 </picture>
 
-External messages, awaited Responses, delegation returns and controls enter through the mailbox. The complete messages are preserved in the Continuity; the mailbox holds references and consumption state. Only one cognitive chain is active per Continuity, although different Continuities and transformations may run in parallel. Normal messages are processed after the current chain terminates. A result matching an active wait can be claimed by that chain instead of joining normal FIFO processing. Runtime states distinguish idle, running, waiting and suspended.
+External messages, awaited Responses, delegation returns and controls enter through the mailbox. The complete messages are preserved in the Continuity; the mailbox holds references and consumption state. Only one cognitive chain is active per Continuity, although different Continuities and transformations may run in parallel. Normal messages are processed after the current chain terminates. A result matching an active wait can be claimed by that chain instead of joining normal FIFO processing. Runtime states distinguish idle, running, waiting and suspended. Many Continuities can execute in the same wrapper, and several named wrappers can serve the same instance. Each run records its owning wrapper and takes possession of its runtime Matter through a guarded revision. Recovery consults the owner before takeover. The current template keeps the inference window and immediate wake notifications local to a process. See the [Agentic concurrency model](../templates/instance/root/agentic/document/agentic_core_concurrency_model.md).
 
 *A new request can remain pending while the current mastering activity waits for a measurement result.*
 
@@ -725,7 +737,7 @@ The engine executes composed resolutions; Wrappers bridge contracts to conventio
   <img alt="The agentic and llm Contexts are situated in root; llm connects to a provider." src="assets/readme/03-enter/n03-agentic.svg">
 </picture>
 
-The supplied `/root/agentic` Context carries cognitive activity; `/root/llm` exposes inference resources and provider adapters. Native cognitive activity is distinct from an external LLM using MCP.
+The supplied `/root/agentic` Context carries cognitive activity through its Continuity, Mailbox, Runtime, Cognition, Prompt, Decision, Input, Memory, Pilot and Requirement Contexts. `/root/llm` exposes inference resources and provider adapters. Native cognitive activity is distinct from an external LLM using MCP. Agentic has Rust and Python realizations selected by the Capacity descriptors, with shared language-independent contractual tests in the declaring Contexts. See the [instance documentation](../templates/instance/README.md#python-or-rust-for-the-agentic-capacities).
 
 #### Software components carry distinct responsibilities.
 
@@ -768,7 +780,7 @@ Architectural identity is not a filesystem address. `/root/agentic` is a Context
 
 #### The initial world already carries responsibilities.
 
-The template supplies the agentic, llm, mcp, web, projection and reasoning Contexts. Engine-native Capacities use their native routing families. User Capacities are situated in the instance and use the `user` family. Discover the effective world before addressing a resource.
+The template supplies the agentic, llm, mcp, web, reasoning, validation and atelier Contexts. The Engine builds the semantic projection from their descriptors after startup. Engine-native Capacities use their native routing families. User Capacities are situated in the instance and use the `user` family. Discover the effective world before addressing a resource.
 
 #### Sources, generated resources and private state differ.
 
@@ -792,7 +804,7 @@ git clone https://github.com/brique-oss/brique.git
 cd brique
 npm run setup
 ```
-The setup script installs dependencies, builds the software and, by default, prepares the runtime, VS Code extension and launcher shortcut. Review the intended operations without applying them with `npm run setup -- --dry-run`. To omit the extension, use `npm run setup -- --no-extension`. Open the **Brique Launcher** desktop application from its shortcut or with `npm run launcher`. Closing the window leaves running instances available. **Stop supervisor** in the header shuts down the supervisor and its managed instances after confirmation. Use **Open Web UI** to open an instance's published interface in your browser.
+The setup script installs dependencies, builds the software and, by default, prepares the runtime, VS Code extension and launcher shortcut. Review the intended operations without applying them with `npm run setup -- --dry-run`. To omit the extension, use `npm run setup -- --no-extension`. Open the **Brique Launcher** desktop application from its shortcut or with `npm run launcher`. Closing the window leaves running instances available. **Stop supervisor** in the header shuts down the supervisor and its managed instances after confirmation. In the desktop application, the same button then becomes **Start supervisor** to start it again. Use **Open Web UI** to open an instance's published interface in your browser.
 
 Run `npm run launcher:package` on macOS, Windows or Linux to build the desktop bundle for that machine under `runtime/desktop`. The macOS output is an application bundle. The Windows and Linux outputs are portable folders with a Launcher executable. The bundle includes the Brique runtime and instance template. On first launch the app keeps its runtime in user storage so existing instances can continue using it after an app update. **Create instance** builds the first local Web publication when the template has a Web UI. **Open Web UI** starts the instance on demand. **Republish** applies later changes to the interface. Use the source checkout to install the VS Code extension.
 
@@ -830,15 +842,15 @@ For a source build, verify that `bin/brique`, `bin/brique-sec`, `bin/brique-laun
   <img alt="Copying the template creates an independent architectural world." src="assets/readme/03-enter/q01-create.svg">
 </picture>
 
-In the Launcher, use **Create an instance** with a name and a parent folder. Select the instance and choose **Electron** to open BriqueEditor as a standalone application. The Launcher starts the instance when needed and the editor attaches to its running engine. Closing the editor leaves the engine running. Open source files and folders through the operating system. Setup can prepare Electron independently with `npm run setup -- --no-extension`.
+In the Launcher, use **Create an instance** with a name and a parent folder. Select the instance and choose **Editor standalone** to open BriqueEditor as a standalone (Electron) application. The Launcher starts the instance when needed and the editor attaches to its running engine. Closing the editor leaves the engine running. Open source files and folders through the operating system. Setup can prepare Electron independently with `npm run setup -- --no-extension`.
 
-Choose **VS Code** to open the same BriqueEditor inside the instance’s project folder and start MCP Architect. The installed extension opens the root Context in the trusted workspace and attaches to the running engine. Architect gives its connected client full access to the instance. The Launcher checks the MCP connection and shows its URL. Connect your VS Code agent to that HTTP URL using its MCP configuration. For simultaneous instances, give each Architect wrapper separate addresses in its MCP Context.
+Choose **Editor in VS Code** to open the same BriqueEditor inside the instance’s project folder and start MCP Architect. The installed extension opens the root Context in the trusted workspace and attaches to the running engine. Architect gives its connected client full access to the instance. The Launcher checks the MCP connection and shows its URL. Connect your VS Code agent to that HTTP URL using its MCP configuration. For simultaneous instances, give each Architect wrapper separate addresses in its MCP Context.
 
-Both hosts load the same `BriqueEditorRoot` and use Pulse over the instance’s local UI route. Opening either host hands that route to its newest connection. Electron isolates Context projections from the editor’s native file and trace operations.
+Both hosts load the same `BriqueEditorRoot` and use Pulse over the instance’s local UI route. Opening either host hands that route to its newest connection. The window it replaces says that the view was opened in another window and offers **Take back control**; it does not reconnect by itself. When the engine stops or restarts, the editor shows a banner, keeps reconnecting with no time limit and reads its views again once connected. Electron isolates Context projections from the editor’s native file and trace operations.
 
 Use **Open Web UI** to visit the running instance's published interface. Open the **BriqueSec** mode to choose a principal, see its permissions, add a permission or test a request against the policy source. **Identity** shows the public keys. **Policy** opens the source and reviews changes. Applying a reviewed policy installs the generation through BriqueSec and requests a reload. BriqueSec reports the result and the change still to be adopted, when applicable.
 
-In VS Code, **Brique: New Instance** copies the template into a new empty destination folder. Open its `root/context.json` with **Brique: Open Context**, or use **Brique: Open Workspace Context** from the appropriate workspace.
+Create an instance with **Create instance** in the Launcher: it also initializes the instance's security, its environments and its registration. VS Code has no instance creation command. Open an instance's `root/context.json` with **Brique: Open Context**, or use **Brique: Open Workspace Context** from the appropriate workspace.
 
 From a POSIX terminal, choose a new destination:
 
@@ -937,7 +949,7 @@ The `mcp_server_go` architect profile is unrestricted local authority. Use it on
   <img alt="External model uses MCP; native cognition uses the llm Context and provider." src="assets/readme/03-enter/r03-inference.svg">
 </picture>
 
-The external MCP client uses its own model access. Native Pilots call the inference resources in `/root/llm` and need the provider configured there. The shipped Guide uses Anthropic; verify its current model definition and your provider access rather than assuming the model is available.
+The external MCP client uses its own model access. Native Pilots call the inference resources in `/root/llm` and need the provider configured there. The template ships no model: add a provider connection, its models and its API key in **Models** of the Launcher before a Pilot can infer; the Guide uses the default provider and level you choose there.
 
 #### Secrets have three distinct responsibilities.
 
@@ -946,18 +958,19 @@ The external MCP client uses its own model access. Native Pilots call the infere
   <img alt="Value, right and need are independently established before authorized injection." src="assets/readme/03-enter/r04-secrets.svg">
 </picture>
 
-For a new instance without an identity, establish one (choose a unique local instance ID). Then register the provider secret via standard input, authorize its recipient and activate the policy:
+**Models → API key** in the Launcher establishes all three for a model provider. By hand, for a new instance without an identity, establish one (choose a unique local instance ID). Then register the provider key via standard input under the name the LLM wrappers look for, authorize both of them and activate the policy. The name is `llm-` followed by the first 48 hexadecimal digits of the SHA-256 of the provider identifier, the API protocol and the base URL of the connection, one per line:
 
 ```bash
 ./bin/brique-sec --root "$INSTANCE/root" init --instance brique-demo
-./bin/brique-sec --root "$INSTANCE/root" secret add anthropic
-./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_rust
-./bin/brique-sec --root "$INSTANCE/root" secret allow anthropic llm_core_python
+NAME="llm-$(printf '%s\n%s\n%s' anthropic anthropic https://api.anthropic.com/v1 | shasum -a 256 | cut -c1-48)"
+./bin/brique-sec --root "$INSTANCE/root" secret add "$NAME"
+./bin/brique-sec --root "$INSTANCE/root" secret allow "$NAME" llm_core_rust
+./bin/brique-sec --root "$INSTANCE/root" secret allow "$NAME" llm_core_python
 ./bin/brique-sec --root "$INSTANCE/root" diff
 ./bin/brique-sec --root "$INSTANCE/root" apply --reload
 ./bin/brique-sec --root "$INSTANCE/root" secret list
 ```
-Supply the secret to the input of `secret add`, not as a command argument or chat message. Use a protected input method and avoid shell history. `secret list` reports names, sizes and dates, not values. The third responsibility, need, is already declared in the shipped `llm/context.json` under `run.secrets` (`anthropic` → `ANTHROPIC_API_KEY`). Do not initialize a new identity for an existing identified instance. For other providers, configure the corresponding wrapper need, policy and Pilot model. A policy source change alone is not effective authorization.
+Supply the secret to the input of `secret add`, not as a command argument or chat message. Use a protected input method and avoid shell history. `secret list` reports names, sizes and dates, not values. The third responsibility, need, is already declared in the shipped `llm/context.json`: its wrappers set `run.secret_prefix` to `llm-` and receive every `llm-` secret granted to them at launch. The connection itself (provider, protocol, base URL and models) is configured in **Models**. Do not initialize a new identity for an existing identified instance. A policy source change alone is not effective authorization.
 
 ### Enter and interact
 
@@ -998,14 +1011,14 @@ These examples are tool arguments, not shell commands. The bridge supplies the r
   <img alt="A situated Pilot definition is launched into an independent Continuity." src="assets/readme/03-enter/s03-pilot.svg">
 </picture>
 
-With the provider configured, discover the shipped Guide Matter (`/root/agentic/prompt`, `guide_brique`). Retrieve its descriptor and the current `pilot.launch` contract via `read.meaning`. The following example starts a root Continuity and explicitly waits for the response to its first message. Use a new ID and authorize the inference cost before running it.
+With the provider configured, discover the shipped Guide Matter (`/root/agentic/pilot`, `guide_brique`). Retrieve its descriptor and the current `pilot.launch` contract via `read.meaning`. The following example starts a root Continuity and explicitly waits for the response to its first message. Use a new ID and authorize the inference cost before running it.
 
 ```json
 {
-  "to": {"context":"/root/agentic","cap":"pilot.launch","type":"user"},
+  "to": {"context":"/root/agentic/runtime","cap":"pilot.launch","type":"user"},
   "params": {
     "continuity_id":"first-guide-01",
-    "pilot_ref":{"context":"/root/agentic/prompt","matter_id":"guide_brique"},
+    "pilot_ref":{"context":"/root/agentic/pilot","matter_id":"guide_brique"},
     "initial_intention":"Understand this Brique instance.",
     "message":{"id":"first-guide-message-01","content":"Read the world and describe its initial Contexts. Do not modify anything."},
     "wait":true
@@ -1119,7 +1132,7 @@ Set `order_by: "number"` and give an `order_path` to page over elements with a n
 ```json
 {
   "to": {
-    "context": "/root/agentic/prompt",
+    "context": "/root/agentic/pilot",
     "cap": "matter.read",
     "type": "matter"
   },
@@ -1225,6 +1238,8 @@ The following small descriptor is a documentation example derived from the canon
   "subjective":{}
 }
 ```
+A Capacity can also declare `invocation_notes` beside `inputs` and `outputs`: a list of short notes for whoever calls it, such as when to call it, how to choose its parameters or what to do with the answer. `read.meaning` and `read.capacity` return them with `role`, `inputs` and `outputs` in their default `invoke` detail. Notes about how the Capacity works stay in `transformation_contract.notes`, which only `detail: "full"` returns.
+
 Read the resulting contract and invoke `example.echo` with `{"message":"hello"}` in that Context using family `user`. Expected payload: `{"echo":"hello"}`. This example has not been run. Verify invalid input behavior separately; a declaration is not by itself a runtime validation guarantee.
 
 #### Resolve through composition or computation.
@@ -1333,7 +1348,7 @@ A Context has one root view. Compose the child view inside the parent component 
   <img alt="UI hosting, interaction transport and execution have distinct responsibilities." src="assets/readme/04-operate/w04-transport.svg">
 </picture>
 
-Declare `brique.ui_config` with the adapter, host, name, `root_view` and `ws_path`. The matching UI WebSocket interface lives under `engine_config.communication.interfaces`. `ui/<root_view>.tsx` exports the named and default component. Spark builds `.spark/dist/ui/` on demand; never hand-edit generated files. The trusted host opens the connection and provides Pulse. Browser publication has a separate trust boundary.
+Declare `brique.ui_config` with the adapter, host, name, `root_view` and `ws_path`. The matching UI WebSocket interface lives under `engine_config.communication.interfaces`. `ui/<root_view>.tsx` exports the named and default component; `root_view` uses only letters, digits, `_` and `-`. Spark builds `.spark/dist/ui/` on demand; never hand-edit generated files. The trusted host opens the connection and provides Pulse. Browser publication has a separate trust boundary.
 
 ```bash
 npm run publish:web -- --context "$INSTANCE/root/context.json" --output /path/to/new-publication
@@ -1354,7 +1369,7 @@ A Pilot definition expresses a responsibility, prompt dispositions, inference mo
 
 #### Compose a Matter Pilot's initial disposition.
 
-The shipped [`guide_brique` definition](../templates/instance/root/agentic/prompt/matter/guide_brique.json) is a complete example. This is its ordered `prompt_matters` field.
+The shipped [`guide_brique` definition](../templates/instance/root/agentic/pilot/matter/guide_brique.json) is a complete example. This is its ordered `prompt_matters` field.
 
 ```json
 [
@@ -1385,7 +1400,7 @@ The shipped [`guide_brique` definition](../templates/instance/root/agentic/promp
 
 The final Matter, `guide_brique_activity`, supplies the Guide's own role and constraints. The Continuity's initial intention is provided separately at launch. Another Pilot can select a different combination and append an optional inline `prompt` for its activity.
 
-The runtime reads each Matter's text in order and joins the parts with blank lines. An explicit composition replaces the default framework and inline-prompt arrangement for that Matter Pilot. The Continuity still preserves its framework journal entry, and the runtime adds the rules, output guide, intention and cognitive vocabulary independently. The composition stays stable through an effective activation and is resolved again on a new activation or Pilot switch. Invalid references and missing, refused or empty text fail the treatment before inference. The current corpus is named *extended*. *Condensed* and *essential* are possible editorial depths, with no runtime selection mechanism. See the [composition contract](../templates/instance/root/agentic/document/prompt_composition.md).
+The runtime reads each Matter's text in order and joins the parts with blank lines. An explicit composition replaces the default framework and inline-prompt arrangement for that Matter Pilot. The Continuity still preserves its framework journal entry, and the runtime adds the rules, output guide, intention and cognitive vocabulary independently. The composition stays stable through an effective activation and is resolved again on a new activation or Pilot switch. Invalid references and missing, refused or empty text fail the treatment before inference. The current corpus is named *extended*. *Condensed* and *essential* are possible editorial depths, with no runtime selection mechanism. See the [composition contract](../templates/instance/root/agentic/prompt/document/prompt_composition.md).
 
 #### Compose cognition and deterministic transformations.
 
@@ -1394,7 +1409,7 @@ The runtime reads each Matter's text in order and joins the parts with blank lin
   <img alt="Open and composed cognition coexist; neither is a mandatory phase of the other." src="assets/readme/04-operate/x02-forms.svg">
 </picture>
 
-A Matter Pilot makes open decisions within a Continuity. A Capacity Pilot can embed inference steps within a DSL composition. Its `pilot.infer` steps can take inline instructions, prompt parts or ordered Matter bindings through the inference contract. That composition belongs to the step. The activation-wide `prompt_matters` field belongs to a Matter Pilot definition. See the [Capacity Pilot contract](../templates/instance/root/agentic/document/capacity_defined_pilot.md).
+A Matter Pilot makes open decisions within a Continuity. A Capacity Pilot can embed inference steps within a DSL composition. Its `pilot.infer` steps can take inline instructions, prompt parts or ordered Matter bindings through the inference contract. That composition belongs to the step. The activation-wide `prompt_matters` field belongs to a Matter Pilot definition. See the [Capacity Pilot contract](../templates/instance/root/agentic/pilot/document/capacity_defined_pilot.md).
 
 #### Use formal reasoning resources.
 
@@ -1414,7 +1429,7 @@ Part III shows `pilot.launch` with the Guide. Use a unique Continuity ID, a situ
 ```json
 {
   "to": {
-    "context": "/root/agentic",
+    "context": "/root/agentic/mailbox",
     "cap": "mailbox.send",
     "type": "user"
   },
@@ -1595,7 +1610,7 @@ This example shows a Matter Pilot's read-only discovery decision, as carried by 
 }
 ```
 
-Other Pilot calls default to the local instance. To launch a remote activity, address `/root/agentic/pilot.launch` with that peer in `instance`. Its Continuity lives on the receiving instance. Capacity Pilot plans execute locally. See the [remote instance contract](../templates/instance/root/agentic/document/remote_instances.md) for request addressing, provenance and partial results.
+Other Pilot calls default to the local instance. To launch a remote activity, address `/root/agentic/runtime/pilot.launch` with that peer in `instance`. Its Continuity lives on the receiving instance. Capacity Pilot plans execute locally. See the [remote instance contract](../templates/instance/root/agentic/pilot/document/remote_instances.md) for request addressing, provenance and partial results.
 
 #### Establish an authorized relationship.
 
@@ -1655,7 +1670,7 @@ The repository contains a Go execution engine, native architectural operations, 
 
 The supplied instance implements Prompt Matter composition, situated memory, Requirements, distributed semantic discovery and formal reasoning resources. Each mechanism has its own contracts and validation scope. Collective learning and improved cognitive performance remain research hypotheses.
 
-The repository includes architectural tests and an [agentic contract coverage check](../templates/instance/root/agentic/code/agentic_core_python/tests/contract/test_zz_coverage.py). These are entry points for inspecting validation, not a blanket claim of correctness. Report the exact revision, environment, test scope and results when evaluating Brique.
+The repository includes architectural tests and the [agentic contract tests](../templates/instance/root/agentic/). These are entry points for inspecting validation, not a blanket claim of correctness. Report the exact revision, environment, test scope and results when evaluating Brique.
 
 #### Architectural possibilities do not imply guaranteed outcomes.
 
@@ -1755,7 +1770,7 @@ Start from the responsibility you want to understand:
 |---|---|
 | Architectural understanding | [Brique framework](../templates/instance/root/mcp/matter/brique_framework.md) |
 | Native mechanisms | [Engine](../engine/), [reflective capacities](../engine/reflexive/capacity/), [Matter operations](../engine/matter/capacity/) |
-| Cognitive activity | [Intention specification](../templates/instance/root/agentic/document/intention.md), [Pilot framework](../templates/instance/root/agentic/document/pilot_framework.md) |
+| Cognitive activity | [Intention specification](../templates/instance/root/agentic/document/intention.md), [Pilot framework](../templates/instance/root/agentic/prompt/document/pilot_framework.md) |
 | Composition and computation | [DSL reference](../engine/template/capacity.dsl.reference.json), [Wrapper guide](../templates/instance/wrapper/Wrapper.md) |
 | Representation | [UI Block guide](../templates/instance/ui_block/UIBlock.md), [Spark](../spark/), [Pulse](../pulse/) |
 | Security and operation | [Security specification](../engine/SECURITY.md), [Launcher](../launcher/), [scripts](../scripts/) |

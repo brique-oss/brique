@@ -10,7 +10,10 @@ CAP = "memory.read"
 SCAN = 400                                     # the most relating memories one search examines (as memory.perceive)
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
 # <brique:capacity name="memory.read">
+# <brique:section id="#root">
 async def memory_read(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="memory"), await resolve_params(params))
 # </brique:capacity>
@@ -23,6 +26,7 @@ def _error(ref: Dict[str, str], code: str, reason: str, message: str) -> Dict[st
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """Return, for each memory reference, the content stored at the requested depth."""
     # --- #validate: references and depth, grouped by Context -----------------------------------------------------
+    # <brique:section id="#validate">
     refs = params.get("memories")
     depth = params.get("depth")
     if not isinstance(refs, list) or not refs:
@@ -41,11 +45,14 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             names.append(ref["name"])
 
     # --- #resolve: at most two reflexive calls per Context, whatever the number of memories in it --------------------
+    # <brique:section id="#resolve">
     resolved: Dict[tuple, Any] = {}
     declared: Dict[tuple, Any] = {}                                       # the relations each memory declares, from its descriptor
     for ctx_id, names in groups.items():
         try:
+            # <brique:section id="#descriptors">
             objectives = await memory.read_objectives(port, ctx_id, names)       # #descriptors
+            # <brique:section id="#paths">
             targets = await memory.read_targets(port, ctx_id, names)             # #paths
         except AgenticError as exc:                                              # a Context unreachable or not readable: each of its memories says so
             for name in names:
@@ -76,6 +83,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             continue
         if key not in loaded:
             try:
+                # <brique:section id="#load">
                 loaded[key] = memory.check_substance(memory.read_file(target))
             except FileNotFoundError:
                 loaded[key] = ("not_found", "not_found", "the substance file is missing")
@@ -85,10 +93,12 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(value, tuple):
             results.append(_error(ref, *value))
             continue
+        # <brique:section id="#extract">
         content = value if depth == "full" else value[depth]
         results.append({"memory": ref, "depth": depth, "content": content, "ok": True})
 
     # --- #relations: only when asked, so that a reading without them is exactly as before ------------------------------------
+    # <brique:section id="#relations">
     if with_relations:
         keys = list(dict.fromkeys((r["memory"]["ctx_id"], r["memory"]["name"]) for r in results if r.get("ok")))
         related, _missed = await memory.related_by(port, keys, SCAN)

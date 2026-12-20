@@ -11,6 +11,9 @@ import sys
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+agentic_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+for context in ("continuity", "mailbox", "input", "runtime", "cognition", "prompt", "decision"):
+    sys.path.insert(0, os.path.join(agentic_dir, context, "code", "agentic_core_python"))
 
 from substrate.errors import EngineError, LineCountMismatch, NotFound, RevisionMismatch  # noqa: E402
 from substrate.port import LinesView, MatterView, StructureView, split_capacity_ref  # noqa: E402
@@ -349,25 +352,40 @@ class FakePort:
 
 
 def make_engine(with_capacities: bool = True, pilot: bool = True) -> FakeEngine:
+    import decision_normalize, decision_validate, prompt_compose
     import continuity_create, continuity_delete, continuity_project, continuity_succeed, input_answer, input_request, mailbox_ack, mailbox_read, mailbox_release, mailbox_send, pilot_infer, pilot_launch, reading_mark
     engine = FakeEngine()
     engine.texts[("/root/agentic/prompt", "pilot_framework")] = "FRAMEWORK TEXT"      # the cognitive frame every continuity opens with
     if with_capacities:
         base = "/root/agentic/"
-        engine.caps[base + "continuity.create"] = continuity_create.run
-        engine.caps[base + "continuity.delete"] = continuity_delete.run
-        engine.caps[base + "continuity.project"] = continuity_project.run
-        engine.caps[base + "continuity.succeed"] = continuity_succeed.run
-        engine.caps[base + "pilot.infer"] = pilot_infer.run
-        engine.caps[base + "pilot.launch"] = pilot_launch.run
-        engine.caps[base + "input.answer"] = input_answer.run
-        engine.caps[base + "input.request"] = input_request.run
-        engine.caps[base + "reading.mark"] = reading_mark.run
-        engine.caps[base + "mailbox.send"] = mailbox_send.run
-        engine.caps[base + "mailbox.read"] = mailbox_read.run
-        engine.caps[base + "mailbox.ack"] = mailbox_ack.run
-        engine.caps[base + "mailbox.release"] = mailbox_release.run
+        engine.caps[base + "continuity/continuity.create"] = continuity_create.run
+        engine.caps[base + "continuity/continuity.delete"] = continuity_delete.run
+        engine.caps[base + "continuity/continuity.project"] = continuity_project.run
+        engine.caps[base + "continuity/continuity.succeed"] = continuity_succeed.run
+        engine.caps[base + "cognition/pilot.infer"] = pilot_infer.run
+        engine.caps[base + "runtime/pilot.launch"] = pilot_launch.run
+        engine.caps[base + "input/input.answer"] = input_answer.run
+        engine.caps[base + "input/input.request"] = input_request.run
+        engine.caps[base + "continuity/reading.mark"] = reading_mark.run
+        engine.caps[base + "mailbox/mailbox.send"] = mailbox_send.run
+        engine.caps[base + "mailbox/mailbox.read"] = mailbox_read.run
+        engine.caps[base + "mailbox/mailbox.ack"] = mailbox_ack.run
+        engine.caps[base + "mailbox/mailbox.release"] = mailbox_release.run
+        async def compose(port, params):
+            return {"disposition": await prompt_compose.compose(port, params)}
+
+        async def normalize(port, params):
+            repairs = []
+            output = decision_normalize.normalize_output(params["pilot"], params["output"], set(params["used_intention_ids"]), repairs)
+            return {"output": output, "repairs": repairs}
+
+        async def validate(port, params):
+            return {"output": decision_validate.validate_output(params["output"], set(params["used_intention_ids"]), params["instances"])}
+
+        engine.caps[base + "prompt/prompt.compose"] = compose
+        engine.caps[base + "decision/decision.normalize"] = normalize
+        engine.caps[base + "decision/decision.validate"] = validate
         if pilot:
             import pilot_activate
-            engine.caps[base + "pilot.activate"] = pilot_activate.run
+            engine.caps[base + "runtime/pilot.activate"] = pilot_activate.run
     return engine

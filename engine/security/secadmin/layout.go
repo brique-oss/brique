@@ -55,7 +55,8 @@ const (
 	PolicyID           = "main"
 
 	maxSourceBytes = 4 << 20
-	maxGenerations = 128
+	// maxGenerations bounds a listing; apply prunes to KeptGenerations (generations_prune.go).
+	maxGenerations = 4096
 )
 
 var generationPattern = regexp.MustCompile(`^g[0-9]{6}$`)
@@ -92,14 +93,6 @@ func (d *Dir) InstanceSource() bool { return d.PolicyRoot != "" }
 
 // Carrying reports whether the signed generations live in the instance.
 func (d *Dir) Carrying() bool { return d.PolicyRoot != "" && d.Carry }
-
-// sourceRel is the access source, relative to the side that holds it.
-func (d *Dir) sourceRel() string {
-	if d.InstanceSource() {
-		return InstanceSourceFile
-	}
-	return SourceFile
-}
 
 // bootstrapRel is the bootstrap that applies to a generation: the machine's single
 // bootstrap when the generations are carried, the generation's own otherwise. An empty name

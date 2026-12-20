@@ -92,7 +92,7 @@ inline std::string base64_decode(const std::string& input) {
 inline WebSocketURL parse_ws_url(const std::string& raw) {
     const std::string prefix = "ws://";
     if (raw.rfind(prefix, 0) != 0) {
-        throw std::runtime_error("unsupported websocket url: " + raw);
+        throw std::runtime_error("unsupported websocket url: only ws:// is supported");   // never the URL: it carries the launch secret (V12)
     }
     const std::string rest = raw.substr(prefix.size());
     const std::size_t slash = rest.find('/');
@@ -100,7 +100,7 @@ inline WebSocketURL parse_ws_url(const std::string& raw) {
     const std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
     const std::size_t colon = hostport.rfind(':');
     if (colon == std::string::npos) {
-        throw std::runtime_error("websocket url missing port: " + raw);
+        throw std::runtime_error("websocket url missing port");
     }
     WebSocketURL url;
     url.host = hostport.substr(0, colon);

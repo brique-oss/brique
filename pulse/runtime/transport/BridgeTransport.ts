@@ -29,6 +29,8 @@ export interface SerializedTransportBridge {
   send(serialized: string): Promise<void>;
   subscribe(callback: (serialized: string) => void): Unsubscribe;
   subscribeToConnectionState(callback: (state: TransportConnectionState) => void): Unsubscribe;
+  /** Opens the host's connection again now; takes the route back after "replaced". */
+  reconnect?(): void;
   close(): void;
 }
 
@@ -74,6 +76,11 @@ export class BridgeTransport implements Transport {
     this.connectionSubscribers.add(callback);
 	callback(this.connectionState);
     return () => { this.connectionSubscribers.delete(callback); };
+  }
+
+  reconnect(): void {
+    if (this.closed) return;
+    this.bridge.reconnect?.();
   }
 
   close(): void {

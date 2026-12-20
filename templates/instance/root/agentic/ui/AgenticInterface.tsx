@@ -22,20 +22,20 @@ import { PulseProvider, usePulse } from "@spark/pulse/react";
 import { PulseRuntime } from "@spark/pulse/runtime";
 import { AgenticHelp } from "./AgenticHelp.tsx";
 import { Draft, Conversation, IDENTITY, READER } from "./ConversationWindow.tsx";
-import { TRANSIENT_CONNECTION_ERROR, useConnection, useContinuityIds, useMatters } from "./hooks.ts";
+import { TRANSIENT_CONNECTION_ERROR, useConnection, useContinuityIds, useMatters, useStranded } from "./hooks.ts";
 import { toView } from "./model/journal.ts";
 import { cursorOf, jsonOf, linesOf, newId, titleFrom } from "./model/matters.ts";
 import { sendWithBusyRetry } from "./model/busy.ts";
 import { SettingsContext, resolveSettings, useSettings } from "./settings.ts";
 import type { Settings } from "./settings.ts";
-import { STATE_LABELS, stateOf, unreadCount } from "./model/state.ts";
+import { STATE_LABELS, stateOf, strandedCandidates, unreadCount } from "./model/state.ts";
 import { buildTree, descendantsOf, flatten, visibleRows } from "./model/tree.ts";
 import { openCount } from "./model/input.ts";
 import { INPUT_LABELS } from "./InputRequest.tsx";
 import type { Header, LineageNode } from "./model/tree.ts";
 import { styles } from "./styles.ts";
 
-export const GUIDE_REF = { context: "/root/agentic/prompt", matter_id: "guide_brique" };
+export const GUIDE_REF = { context: "/root/agentic/pilot", matter_id: "guide_brique" };
 
 export type AgenticInterfaceProps = {
   pulse?: PulseRuntime;
@@ -120,11 +120,16 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
   const shown = visibleRows(roots, collapsed);
 
   const current = rows.find((row) => row.node.lineageId === selected)?.node ?? null;
+  // a run that died leaves its runtime as it was: continuity.stranded says which ones nothing will resume
+  const statusOf = (head: string) => jsonOf<{ status?: string }>(runtimes[`runtime_${head}`])?.status;
+  const candidates = strandedCandidates(heads.map((head) => ({ head, status: statusOf(head) })), current?.head ?? null);
+  const { stranded, recheck } = useStranded(pulse, context, IDENTITY, candidates, settings.watchdogMs, settings);
+  const shownState = (head: string) => stateOf(statusOf(head), { stranded: stranded.has(head) });
 
   async function startChat(text: string) {
     const id = newId("chat");
     const response: any = await sendWithBusyRetry(() => pulse.emitUIIntentionAndWait({
-      to: { context, cap: "pilot.launch", type: "user" }, targetPathUI: "/agentic/launch", identity: IDENTITY,
+      to: { context: `${context}/runtime`, cap: "pilot.launch", type: "user" }, targetPathUI: "/agentic/launch", identity: IDENTITY,
       params: { continuity_id: id, pilot_ref: guideRef ?? GUIDE_REF, initial_intention: titleFrom(text), message: { content: text } },
     } as any), settings);
     if (response.status === "error") throw new Error(response.error?.message ?? JSON.stringify(response.error));
@@ -152,8 +157,7 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
             : <div style={styles.error}>{error}</div>)}
           {!error && ids.length === 0 && <div style={styles.empty}>No conversation yet. Start one.</div>}
           {shown.map(({ node, depth }) => {
-            const runtime = jsonOf<{ status?: string }>(runtimes[`runtime_${node.head}`]);
-            const state = stateOf(runtime?.status);
+            const state = shownState(node.head);
             const items = toView(linesOf(tails[`journal_${node.head}`]));
             const unread = unreadCount(items, cursorOf(cursors, reader, node.head));
             const folded = collapsed.has(node.lineageId) && node.children.length > 0;
@@ -161,7 +165,7 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
             const hiddenUnread = hidden.reduce((sum, d) => sum + unreadOf(d), 0);
             const asking = askingOf(node);
             const hiddenAsking = hidden.reduce((sum, d) => sum + askingOf(d), 0);
-            const hiddenTroubled = hidden.some((d) => stateOf(jsonOf<{ status?: string }>(runtimes[`runtime_${d.head}`])?.status) === "stranded");
+            const hiddenTroubled = hidden.some((d) => shownState(d.head) === "stranded");
             const isSelected = !draft && selected === node.lineageId;
             return (
               <div
@@ -178,7 +182,7 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
                   {unread > 0 && !isSelected && <span style={styles.badge}>{unread}</span>}
                   {folded && hiddenUnread > 0 && <span style={styles.badge} title="New messages in collapsed sub-conversations">+{hiddenUnread}</span>}
                   {folded && hiddenAsking > 0 && <span style={{ ...styles.badge, background: "var(--syn-feedback-warning, #fdd663)" }} title={INPUT_LABELS.waiting}>?</span>}
-                  {folded && hiddenTroubled && <span style={{ ...styles.badge, background: "var(--syn-feedback-error, #f28b82)" }} title="A sub-conversation is stranded">!</span>}
+                  {folded && hiddenTroubled && <span style={{ ...styles.badge, background: "var(--syn-feedback-error, #f28b82)" }} title="A sub-conversation was interrupted">!</span>}
                 </div>
                 <div style={styles.rowMeta}>
                   {node.nature === "workflow" ? "workflow · " : ""}{STATE_LABELS[state]}{asking > 0 ? ` · ${INPUT_LABELS.row}` : ""}{node.generations.length > 1 ? ` · ${node.generations.length} generations` : ""}
@@ -191,7 +195,7 @@ function AgenticInterfaceInner({ rootContextId, guideRef, reader }: { rootContex
       {draft ? (
         <Draft onStart={startChat} />
       ) : current ? (
-        <Conversation key={current.lineageId} pulse={pulse} context={context} node={current} state={stateOf(jsonOf<{ status?: string }>(runtimes[`runtime_${current.head}`])?.status)} reader={reader} onDeleted={() => setSelected(null)} />
+        <Conversation key={current.lineageId} pulse={pulse} context={context} node={current} state={shownState(current.head)} reader={reader} onDeleted={() => setSelected(null)} onResumed={recheck} />
       ) : (
         <div style={{ ...styles.main, ...styles.empty }}>Choose a conversation, or start one.</div>
       )}

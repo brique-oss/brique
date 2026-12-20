@@ -66,7 +66,7 @@ class WaitsGiveTheSlotBack(CapacityContract):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.e.caps["/root/agentic/mailbox.send"] = mailbox_send.run
+        self.e.caps["/root/agentic/mailbox/mailbox.send"] = mailbox_send.run
         self.w.full("c1")
 
     def message(self, mid, kind="user"):

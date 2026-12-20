@@ -3,15 +3,22 @@
     "children_list": [
       "pilot",
       "prompt",
-      "test",
       "memory",
-      "requirement"
+      "requirement",
+      "decision",
+      "continuity",
+      "mailbox",
+      "input",
+      "runtime",
+      "cognition"
     ],
     "ctx_ext_name": "",
     "ctx_name": "agentic",
     "ctx_version": "1",
     "engine_config": {
       "communication": {
+        "ingress_buffer": 256,
+        "egress_buffer": 16,
         "interfaces": [
           {
             "config": {
@@ -70,6 +77,7 @@
         ]
       },
       "execution": {
+        "max_concurrent_jobs": 128,
         "default_invoke_timeout_ms": 0,
         "wrappers": [
           {
@@ -126,7 +134,25 @@
                 "../../../../wrapper/rust/lib",
                 "../../memory/code/agentic_core_rust",
                 "../../requirement/code/agentic_core_rust",
-                "../../schema"
+                "../../prompt/code/agentic_core_rust",
+                "../../decision/code/agentic_core_rust",
+                "../../cognition/code/agentic_core_rust",
+                "../../runtime/code/agentic_core_rust",
+                "../../input/code/agentic_core_rust",
+                "../../mailbox/code/agentic_core_rust",
+                "../../continuity/code/agentic_core_rust",
+                "../../schema",
+                "../../context.json",
+                "../../cognition/schema",
+                "../../continuity/schema",
+                "../../decision/schema",
+                "../../input/schema",
+                "../../mailbox/schema",
+                "../../memory/schema",
+                "../../pilot/schema",
+                "../../prompt/schema",
+                "../../requirement/schema",
+                "../../runtime/schema"
               ]
             },
             "run": {
@@ -152,8 +178,13 @@
           }
         ]
       },
-      "matter": {},
-      "reflexive": {},
+      "matter": {
+        "max_handlers": 128
+      },
+      "reflexive": {
+        "max_handlers": 32,
+        "inbox_capacity": 16
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

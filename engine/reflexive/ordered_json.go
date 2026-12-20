@@ -376,15 +376,6 @@ func (v *orderedJSONValue) filteredObject(keys map[string]struct{}) *orderedJSON
 	return out
 }
 
-func (v *orderedJSONValue) stringValue(key string) string {
-	child, ok := v.get(key)
-	if !ok || child.kind != 's' {
-		return ""
-	}
-	value, _ := child.scalar.(string)
-	return value
-}
-
 func marshalOrderedJSON(value *orderedJSONValue) ([]byte, error) {
 	var buffer bytes.Buffer
 	if err := writeOrderedJSONValue(&buffer, value, 0); err != nil {

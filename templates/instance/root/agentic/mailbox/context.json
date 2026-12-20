@@ -1,0 +1,90 @@
+{
+  "brique": {
+    "ctx_name": "mailbox",
+    "engine_version": "0.0.0",
+    "ctx_version": "1",
+    "ctx_ext_name": "",
+    "children_list": [],
+    "engine_config": {
+      "communication": {
+        "websocket_listener": {
+          "addr": "127.0.0.1:8080",
+          "allowed_hosts": [],
+          "allowed_origins": [],
+          "allow_any_origin": false,
+          "ingress_wait_ms": 5000,
+          "wrapper_auth": "required"
+        },
+        "ingress_buffer": 16,
+        "egress_buffer": 16,
+        "egress_wait_ms": 5000,
+        "external_call_silence_ms": 120000,
+        "browser_bridge": {
+          "enabled": false,
+          "allow_public_internet": false,
+          "allow_cleartext_loopback": false,
+          "allowed_prefixes": [],
+          "max_addresses": 8,
+          "open_timeout_ms": 15000
+        },
+        "interfaces": [],
+        "wrapper_boundary": [],
+        "scattered": {
+          "scattered_allowed": {
+            "matter": [
+              "matter.read"
+            ]
+          },
+          "scattered_max_items": 8
+        }
+      },
+      "execution": {
+        "default_invoke_timeout_ms": 0,
+        "max_concurrent_jobs": 16,
+        "wrappers": []
+      },
+      "matter": {
+        "inline_max_bytes": 262144,
+        "max_upload_bytes": 268435456,
+        "max_handlers": 32,
+        "lease_ttl_ms": 30000,
+        "lease_max_transfers": 32,
+        "lease_max_life_ms": 600000,
+        "lease_read_idle_ms": 15000,
+        "lease_listen": "127.0.0.1:0",
+        "public_url": "",
+        "owner_bytes_burst_mib": 2048,
+        "owner_bytes_per_minute_mib": 1024,
+        "heavy_per_second": 20,
+        "heavy_burst": 40,
+        "min_free_disk_mib": 256,
+        "outbox_ttl_hours": 168,
+        "durable_writes": false
+      },
+      "trace": {
+        "enabled": false,
+        "level": "intentions",
+        "payloads": false,
+        "inchan_capacity": 1024,
+        "ring_capacity": 8192,
+        "flush_every_n": 256,
+        "flush_every_interval": 1000,
+        "segment_max_bytes": 16777216,
+        "max_segments": 0,
+        "max_total_bytes": 0
+      },
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      }
+    }
+  },
+  "objective": {
+    "name": "mailbox",
+    "description": "Owns the delivery, claiming, acknowledgment and release of the messages of a continuity."
+  },
+  "functional": {
+    "role": "child"
+  },
+  "subjective": {}
+}

@@ -48,7 +48,7 @@ const CLASSES: &[(&str, &str, &str, &str)] = &[
 
 /// The classes an engine error comes back as, by its reason (BY_REASON of errors.py).
 const BY_REASON: &[&str] = &[
-    "InvalidRequest", "NotFound", "Refused", "ConsistencyError", "IdentityConflict", "ConcurrencyError", "MessageParked", "WaitTimeout",
+    "InvalidRequest", "NotFound", "Refused", "ConfigurationError", "ConsistencyError", "IdentityConflict", "ConcurrencyError", "MessageParked", "WaitTimeout",
     "RequestCancelled", "RequestClosed", "AlreadyAnswered",
 ];
 
@@ -112,20 +112,6 @@ impl Fault {
             Some(code) => format!("{code}/{}: {}", self.reason, self.message),
             None => self.message.clone(),
         }
-    }
-
-    /// {code, message, details} of an engine error object.
-    pub fn error_object(&self) -> Value {
-        let mut out = Map::new();
-        out.insert("code".into(), Value::from(self.code()));
-        out.insert("message".into(), Value::from(self.message.clone()));
-        out.insert("details".into(), Value::Object(self.details.clone()));
-        Value::Object(out)
-    }
-
-    pub fn with_details(mut self, details: Map<String, Value>) -> Fault {
-        self.details = details;
-        self
     }
 }
 

@@ -28,8 +28,13 @@ enum Target {
 /// The most relating memories one search examines (as memory.perceive).
 const SCAN: i64 = 400;
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:capacity name="memory.read">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate: references and depth, grouped by Context -----------------------------------------------------
+    // <brique:section id="#validate">
     let refs = match params.get("memories") {
         Some(Value::Array(list)) if !list.is_empty() => list.clone(),
         _ => return Err(invalid("memories is required: a non-empty list of element_ref of kind document", Map::new())),
@@ -58,9 +63,12 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
     }
     // --- #resolve: at most two reflexive calls per Context, whatever the number of memories in it --------------------
+    // <brique:section id="#resolve">
     let mut resolved: HashMap<(String, String), Target> = HashMap::new();
     let mut declared: HashMap<(String, String), Vec<Value>> = HashMap::new(); // the relations each memory declares, from its descriptor
     for (ctx_id, names) in &groups {
+        // <brique:section id="#descriptors">
+        // <brique:section id="#paths">
         let both = memory::read_objectives(port, ctx_id, names).and_then(|o| Ok((o, memory::read_targets(port, ctx_id, names)?)));
         let (objectives, targets) = match both {
             Err(f) if f.is_agentic() => {
@@ -104,6 +112,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             Target::Path(p) => p.clone(),
         };
         if !loaded.contains_key(&key) {
+            // <brique:section id="#load">
             let value = match port.file_read(&path).and_then(|text| memory::check_substance(&text)) {
                 Ok(v) => Ok(v),
                 Err(f) if f.class == "FileNotFoundError" => Err(("not_found".into(), "not_found".into(), "the substance file is missing".into())),
@@ -117,12 +126,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         match &loaded[&key] {
             Err((c, re, m)) => results.push(error(r, c, re, m)),
             Ok(value) => {
+                // <brique:section id="#extract">
                 let content = if depth == "full" { value.clone() } else { value[depth.as_str()].clone() };
                 results.push(json!({"memory": r, "depth": depth, "content": content, "ok": true}));
             }
         }
     }
     // --- #relations: only when asked, so that a reading without them is exactly as before ------------------------------------
+    // <brique:section id="#relations">
     if with_relations {
         let mut keys: Vec<(String, String)> = Vec::new();
         for r in results.iter().filter(|r| py::truthy(r.get("ok"))) {
@@ -145,3 +156,4 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     let total = results.len();
     Ok(obj(json!({"results": results, "total": total})))
 }
+// </brique:capacity>

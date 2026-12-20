@@ -18,6 +18,8 @@ export {
   PulseConnectionProvider,
   BriqueSubstrateProvider,
   usePulseConnectionState,
+  useConnectionTrack,
+  useReconnectEpoch,
   useBriqueSubstrate,
 } from "./context.js";
 export type {

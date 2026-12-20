@@ -77,7 +77,7 @@ func newCommFamilyN2Harness(t *testing.T, ctxID string) *commFamilyN2Harness {
 		},
 		in:      make(chan junction.Delivery, 32),
 		ctxIn:   make(chan junction.Delivery, 32),
-		ingress: make(chan IngressItem, 32),
+		ingress: make(chan *IngressItem, 32),
 		ifaces: map[string]*InterfaceRuntime{
 			"main":     {Name: "main", Egress: h.uiCh, status: InterfaceRunning},
 			"w":        {Name: "w", Egress: h.wrapperCh, status: InterfaceRunning},
@@ -102,23 +102,6 @@ func newCommFamilyN2Harness(t *testing.T, ctxID string) *commFamilyN2Harness {
 
 func ctrlChOrNil(ch chan junction.Delivery) chan junction.Delivery {
 	return ch
-}
-
-func recvTraceByKind(t *testing.T, ch <-chan junction.Delivery, traceKind string) circulation.Message {
-	t.Helper()
-	deadline := time.After(300 * time.Millisecond)
-	for {
-		select {
-		case delivery := <-ch:
-			msg := unwrapTestMessage(t, delivery)
-			if msg.Kind == circulation.ValueKindTrace && msg.Trace.TraceKind == traceKind {
-				return msg
-			}
-		case <-deadline:
-			t.Fatalf("timeout waiting trace kind=%s", traceKind)
-			return circulation.Message{}
-		}
-	}
 }
 
 func waitTraceContains(t *testing.T, ch <-chan junction.Delivery, traceKind, reason string) {
@@ -237,7 +220,7 @@ func TestCommunicationFamily_N2_COMM_06_InnerIngressRejectFailClosed(t *testing.
 func TestCommunicationFamily_N2_COMM_07_InterfaceIngressUIDefaultsAndDispatchesUser(t *testing.T) {
 	h := newCommFamilyN2Harness(t, "/ctx/local")
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       mkIntentionMsg("", circulation.ValueTypeUser, ""),
@@ -254,7 +237,7 @@ func TestCommunicationFamily_N2_COMM_07_InterfaceIngressUIDefaultsAndDispatchesU
 func TestCommunicationFamily_N2_COMM_08_InterfaceIngressUIControlDispatch(t *testing.T) {
 	h := newCommFamilyN2Harness(t, "/ctx/local")
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       mkIntentionMsg("/ctx/local", circulation.ValueTypeControl, ""),
@@ -269,7 +252,7 @@ func TestCommunicationFamily_N2_COMM_08_InterfaceIngressUIControlDispatch(t *tes
 func TestCommunicationFamily_N2_COMM_09_InterfaceIngressUIExternalForwardToRoot(t *testing.T) {
 	h := newCommFamilyN2Harness(t, "/ctx/local")
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       mkIntentionMsg("@ext_peer:/op", circulation.ValueTypeMatter, ""),
@@ -286,7 +269,7 @@ func TestCommunicationFamily_N2_COMM_10_RootOuterIngressCannotRelayUIWithoutEnve
 	h.reg.uiToID["main"] = shared.ContextAddr(shared.RootContextID)
 	msg := mkIntentionMsg("@ui_main:/screen", circulation.ValueTypeMatter, "")
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointOuterCtx,
 		IfaceName: "outerCtx",
 		Msg:       msg,
@@ -301,7 +284,7 @@ func TestCommunicationFamily_N2_COMM_10_RootOuterIngressCannotRelayUIWithoutEnve
 func TestCommunicationFamily_N2_COMM_11_RootOuterIngressRejectFailClosed(t *testing.T) {
 	h := newCommFamilyN2Harness(t, shared.RootContextID)
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointOuterCtx,
 		IfaceName: "outerCtx",
 		Msg:       mkIntentionMsg("/root", circulation.ValueTypeMatter, ""),
@@ -349,7 +332,7 @@ func TestCommunicationFamily_N2_COMM_12_RootScatterFanoutAndAck(t *testing.T) {
 		},
 	})
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       msg,
@@ -404,7 +387,7 @@ func TestCommunicationFamily_N2_COMM_CONC_01_MixedEntryPointsDoNotCrossRoute(t *
 
 	h.loop.in <- h.loop.frame.MustDelivery(mkIntentionMsg("/ctx/target", circulation.ValueTypeMatter, ""))
 	h.loop.ctxIn <- h.loop.frame.MustDelivery(mkIntentionMsg("@wrapper_w:/op", circulation.ValueTypeMatter, "/ctx/src"))
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       mkIntentionMsg("/ctx/local", circulation.ValueTypeControl, ""),
@@ -424,7 +407,7 @@ func TestCommunicationFamily_N2_COMM_CONC_01_MixedEntryPointsDoNotCrossRoute(t *
 func TestCommunicationFamily_N2_COMM_CONC_02_MixedValidInvalidBurstRemainsIsolated(t *testing.T) {
 	h := newCommFamilyN2Harness(t, "/ctx/local")
 
-	h.loop.ingress <- IngressItem{
+	h.loop.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "main",
 		Msg:       mkIntentionMsg("", circulation.ValueTypeUser, ""),

@@ -58,8 +58,9 @@
           "Successful derivation writes the derived structure descriptor and registers it in the local catalog."
         ],
         "failure": [
-          "The capacity refuses derivation when the designated or generated target_structure_id already exists in the runtime catalog.",
-          "The capacity fails when the structure descriptor cannot be marshaled or committed to disk."
+          "code invalid, reason \"payload is invalid\": the supplied structure cannot be encoded.",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code internal, reason \"failure during IO operation\": the structure cannot be written."
         ],
         "notes": [
           "The engine does not interpret lineage semantics beyond storing the supplied derived_from value.",

@@ -187,9 +187,9 @@ class ObjectTable:
 def _encode(value: Any, fmt: str) -> bytes:
     if fmt == FORMAT_JSON:
         try:
-            # Match TransportClient's wire encoding so the 64 KiB inline decision
-            # is based on the bytes that will actually enter the control message.
-            return json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            # The reference serialization every runtime measures the 64 KiB inline limit on (Wrapper.md section 17.3):
+            # compact JSON in UTF-8, without ASCII escaping, so the decision does not depend on the language of the text.
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         except (TypeError, ValueError) as exc:
             raise TransitError("invalid_reference", f"value is not JSON serializable: {exc}") from exc
     if fmt == FORMAT_TEXT:
@@ -386,9 +386,6 @@ class TransitService:
         self.inline_limit = inline_limit
         self.runtime = runtime
         self._next_expiry_sweep = 0.0
-        # Return values are emitted for the caller only when the wrapper opts in: a caller written
-        # before this section expects plain data, never a reference.
-        self.emit_returns = False
 
     def sweep(self) -> int:
         return self.files.sweep()

@@ -42,7 +42,7 @@
       "description": "Lire la substance d'une Matter. Paramètres exacts : {\"matter_id\": \"<nom exact retourné par une capacité ou une recherche>\", \"read_mode\": \"data\"}."
     },
     {
-      "ref": "/root/agentic/continuity.create",
+      "ref": "/root/agentic/continuity/continuity.create",
       "target_type": "user",
       "description": "Créer une sous-continuité (fille). Paramètres : continuity_id (nouveau), pilot_ref = {\"context\": \"/root/atelier/validation_agentic\", \"matter_id\": \"pilote_representatif\"}, initial_intention (texte, avec ton continuity_id), parent_id (ton continuity_id, indiqué dans le dernier message que tu reçois)."
     }
@@ -63,10 +63,10 @@
   "allowed_capacities": [
     "/root/vocabulary.query",
     "/root/meaning.query",
-    "/root/agentic/continuity.create",
-    "/root/agentic/mailbox.send",
-    "/root/agentic/pilot.activate",
-    "/root/agentic/continuity.project",
+    "/root/agentic/continuity/continuity.create",
+    "/root/agentic/mailbox/mailbox.send",
+    "/root/agentic/runtime/pilot.activate",
+    "/root/agentic/continuity/continuity.project",
     "/root/atelier/validation_agentic/*/matter.read"
   ],
   "allowed_contexts": [

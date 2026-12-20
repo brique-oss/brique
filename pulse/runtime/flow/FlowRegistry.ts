@@ -21,6 +21,7 @@ import {
 } from "../circulation/index.js";
 import type { IntentionId } from "../core/types.js";
 import type { KeyedRuntimeStore } from "../store/types.js";
+import { TERMINAL_STATUSES, isFailureStatus, isSuccessStatus } from "./responseStatus.js";
 
 export type Flow = {
   messages: CirculationMessage[];
@@ -44,7 +45,7 @@ export type FlowSnapshot = {
   terminal: boolean;
 };
 
-const TERMINAL_STATUSES = new Set(["result", "error", "ok"]);
+// A flow is cleaned once it reaches a terminal status (one list: responseStatus.ts).
 const DEFAULT_TERMINAL_TTL_MS = 60_000;
 const IDLE_FLOW_SNAPSHOT: FlowSnapshot = Object.freeze({
   intentionId: null,
@@ -63,6 +64,12 @@ function isTerminalMessage(message: CirculationMessage): boolean {
   );
 }
 
+// An intention nobody answers (a Matter event, a file result) never gets a terminal response:
+// its flow is cleaned after the same delay, unless a response arrives meanwhile (I-07).
+function isUnansweredIntention(message: CirculationMessage): boolean {
+  return isIntentionMessage(message) && message.intention.await_response !== true;
+}
+
 export class FlowRegistry
   implements KeyedRuntimeStore<IntentionId, FlowSnapshot>
 {
@@ -70,6 +77,8 @@ export class FlowRegistry
   private readonly pendingCleanup: Map<IntentionId, ReturnType<typeof setTimeout>> = new Map();
   private readonly listeners: Map<IntentionId, Set<() => void>> = new Map();
   private readonly snapshots: Map<IntentionId, FlowSnapshot> = new Map();
+  // Flows a UI path shows: never cleaned while shown (usePathFlow reads them).
+  private readonly pinned: Map<IntentionId, number> = new Map();
   private readonly maxMessagesPerFlow: number;
   private readonly terminalTtlMs: number;
 
@@ -94,11 +103,36 @@ export class FlowRegistry
     flow.lastMessage = message;
     this.snapshots.delete(intentionId);
 
-    if (isTerminalMessage(message)) {
+    if (this.isFinished(flow) && !this.pinned.has(intentionId)) {
       this.scheduleCleanup(intentionId);
+    } else {
+      this.cancelCleanup(intentionId);
     }
 
     this.notify(intentionId);
+  }
+
+  /** Keeps the flow while a UI path shows it (counted: several paths may show one flow). */
+  pin(intentionId: IntentionId): void {
+    this.pinned.set(intentionId, (this.pinned.get(intentionId) ?? 0) + 1);
+    this.cancelCleanup(intentionId);
+  }
+
+  /** The path no longer shows it: a finished flow is cleaned after the usual delay. */
+  unpin(intentionId: IntentionId): void {
+    const count = this.pinned.get(intentionId) ?? 0;
+    if (count > 1) {
+      this.pinned.set(intentionId, count - 1);
+      return;
+    }
+    this.pinned.delete(intentionId);
+    const flow = this.flows.get(intentionId);
+    if (flow && this.isFinished(flow)) this.scheduleCleanup(intentionId);
+  }
+
+  private isFinished(flow: Flow): boolean {
+    const last = flow.lastMessage;
+    return last !== undefined && (isTerminalMessage(last) || isUnansweredIntention(last));
   }
 
   get(intentionId: IntentionId): Flow | undefined {
@@ -131,6 +165,7 @@ export class FlowRegistry
 
     this.flows.clear();
     this.snapshots.clear();
+    this.pinned.clear();
 
     for (const intentionId of intentionIds) {
       this.notify(intentionId);
@@ -183,6 +218,8 @@ export class FlowRegistry
       this.pendingCleanup.delete(intentionId);
       this.delete(intentionId);
     }, this.terminalTtlMs);
+    // A cleanup is housekeeping: it never keeps a Node process alive.
+    (timer as { unref?: () => void }).unref?.();
 
     this.pendingCleanup.set(intentionId, timer);
   }
@@ -233,23 +270,12 @@ function deriveFlowStatus(message: CirculationMessage | null): FlowStatus {
   }
 
   if (isResponseMessage(message)) {
-    switch (message.response.status) {
-      case "accepted":
-        return "accepted";
-      case "running":
-      case "deferred":
-      case "progress":
-        return "running";
-      case "ok":
-      case "result":
-      case "success":
-        return "success";
-      case "error":
-      case "refused":
-        return "error";
-      default:
-        return "running";
-    }
+    const status = message.response.status;
+    if (isSuccessStatus(status)) return "success";
+    if (isFailureStatus(status)) return "error";
+    if (status === "accepted") return "accepted";
+    // running, deferred, progress and any status not known yet: still going.
+    return "running";
   }
 
   return "running";

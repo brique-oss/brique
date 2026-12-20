@@ -143,7 +143,7 @@
                             "items": [
                               {
                                 "invoke": {
-                                  "@capacity": "/root/agentic/pilot.infer",
+                                  "@capacity": "/root/agentic/cognition/pilot.infer",
                                   "as": "formalized",
                                   "with": {
                                     "continuity_id": "$input.continuity_id",
@@ -303,7 +303,7 @@
                             "items": [
                               {
                                 "invoke": {
-                                  "@capacity": "/root/agentic/pilot.infer",
+                                  "@capacity": "/root/agentic/cognition/pilot.infer",
                                   "as": "assessment",
                                   "with": {
                                     "continuity_id": "$input.continuity_id",

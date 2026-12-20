@@ -12,6 +12,10 @@
   let connected = false;
   let closed = false;
   let nextRequest = 1;
+  // An open the relay gave up on because the descriptor came late is asked again, a bounded number of times (H-11).
+  const LATE_OPEN_RETRIES = 2;
+  const LATE_OPEN_DELAY_MS = 1000;
+  let lateOpenRetries = 0;
 
   const toExtension = (message) => window.postMessage({ marker, direction: "page", message }, location.origin);
   const publishState = (state) => { for (const callback of stateSubscribers) callback(state); };
@@ -56,7 +60,7 @@
       const embedded = document.querySelector('meta[name="brique-instance-descriptor"]')?.content;
       const linked = document.querySelector('link[rel="brique-instance-descriptor"]');
       // A linked descriptor is renewed by the server: ask the relay to have it fetched
-      // after the trusted click instead of holding one that will have expired.
+      // at the moment of the open instead of holding one that will have expired.
       if (!embedded && linked) toExtension({ kind: "open", uiName, refreshDescriptor: true });
       else toExtension({ kind: "open", uiName, descriptorB64: await descriptor() });
     } catch { openSent = false; publishState("disconnected"); }
@@ -74,6 +78,13 @@
     else if (message?.kind === "descriptor-request") { void answerDescriptorRequest(); }
     else if (message?.kind === "open-result") {
       connected = message.ok === true;
+      if (!connected) {
+        openSent = false;
+        if (message.reason === "descriptor_late" && lateOpenRetries < LATE_OPEN_RETRIES) {
+          lateOpenRetries += 1;
+          setTimeout(() => { void requestOpen(); }, LATE_OPEN_DELAY_MS);
+        }
+      }
       publishState(connected ? "connected" : "disconnected");
     } else if (message?.kind === "send-result" && Number.isSafeInteger(message.requestId)) {
       const entry = pending.get(message.requestId);

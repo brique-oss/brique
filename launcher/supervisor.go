@@ -21,6 +21,7 @@ import (
 	"brique_engine/contracts/buildinfo"
 	"brique_engine/contracts/connectiondiagnosis"
 	"brique_engine/contracts/publication"
+	"brique_engine/contracts/webprofile"
 	"brique_engine/engine/localruntime"
 	"brique_engine/platform/locking"
 	"brique_engine/platform/protectedfile"
@@ -73,7 +74,20 @@ type Supervisor struct {
 	mu       sync.Mutex
 	entries  map[string]*supervisedProcess
 	commands map[string]*sync.Mutex
+
+	// crashRestartDelays are the waits before the restarts of an engine that failed without a stop request, one per
+	// restart allowed within crashRestartWindow; crashes holds the times of the recent ones, per instance.
+	crashRestartDelays []time.Duration
+	crashes            map[string][]time.Time
+	shuttingDown       bool
 }
+
+// An engine that exits with a failure nobody asked for (a crash, a kill, a lost dependency) is started again by its
+// supervisor, after a growing delay, at most len(crashRestartDelays) times within crashRestartWindow; after that it
+// stays failed until someone starts it. A stop or a start in the meantime replaces the failed entry and cancels it.
+const crashRestartWindow = 10 * time.Minute
+
+var defaultCrashRestartDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
 
 type supervisedProcess struct {
 	status       Status
@@ -114,7 +128,8 @@ func NewSupervisor(options SupervisorOptions) (*Supervisor, error) {
 	}
 	return &Supervisor{store: options.Store, runtimeDirectory: runtimeDirectory,
 		startTimeout: options.StartTimeout, stopTimeout: options.StopTimeout,
-		pollInterval: options.PollInterval, entries: map[string]*supervisedProcess{}, commands: map[string]*sync.Mutex{}}, nil
+		pollInterval: options.PollInterval, entries: map[string]*supervisedProcess{}, commands: map[string]*sync.Mutex{},
+		crashRestartDelays: defaultCrashRestartDelays, crashes: map[string][]time.Time{}}, nil
 }
 
 func (supervisor *Supervisor) Start(ctx context.Context, alias string) (Status, error) {
@@ -376,7 +391,9 @@ func (supervisor *Supervisor) stopLocked(ctx context.Context, alias string, expl
 	done := entry.done
 	supervisor.mu.Unlock()
 
-	webStopErr := supervisor.stopWeb(entry)
+	// The web host stops at the same time as the engine: an instance stops within one stop budget.
+	webStopped := make(chan error, 1)
+	go func() { webStopped <- supervisor.stopWeb(entry) }()
 
 	if descriptor.Generation == "" {
 		if discovered, discoverErr := supervisor.discover(instance); discoverErr == nil && discovered.PID == entry.command.Process.Pid {
@@ -395,14 +412,17 @@ func (supervisor *Supervisor) stopLocked(ctx context.Context, alias string, expl
 	case <-ctx.Done():
 		_ = entry.command.Process.Kill()
 		<-done
+		<-webStopped
 		return supervisor.status(entry), ctx.Err()
 	case <-timer.C:
 		_ = entry.command.Process.Kill()
 		<-done
 		if instance.Prepared != nil {
+			<-webStopped
 			return supervisor.status(entry), errors.New("engine required a forced stop")
 		}
 	}
+	webStopErr := <-webStopped
 	status := supervisor.status(entry)
 	if webStopErr != nil {
 		return status, webStopErr
@@ -632,8 +652,11 @@ func (supervisor *Supervisor) DiagnoseConnection(_ context.Context, alias, peer,
 	if err != nil {
 		return connectiondiagnosis.Result{}, errors.New("the engine did not answer the diagnosis")
 	}
-	if !response.OK || response.Diagnosis == nil || !response.Diagnosis.Valid() {
-		return connectiondiagnosis.Result{}, errors.New("the engine refused the diagnosis")
+	if !response.OK {
+		return connectiondiagnosis.Result{}, engineControlRefusal("the diagnosis", response.ErrorCode)
+	}
+	if response.Diagnosis == nil || !response.Diagnosis.Valid() {
+		return connectiondiagnosis.Result{}, errors.New("the engine returned an invalid diagnosis")
 	}
 	return *response.Diagnosis, nil
 }
@@ -694,23 +717,48 @@ func (supervisor *Supervisor) startOnBoot(ctx context.Context, alias string) err
 }
 
 func (supervisor *Supervisor) Shutdown(ctx context.Context) error {
+	supervisor.mu.Lock()
+	supervisor.shuttingDown = true
+	supervisor.mu.Unlock()
 	registry, err := supervisor.store.List()
 	if err != nil {
 		return err
 	}
-	var joined error
+	var aliases []string
 	for _, instance := range registry.Instances {
-		if instance.Supervision != SupervisionManaged {
-			continue
-		}
-		commandLock := supervisor.commandLock(instance.Alias)
-		commandLock.Lock()
-		_, err := supervisor.stopLocked(ctx, instance.Alias, false)
-		commandLock.Unlock()
-		if err != nil {
-			joined = errors.Join(joined, err)
+		if instance.Supervision == SupervisionManaged {
+			aliases = append(aliases, instance.Alias)
 		}
 	}
+	return stopInParallel(aliases, func(alias string) error {
+		commandLock := supervisor.commandLock(alias)
+		commandLock.Lock()
+		defer commandLock.Unlock()
+		_, err := supervisor.stopLocked(ctx, alias, false)
+		return err
+	})
+}
+
+// stopInParallel stops the instances in parallel, each within its own stop budget: one slow instance does not eat the
+// time of the others, which would be killed as soon as they are asked to stop.
+func stopInParallel(aliases []string, stop func(alias string) error) error {
+	var (
+		joined   error
+		joinedMu sync.Mutex
+		stopping sync.WaitGroup
+	)
+	for _, alias := range aliases {
+		stopping.Add(1)
+		go func() {
+			defer stopping.Done()
+			if err := stop(alias); err != nil {
+				joinedMu.Lock()
+				joined = errors.Join(joined, err)
+				joinedMu.Unlock()
+			}
+		}()
+	}
+	stopping.Wait()
 	return joined
 }
 
@@ -779,9 +827,51 @@ func (supervisor *Supervisor) reap(alias string, entry *supervisedProcess) {
 		entry.status.State, entry.status.Error = StateInterrupted, "engine exited without a stop request"
 	} else {
 		entry.status.State, entry.status.Error = StateFailed, err.Error()
+		if !entry.stopping {
+			supervisor.planCrashRestartLocked(alias, entry)
+		}
 	}
 	close(entry.done)
 	supervisor.mu.Unlock()
+}
+
+// planCrashRestartLocked schedules the restart of a crashed engine, or says in its status why there is none.
+func (supervisor *Supervisor) planCrashRestartLocked(alias string, entry *supervisedProcess) {
+	if supervisor.shuttingDown || len(supervisor.crashRestartDelays) == 0 {
+		return
+	}
+	now := time.Now()
+	recent := supervisor.crashes[alias][:0]
+	for _, at := range supervisor.crashes[alias] {
+		if now.Sub(at) < crashRestartWindow {
+			recent = append(recent, at)
+		}
+	}
+	if len(recent) >= len(supervisor.crashRestartDelays) {
+		supervisor.crashes[alias] = recent
+		entry.status.Error += fmt.Sprintf("; not restarted: %d restarts within %s", len(recent), crashRestartWindow)
+		return
+	}
+	delay := supervisor.crashRestartDelays[len(recent)]
+	supervisor.crashes[alias] = append(recent, now)
+	entry.status.Error += fmt.Sprintf("; restarting in %s", delay)
+	go supervisor.restartAfterCrash(alias, entry, delay)
+}
+
+func (supervisor *Supervisor) restartAfterCrash(alias string, crashed *supervisedProcess, delay time.Duration) {
+	time.Sleep(delay)
+	commandLock := supervisor.commandLock(alias)
+	commandLock.Lock()
+	defer commandLock.Unlock()
+	supervisor.mu.Lock()
+	current := supervisor.entries[alias] == crashed && crashed.status.State == StateFailed && !supervisor.shuttingDown
+	supervisor.mu.Unlock()
+	if !current {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), supervisor.startTimeout+supervisor.stopTimeout)
+	defer cancel()
+	_, _ = supervisor.startRequestedLocked(ctx, alias)
 }
 
 func (supervisor *Supervisor) stopOwned(entry *supervisedProcess) error {
@@ -1122,7 +1212,7 @@ func copyWebReady(reader io.Reader, log *os.File, ready chan<- webReadyResult) {
 		if found {
 			continue
 		}
-		const prefix = "Brique web host ready: "
+		const prefix = webprofile.ReadyLinePrefix
 		if strings.HasPrefix(line, prefix) {
 			url := strings.TrimSpace(strings.TrimPrefix(line, prefix))
 			if strings.HasPrefix(url, "http://127.0.0.1:") && strings.HasSuffix(url, "/") {

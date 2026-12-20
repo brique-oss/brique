@@ -63,14 +63,16 @@ func (d *Dir) Doctor(instanceRoot string) []Finding {
 	if err != nil {
 		add(SeverityError, "generations: %v", err)
 	}
+	// The oldest generations are pruned (KeptGenerations): the chain may start after revision 1,
+	// but what remains has no hole.
 	for index, generation := range generations {
-		if generation.Revision != uint64(index+1) {
-			add(SeverityError, "generation %s has revision %d; revisions must be contiguous from 1", generation.Name, generation.Revision)
+		if index > 0 && generation.Revision != generations[index-1].Revision+1 {
+			add(SeverityError, "generation %s has revision %d after revision %d: the chain has a hole", generation.Name, generation.Revision, generations[index-1].Revision)
 		}
 		if generation.Name != generationName(generation.Revision) {
 			add(SeverityWarning, "generation %s does not carry the name %s of its revision", generation.Name, generationName(generation.Revision))
 		}
-		if index > 0 && generation.Decoded.PreviousPolicyHash() != generations[index-1].Hash {
+		if index > 0 && generation.Revision == generations[index-1].Revision+1 && generation.Decoded.PreviousPolicyHash() != generations[index-1].Hash {
 			add(SeverityError, "generation %s does not follow generation %s (previous_policy_hash)", generation.Name, generations[index-1].Name)
 		}
 	}
@@ -128,6 +130,10 @@ func (d *Dir) checkModes(add func(Severity, string, ...any)) {
 			return nil
 		}
 		rel, _ := filepath.Rel(d.Root, p)
+		if rel == "." {
+			// The directory itself (machine/ of a deployment): "." tells the operator nothing.
+			rel = "the security directory " + filepath.Base(d.Root) + "/"
+		}
 		if strings.HasPrefix(filepath.Base(p), ".tmp-") {
 			add(SeverityWarning, "leftover temporary file %s", rel)
 		}

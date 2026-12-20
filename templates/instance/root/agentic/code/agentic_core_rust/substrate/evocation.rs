@@ -6,6 +6,8 @@
 //! Automatic evocation (substrate/evocation.py): what a pilot encountered since its previous perception becomes the memories it
 //! evokes, written as one memory_evocation line before the inference.
 
+// <brique:import name="/root/agentic/memory/memory.perceive" signature="capacity" resolution="wrapper_internal">
+
 use brique_wrapper::{json, Map, Value};
 
 use super::errors::Res;
@@ -53,6 +55,8 @@ fn split(target: Option<&Value>) -> Option<(String, String)> {
 
 /// The structured encounters of capacity_intention lines: a user Capacity targeted (and its Context), a Matter named by matter.read
 /// or matter.read_batch, an element read by read.meaning, a Context explored by read.structure.
+// /root/agentic/memory/memory.evocation.perceive
+// <brique:section id="#encounters">
 pub fn encounters(lines: &[Value], config: &Map<String, Value>) -> (Vec<Value>, Vec<String>) {
     let mut elements: Vec<(String, Value)> = Vec::new();
     let mut contexts: Vec<String> = Vec::new();
@@ -116,6 +120,8 @@ pub fn encounters(lines: &[Value], config: &Map<String, Value>) -> (Vec<Value>, 
 }
 
 /// The memories already in the cognitive field: evoked by a memory_evocation line, or read by a memory.read of the pilot.
+// /root/agentic/memory/memory.evocation.perceive
+// <brique:section id="#present">
 pub fn present(thread: &[Value]) -> Vec<Value> {
     let mut out: Vec<(String, Value)> = Vec::new();
     for line in thread {
@@ -148,6 +154,8 @@ pub fn perceive(port: &dyn Port, config: &Map<String, Value>, lines: &[Value], t
     if elements.is_empty() && contexts.is_empty() {
         return Ok(None);
     }
+    // /root/agentic/memory/memory.evocation.perceive
+    // <brique:section id="#perceive">
     let out = port.call_capacity(
         memory::PERCEIVE,
         &json!({"contexts": contexts, "elements": elements, "exclude_memories": present(thread),

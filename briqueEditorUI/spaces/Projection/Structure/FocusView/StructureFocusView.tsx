@@ -23,6 +23,7 @@ import { ContextRelations } from "./ContextRelations.js";
 import { ContextSummary } from "./ContextSummary.js";
 import { ElementGroups } from "./ElementGroups.js";
 import { NativeEntrypoints } from "./NativeEntrypoints.js";
+import { FOCUS_MAX_PER_PATH, structureTruncationNotice } from "./structureTruncation.js";
 
 export type StructureFocusViewProps = {
   activeContext: ActiveContext;
@@ -60,7 +61,7 @@ export function StructureFocusView({
       const seq = ++requestSeqRef.current;
       setStructureLoading(true);
       try {
-        const result = await capabilityClient.read.structure(context, { depth: 1 });
+        const result = await capabilityClient.read.structure(context, { depth: 1, max_per_path: FOCUS_MAX_PER_PATH });
         if (seq !== requestSeqRef.current) return;
         if (result.ok && result.payload) {
           setActiveContextStructure(result.payload);
@@ -104,6 +105,8 @@ export function StructureFocusView({
     []
   );
 
+  const truncationNotice = structureTruncationNotice(activeContextStructure);
+
   return (
     <section aria-label="Structure focus view" style={styles.root}>
       <ContextSummary
@@ -115,6 +118,9 @@ export function StructureFocusView({
         <div style={styles.debug}>
           read.structure("{activeContext}", {"{"}depth: 1{"}"})
         </div>
+      )}
+      {truncationNotice && (
+        <div role="status" style={styles.truncated}>{truncationNotice}</div>
       )}
       {focusSpaceExpanded && (
         <ContextRelations
@@ -142,6 +148,12 @@ export function StructureFocusView({
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  truncated: {
+    padding: "4px 12px",
+    fontSize: "11px",
+    color: "var(--syn-feedback-warning)",
+    background: "var(--syn-structure-panel-bg)",
+  },
   debug: {
     padding: "4px 12px",
     fontSize: "10px",

@@ -111,13 +111,13 @@ func (l *MatterLoop) capMatterReadMaterJSON(matterID string) (map[string]any, ma
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return map[string]any{}, map[string]any{}, map[string]any{}, false, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonReadFailed, circulation.KeyFile: filepath.Base(p), circulation.KeyMatterID: matterID},
+			map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyFile: filepath.Base(p), circulation.KeyMatterID: matterID},
 			"failed to read matter.json"
 	}
 	var meta map[string]any
 	if err := shared.DecodeJSONUseNumber(b, &meta); err != nil {
 		return map[string]any{}, map[string]any{}, map[string]any{}, false, circulation.ValueCodeInternal,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonJSONInvalid, circulation.KeyFile: filepath.Base(p), circulation.KeyMatterID: matterID},
+			map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure, circulation.KeyFile: filepath.Base(p), circulation.KeyMatterID: matterID},
 			"matter.json is invalid json"
 	}
 	meaning := map[string]any{}
@@ -237,7 +237,7 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 	in := msg.Intention
 	// Determine substance mode from catalog brique projection.
 	mode := catalogSubstanceMode(entry)
-	payload := map[string]any{}
+	var payload map[string]any
 	switch mode {
 	case "", circulation.ValueModeBrique:
 		// Brique mode:
@@ -266,7 +266,7 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 					"data.bin does not exist"
 			}
 			return map[string]any{}, false, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonReadFailed, circulation.KeyFile: filepath.Base(p), circulation.KeyErrorText: err.Error(), circulation.KeyMatterID: matterID},
+				map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyFile: filepath.Base(p), circulation.KeyErrorText: err.Error(), circulation.KeyMatterID: matterID},
 				"failed to stat data.bin"
 		}
 
@@ -294,14 +294,14 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 		byteOffset, byteLength, rangeErr := resolveByteRange(p, requestedRange, totalLines, shared.AnyToInt64(entry.Brique[circulation.KeyRevision]))
 		if rangeErr != nil {
 			return map[string]any{}, false, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonReadFailed, circulation.KeyErrorText: rangeErr.Error()},
+				map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: rangeErr.Error()},
 				"failed to resolve data range"
 		}
 		if byteLength <= inlineMaxBytes {
 			b, err := readFileRange(p, byteOffset, byteLength)
 			if err != nil {
 				return map[string]any{}, false, circulation.ValueCodeInternal,
-					map[string]any{circulation.KeyReason: circulation.ValueReasonReadFailed, circulation.KeyFile: filepath.Base(p), circulation.KeyErrorText: err.Error(), circulation.KeyMatterID: matterID},
+					map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyFile: filepath.Base(p), circulation.KeyErrorText: err.Error(), circulation.KeyMatterID: matterID},
 					"failed to read data.bin"
 			}
 			substanceType, _ := briqueSection[circulation.KeySubstanceType].(string)
@@ -374,8 +374,8 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 					map[string]any{circulation.KeyReason: circulation.ValueReasonQuotaReached, circulation.KeyMatterID: matterID},
 					"lease quota reached"
 			}
-			return map[string]any{}, false, circulation.ValueCodeUnauthorized,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure, circulation.KeyMatterID: matterID},
+			return map[string]any{}, false, circulation.ValueCodeUnavailable,
+				map[string]any{circulation.KeyReason: circulation.ValueReasonLeaseUnbound, circulation.KeyOutcome: circulation.ValueOutcomeNotRun, circulation.KeyMatterID: matterID},
 				"lease authorization unavailable"
 		}
 
@@ -459,13 +459,14 @@ func (l *MatterLoop) capMatterReadData(msg circulation.Message, matterID string,
 			msg.Intention.To.Cap = "matter.read"
 			msg.Intention.Params[circulation.KeyMatterID] = matterID
 
-			resp, ok, reason := l.dispatchWaitViaComm(msg, 10*time.Second)
+			resp, ok, reason := l.dispatchWaitViaComm(msg, wrapperMatterReadBudget)
 			if ok {
 				payload = resp.Response.Payload
 			} else {
 				// Error when communicating with wrapper
 				return map[string]any{}, false, circulation.ValueCodeRefused,
-					map[string]any{circulation.KeyReason: reason},
+					// The read was sent to the wrapper; its answer did not come.
+					circulation.ReasonDetails(reason, circulation.ValueOutcomeUnknown),
 					"error during communication with wrapper to read matter"
 			}
 		} else {
@@ -905,3 +906,8 @@ func parseReadWants(params map[string]any) (wantMeaning bool, wantFunctional boo
 
 	return
 }
+
+// wrapperMatterReadBudget is how long a read of a Matter held by a wrapper waits for that wrapper. It is shorter than
+// the 10 s of silence its own caller allows (wrapper/Wrapper.md §9.1), so the caller gets this refusal rather than a
+// timeout of its own.
+const wrapperMatterReadBudget = 8 * time.Second

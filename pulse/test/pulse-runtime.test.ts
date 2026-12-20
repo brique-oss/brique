@@ -118,7 +118,11 @@ test("intention file actions use one-way calls and match the correlated local re
     assert.equal(dropped.intention.await_response, false);
     assert.deepEqual(dropped.intention.params, { envelope: file });
     transport.receive(feedback(dropped.intention.intention_id, { action: "intention.import", ok: false, reason: "replay_duplicate" }));
-    await assert.rejects(imported, /replay_duplicate/);
+    // The refusal keeps the engine's typed reason, not only its words (review X3-14).
+    await assert.rejects(imported, (err: unknown) => {
+      const refusal = err as { code?: string; reason?: string; message?: string };
+      return refusal.code === "refused" && refusal.reason === "replay_duplicate" && refusal.message === "replay_duplicate";
+    });
   } finally {
     pulse.teardown();
   }
@@ -2127,4 +2131,27 @@ test("PulseRuntime creates a fresh subscription and rereads after a reconnection
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(pulse.matter.getSnapshot(key).subId, "sub-2");
   pulse.teardown();
+});
+
+test("FlowRegistry purges refused responses and unanswered intentions after TTL (I-07)", async () => {
+  const registry = new FlowRegistry(100, 30);
+  const refused = {
+    ...sampleResponse("i-refused"),
+    response: { ...sampleResponse("i-refused").response, status: "refused" },
+  };
+  const intention = (id: string, awaitResponse: boolean) => ({
+    kind: "intention" as const,
+    ts: "2026-04-25T00:00:00.000Z",
+    intention: { ...sampleIntentionInput(), intention_id: id, await_response: awaitResponse },
+  });
+  registry.update("i-refused", refused as never);
+  registry.update("i-event", intention("i-event", false) as never);
+  registry.update("i-waiting", intention("i-waiting", true) as never);
+
+  await delay(60);
+
+  assert.equal(registry.has("i-refused"), false);
+  assert.equal(registry.has("i-event"), false);
+  assert.equal(registry.has("i-waiting"), true);
+  registry.clear();
 });

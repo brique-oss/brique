@@ -45,8 +45,8 @@
           "Successful deletion removes the structure from the runtime catalog even when filesystem cleanup is only best-effort."
         ],
         "failure": [
-          "The capacity fails when structure_id is missing.",
-          "The capacity refuses deletion when the structure is absent from the runtime catalog."
+          "code invalid, reason \"structure id is missing\": the structure identifier is missing.",
+          "code refused, reason \"structure id is unknown\": the structure is not in the runtime catalog (an external caller is told not_found)."
         ],
         "notes": [
           "Deletion is local to the current context.",

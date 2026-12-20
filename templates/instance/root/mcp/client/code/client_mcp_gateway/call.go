@@ -9,6 +9,7 @@ import (
 )
 
 // <brique:capacity name="call">
+// <brique:section id="#root">
 // Contract: /root/mcp/client/capacity/call.json. The caller's address is the origin the engine set on the
 // intention (Params.Caller), never a parameter.
 func call(gw *gateway.Gateway) func(*wrapper.Params) (any, error) {

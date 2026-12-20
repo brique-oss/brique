@@ -159,7 +159,7 @@ func TestCommIngress_N1_CMIG_03_LocalInnerWrapperBoundaryOwnerRelaysIface(t *tes
 // A capacity call (`to.type == user`) addressed to "@wrapper_<name>" must NOT
 // be relayed straight to the wrapper iface: it is re-injected, UNCHANGED
 // (still addressed as "@wrapper_<name>:/<rel>"), into this context's own
-// execution family, so Execution's runUserJob can enforce wrapper readiness
+// execution family, so Execution's runUserJobAuthorized can enforce wrapper readiness
 // before the wrapper actually receives anything. The to.context is
 // deliberately left in wrapper-transport form rather than restored to an
 // internal path: the capacity backing this call may be declared in a
@@ -491,5 +491,31 @@ func TestCommIngress_N1_CMIG_12_RootWrapperEndpointForbidden(t *testing.T) {
 	l.routeIngressRoot(msg, EndpointWrapper, "wrp")
 	if !traceContains(traceCh, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidToContextName) {
 		t.Fatalf("expected root wrapper forbidden reject trace")
+	}
+}
+
+// A message that no family of the context can take is answered instead of dropped (review X3-06): an unknown type
+// is an error of the sender; a family that does not run refuses before any effect (outcome not_run).
+func TestCommIngress_AnUndeliverableIntentionIsAnswered(t *testing.T) {
+	for _, test := range []struct {
+		messageType, code, reason string
+	}{
+		{"tracee", circulation.ValueCodeInvalid, circulation.ValueReasonInvalidMsgType},
+		{circulation.ValueTypeMatter, circulation.ValueCodeUnavailable, circulation.ValueReasonContextStopped},
+		{circulation.ValueTypeUser, circulation.ValueCodeUnavailable, circulation.ValueReasonContextStopped},
+	} {
+		reg := newMockCommReg()
+		sourceCh := make(chan junction.Delivery, 1)
+		reg.chByID["/ctx/src"] = sourceCh
+		l, _ := newIngressLoop("/ctx/local", reg)
+		msg := mkIntentionMsg("/ctx/local", test.messageType, "/ctx/src")
+		msg.Intention.AwaitResponse = true
+		l.routeIngressLocal(msg, EndpointInnerCtx, "")
+		answer := recvMsg(t, sourceCh, test.messageType+" answer")
+		problem := answer.Response.Error
+		if answer.Response.IntentionID != msg.Intention.IntentionID || problem == nil || problem.Code != test.code ||
+			problem.Details[circulation.KeyReason] != test.reason || circulation.OutcomeOf(answer.Response) != circulation.ValueOutcomeNotRun {
+			t.Fatalf("type %q answered %#v, want %s/%s not_run", test.messageType, problem, test.code, test.reason)
+		}
 	}
 }

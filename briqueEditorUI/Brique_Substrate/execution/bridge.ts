@@ -15,8 +15,14 @@
  */
 
 import type { ExecuteInput, ExecuteResult } from "../types/index.js";
+import { awaitResponse } from "../../../pulse/runtime/core/awaitResponse.js";
 
-export const EXECUTION_TIMEOUT_MS = 5_000;
+/**
+ * How long the editor waits without hearing from a call (review I-03, decision C): the engine's own silence delay
+ * (BRIQUE_CALL_SILENCE_MS, 10 s). Until then the caller shows its operation as in progress ("…"), never as an error; a
+ * `running` answer starts the delay again.
+ */
+export const EXECUTION_TIMEOUT_MS = 10_000;
 
 export type PreparedEmit = {
   intentionId: string;
@@ -52,58 +58,16 @@ export async function executeThroughBridge(
 
   const { intentionId } = prepared;
 
-  return new Promise<ExecuteResult>((resolve, reject) => {
-    let settled = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-
-    function cleanup(): void {
-      unsubscribe();
-      if (timeout) {
-        clearTimeout(timeout);
-        timeout = undefined;
-      }
-    }
-
-    function settle(fn: () => void): void {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn();
-    }
-
-    function armTimeout(): void {
-      if (timeout) clearTimeout(timeout);
-      timeout = setTimeout(() => {
-        settle(() => {
-          reject(new Error(`BriqueSubstrate execute timed out: ${intentionId || input.capability}`));
-        });
-      }, timeoutMs);
-    }
-
-    // Subscribed before send() is ever called below — a response arriving
-    // between send() resolving and the next microtask can no longer be
-    // dropped, since the callback is already registered by construction.
-    const unsubscribe = bridge.subscribe(intentionId, (message) => {
-      const response = extractMatchingResponse(message, intentionId);
-      if (response === undefined) return;
-
-      // An intermediate "running" response marks a long-running capacity
-      // still in progress: stay subscribed for the eventual final response,
-      // and push the timeout budget back out instead of settling.
-      if (isRecord(response) && response.status === "running") {
-        armTimeout();
-        return;
-      }
-
-      settle(() => resolve({ intentionId, response }));
-    });
-
-    armTimeout();
-
-    prepared.send().catch((err) => {
-      settle(() => reject(err));
-    });
+  // The wait is Pulse's own (X7-12, I-12), with the editor's delay.
+  const response = await awaitResponse<unknown>({
+    subscribe: (onMessage) => bridge.subscribe(intentionId, onMessage),
+    send: () => prepared.send(),
+    extract: (message) => extractMatchingResponse(message, intentionId),
+    isRunning: (answer) => isRecord(answer) && answer.status === "running",
+    timeoutMs,
+    timeoutError: () => new Error(`BriqueSubstrate execute timed out: no answer to ${input.capability || intentionId} for ${Math.round(timeoutMs / 1000)} s; the operation may still be running`),
   });
+  return { intentionId, response };
 }
 
 function extractMatchingResponse(

@@ -38,7 +38,7 @@
     "/root/vocabulary.query",
     "/root/meaning.query",
     "/root/atelier/validation_agentic/*/matter.read",
-    "/root/agentic/continuity.create"
+    "/root/agentic/continuity/continuity.create"
   ],
   "allowed_contexts": [
     "/root/atelier/validation_agentic"

@@ -18,6 +18,7 @@ package execution
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"brique_engine/engine/circulation"
@@ -37,6 +39,8 @@ type DSLDescriptor struct {
 	CapName     string
 	RootName    string
 	RootSection DSLSection
+	// MaxDuration is the longest run of the capacity (brique.max_duration_s, or DefaultCapacityDuration).
+	MaxDuration time.Duration
 }
 
 type DSLSection struct {
@@ -68,7 +72,7 @@ var dslRuntimeNodeKeys = map[string]struct{}{
 	">race":     {},
 }
 
-// runDSLOrchestrator
+// runDSLOrchestratorUnder
 //
 // Functional role (Brique DSL):
 // - load, validate, and execute a DSL-style user intention orchestration plan.
@@ -124,14 +128,6 @@ var dslRuntimeNodeKeys = map[string]struct{}{
 // - Fails closed on malformed or non-executable DSL descriptors.
 // - In the current phase, execution stops after successful load/validation and returns a `no_orchestration` error until node execution is wired.
 
-func (l *ExecutionLoop) runDSLOrchestrator(msg circulation.Message) {
-	l.runDSLOrchestratorAuthorized(msg)
-}
-
-func (l *ExecutionLoop) runDSLOrchestratorAuthorized(msg circulation.Message) {
-	l.runDSLOrchestratorUnder(msg, nil)
-}
-
 // runDSLOrchestratorUnder runs a DSL capacity. parent is the externally admitted
 // delivery that called it, or nil for a local call: the steps then carry the
 // caller's admission.
@@ -169,7 +165,25 @@ func (l *ExecutionLoop) runDSLOrchestratorUnder(msg circulation.Message, parent 
 
 	st := newDSLExecState(in, desc.RootSection.Inputs)
 	st.parent = parent
+	// A DSL capacity that works is an active capacity (wrapper/Wrapper.md §9.1): it tells its caller so every
+	// heartbeatPeriod, and it is answered `timeout` once its maximum duration is reached. Steps still running then end
+	// on their own; the result they lead to is dropped.
+	var answered atomic.Bool
+	stopHeartbeat := l.runningHeartbeat(in, &answered)
+	expiry := time.AfterFunc(desc.MaxDuration, func() {
+		if answered.CompareAndSwap(false, true) {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeTimeout,
+				circulation.ReasonDetails(circulation.ValueReasonMaxDurationExceeded, circulation.ValueOutcomeUnknown),
+				"capacity exceeded its maximum duration"))
+		}
+	})
 	resp, err := l.evalDSLNode(st, desc.RootSection.Resolution)
+	expiry.Stop()
+	stopHeartbeat()
+	if !answered.CompareAndSwap(false, true) {
+		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, "", "", circulation.ValueTracePendingOrphanId)
+		return
+	}
 	if err != nil {
 		l.emitResponseError(errorResp(in,
 			circulation.ValueCodeConfiguration,
@@ -182,6 +196,49 @@ func (l *ExecutionLoop) runDSLOrchestratorUnder(msg circulation.Message, parent 
 		Kind:     circulation.ValueKindResponse,
 		Response: rewriteDSLTerminalResponse(in, resp),
 	})
+}
+
+// heartbeatPeriod is the period of the `running` the engine sends the caller of work that lasts (a DSL capacity, a
+// wrapper being built or started): the heartbeat of the wrapper libraries (BRIQUE_HEARTBEAT_MS by default), below the
+// 10 s of silence a caller allows.
+var heartbeatPeriod = 3 * time.Second
+
+// runningHeartbeat sends the caller of `in` a `running` every heartbeatPeriod, until the returned function is called or,
+// when answered is given, the final answer has left. A caller that does not wait for an answer gets none.
+func (l *ExecutionLoop) runningHeartbeat(in circulation.Intention, answered *atomic.Bool) (stop func()) {
+	if !in.AwaitResponse {
+		return func() {}
+	}
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(heartbeatPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if answered != nil && answered.Load() {
+					return
+				}
+				l.emitToComm(circulation.Message{Kind: circulation.ValueKindResponse, Response: circulation.Response{
+					IntentionID: in.IntentionID, To: in.From, From: in.To, Status: circulation.ValueStatusRunning,
+					Payload: map[string]any{},
+				}})
+			case <-done:
+				return
+			case <-l.done:
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-finished
+		})
+	}
 }
 
 func (l *ExecutionLoop) loadDSLDescriptor(capName string) (DSLDescriptor, error) {
@@ -237,6 +294,10 @@ func (l *ExecutionLoop) loadDSLDescriptor(capName string) (DSLDescriptor, error)
 		CapName:     capName,
 		RootName:    rootName,
 		RootSection: rootSection,
+		MaxDuration: DefaultCapacityDuration,
+	}
+	if limit, declared := capacityMaxDuration(syn); declared {
+		desc.MaxDuration = limit
 	}
 	// The parsed descriptor is read-only at run time, so it is shared between
 	// executions until the file changes.
@@ -1306,8 +1367,8 @@ func isDSLMissingPathError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "missing segment") || strings.Contains(msg, "cannot descend into <nil>")
+	var missing dslMissingPathError
+	return errors.As(err, &missing)
 }
 
 func evalDSLCondition(st *dslExecState, raw map[string]any) (bool, error) {
@@ -1457,26 +1518,6 @@ func parseDSLElementRef(base circulation.ContextID, ref string) (circulation.Con
 	return splitDSLAbsoluteRef(ref)
 }
 
-func splitDSLContextAndName(base circulation.ContextID, rel string) (circulation.ContextID, string, error) {
-	rel = strings.Trim(strings.TrimSpace(rel), "/")
-	if rel == "" {
-		return "", "", fmt.Errorf("empty relative DSL ref")
-	}
-	parts := strings.Split(rel, "/")
-	name := strings.TrimSpace(parts[len(parts)-1])
-	if name == "" {
-		return "", "", fmt.Errorf("relative DSL ref missing element name")
-	}
-	ctx := strings.TrimRight(string(base), "/")
-	if len(parts) > 1 {
-		ctx = ctx + "/" + strings.Join(parts[:len(parts)-1], "/")
-	}
-	if ctx == "" {
-		ctx = "/"
-	}
-	return circulation.ContextID(ctx), name, nil
-}
-
 func splitDSLAbsoluteRef(ref string) (circulation.ContextID, string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -1586,14 +1627,12 @@ func parseDSLRetryOnTimeout(raw any) bool {
 	return enabled
 }
 
-// outcomeIsUnknown reports a failure that does not say whether the call ran: the
-// wait for its answer ended, or this context stopped while waiting.
+// outcomeIsUnknown reports a failure after which the call may have run: its responder says so in
+// error.details.outcome (review X3-01): the wait for its answer ended, this context stopped while waiting, the
+// connection of a wrapper dropped after the call was written, a peer stayed silent. A refusal before any effect
+// (outcome not_run) and a refusal by the capacity itself may be sent again.
 func outcomeIsUnknown(resp circulation.Response) bool {
-	if resp.Status != circulation.ValueStatusError || resp.Error == nil {
-		return false
-	}
-	reason, _ := resp.Error.Details[circulation.KeyReason].(string)
-	return reason == circulation.ValueReasonTimeoutWaitingAnswer || reason == circulation.ValueReasonContextStopped
+	return resp.Status == circulation.ValueStatusError && circulation.OutcomeOf(resp) == circulation.ValueOutcomeUnknown
 }
 
 func parseDSLInt(raw any) int {

@@ -61,6 +61,7 @@ type browserPublicUIRoute struct {
 // lifetime and exact response routing.
 type PublicWebSink struct {
 	options  PublicWebSinkOptions
+	ingress  chan<- *IngressItem
 	mu       sync.Mutex
 	channels map[string]publicWebSinkChannel
 }
@@ -85,6 +86,10 @@ func NewPublicWebSink(options PublicWebSinkOptions) (*PublicWebSink, error) {
 	if options.MaxConnections < 1 || options.MaxConnections > maxPublicWebConnections {
 		return nil, ErrPublicWebSink
 	}
+	ingress := options.Loop.bridgeIngress()
+	if ingress == nil {
+		return nil, ErrPublicWebSink
+	}
 	options.Loop.browserUIMu.Lock()
 	if options.Loop.browserUI == nil {
 		options.Loop.browserUI = make(map[string]func(circulation.Message) error)
@@ -93,7 +98,7 @@ func NewPublicWebSink(options PublicWebSinkOptions) (*PublicWebSink, error) {
 		options.Loop.browserPublicUI = make(map[string]browserPublicUIRoute)
 	}
 	options.Loop.browserUIMu.Unlock()
-	return &PublicWebSink{options: options, channels: make(map[string]publicWebSinkChannel)}, nil
+	return &PublicWebSink{options: options, ingress: ingress, channels: make(map[string]publicWebSinkChannel)}, nil
 }
 
 func (sink *PublicWebSink) Open(uiName string) (string, error) {
@@ -186,7 +191,7 @@ func (sink *PublicWebSink) Message(channelID, uiName string, payload []byte) err
 	}
 	item := IngressItem{Endpoint: EndpointUI, IfaceName: channel.interfaceName, Msg: projected, Delivery: delivery}
 	select {
-	case sink.options.Loop.ingress <- item:
+	case sink.ingress <- &item:
 		return nil
 	case <-sink.options.Loop.done:
 		return ErrPublicWebSink

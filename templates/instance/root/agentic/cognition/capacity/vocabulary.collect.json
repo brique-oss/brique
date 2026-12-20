@@ -1,0 +1,135 @@
+{
+  "brique": {
+    "cap_name": "vocabulary.collect",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "cognition",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "vocabulary.collect",
+    "description": "Collect the cognitive vocabulary of the world once for the activation of a pilot_definition: one vocabulary.query on the branch objective.cognition, asked of the local instance and of every remote instance of the pilot_definition, merged and kept in the state of the run."
+  },
+  "functional": {
+    "#root": {
+      "role": "Collect the cognitive vocabulary of the world once for the activation of a pilot_definition: one vocabulary.query on the branch objective.cognition, asked of the local instance and of every remote instance of the pilot_definition, merged and kept in the state of the run.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "vocabulary": {
+            "type": "any"
+          },
+          "unavailable": {
+            "type": "any"
+          },
+          "message": {
+            "type": "any"
+          },
+          "instances": {
+            "type": "any"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "The qualifications of the resources of the world become one stable snapshot of the cognitive possibilities a pilot may discover.",
+        "invariants": [
+          "No LLM inference, no interpretation or synthesis: the vocabulary is what vocabulary.query returns, merged deterministically over the instances (the same answers give the same text).",
+          "not_found (path_not_found, which reaches a wrapper without its reason) is an empty vocabulary, not an error; any other failure leaves it unknown, recorded as an event cognitive_vocabulary_unavailable with its reason and message, and the activity goes on.",
+          "vocabulary.query is a global projection: a path it shows does not grant access to the resources qualified by it; discovery and mobilization stay under the existing rights.",
+          "Requirements are qualified under objective.requirement.meaning: a cognitive Requirement never enters this vocabulary.",
+          "With remote_instances (/root/agentic/pilot/document/remote_instances), the remote queries go out at the same time as the local one; each remote instance is waited for at most limits.remote_discovery_timeout_s (default 5), so a stopped instance delays the activation by that bound at most, never more.",
+          "A remote instance that does not answer in time, or answers an error, is not_connected with its reason, and the vocabulary of the others is kept; a failure of the local instance is recorded the same way. Only when no instance answered is the vocabulary unknown (event cognitive_vocabulary_unavailable).",
+          "Without remote_instances the collection, its result and the section of the system text are exactly as before: one local query, no connected or not_connected line.",
+          "Only pilot.activate may collect the vocabulary for its currently owned run."
+        ],
+        "failure": [
+          "An invocation from outside pilot.activate or without the current run ownership is refused."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "invoke": {
+                "@capacity": "/root/vocabulary.query",
+                "with": {
+                  "axis": "objective",
+                  "path": "cognition"
+                },
+                "as": "local_vocabulary",
+                "to_type": "reflexive"
+              }
+            },
+            {
+              ">for_each": {
+                "collection": "$pilot.remote_instances",
+                "as": "remote",
+                "on_error": "continue",
+                ">do": {
+                  "invoke": {
+                    "@capacity": "$remote.address:/root/vocabulary.query",
+                    "with": {
+                      "axis": "objective",
+                      "path": "cognition"
+                    },
+                    "as": "remote_vocabulary",
+                    "to_type": "reflexive",
+                    "timeout_s": "$pilot.limits.remote_discovery_timeout_s"
+                  }
+                }
+              }
+            },
+            {
+              "#merge_vocabulary": {
+                "role": "Merge the vocabularies that came back into one, and say which instances answered.",
+                "inputs": {
+                  "params": {
+                    "local_vocabulary": {
+                      "type": "object"
+                    },
+                    "remote_vocabularies": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "cognitive_vocabulary": {
+                      "type": "object"
+                    },
+                    "connected": {
+                      "type": "array"
+                    },
+                    "not_connected": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The vocabularies of several instances become one vocabulary and the list of the instances it comes from.",
+                  "invariants": [
+                    "The same nested paths; under each path the union of the values, sorted, without duplicates.",
+                    "Deterministic: the same answers give the same vocabulary and the same lists, whatever the order of arrival."
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

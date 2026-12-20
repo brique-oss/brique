@@ -1,0 +1,467 @@
+{
+  "brique": {
+    "cap_name": "decision.apply",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "decision",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "decision.apply",
+    "description": "Apply a validated pilot decision in its deterministic architectural order."
+  },
+  "functional": {
+    "#root": {
+      "role": "Apply a validated pilot decision in its deterministic architectural order.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          },
+          "capacity_ref": {
+            "type": "any"
+          },
+          "pilot_ref": {
+            "type": "object"
+          },
+          "lineage_id": {
+            "type": "string"
+          },
+          "refusals": {
+            "type": "integer"
+          },
+          "absorbed": {
+            "type": "array"
+          },
+          "output": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "state": {
+            "type": "string"
+          },
+          "stimulus": {
+            "type": "any"
+          },
+          "refusals": {
+            "type": "integer"
+          },
+          "absorbed": {
+            "type": "array"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A validated cognitive decision becomes a sequence of explicit Brique effects.",
+        "invariants": [
+          "Application order is intention_update, projection_request, wait_group, intentions, messages: a wait group is materialized before the awaited intentions it references are invoked.",
+          "Successful earlier effects remain real when a later effect fails.",
+          "The decision belongs to the current run of pilot.activate and is applied using the pilot policy of that run."
+        ],
+        "failure": [
+          "An invocation from outside the active pilot protocol or without run ownership is refused before effects."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#update_intention": {
+                "role": "Apply and trace an explicit current_intention update when requested.",
+                "inputs": {
+                  "params": {
+                    "intention_update": {
+                      "type": "any"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "updated": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "An explicit cognitive redirection becomes the new durable current_intention.",
+                  "invariants": [
+                    "initial_intention is never modified."
+                  ]
+                }
+              }
+            },
+            {
+              "#projection_request": {
+                "role": "Handle a pilot-requested temporary projection change and return to cognition before other decision effects.",
+                "inputs": {
+                  "params": {
+                    "projection_request": {
+                      "type": "object"
+                    },
+                    "default_projection": {
+                      "_comment": "Optional. Default projection supplied by the caller as a value; absent means an empty default.",
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "projection": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A requested projection change becomes a new deterministic cognitive view for the next inference.",
+                  "invariants": [
+                    "Projection requests use continuity.project.",
+                    "A projection request does not coexist with intentions or wait_group."
+                  ]
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/continuity/continuity.project",
+                    "with": {
+                      "continuity_id": "$input.continuity_id",
+                      "projection": "$input.projection_request.projection",
+                      "mode": "$input.projection_request.mode",
+                      "budget": "$input.projection_request.budget",
+                      "default_projection": "$input.default_projection"
+                    },
+                    "as": "requested_projection"
+                  }
+                }
+              }
+            },
+            {
+              "#create_wait_group": {
+                "inputs": {
+                  "params": {
+                    "wait_group": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "wait_group_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "role": "Materialize the explicit wait group BEFORE any intention it references is invoked, so that no Response can arrive without a wait group to capture it.",
+                "transformation_contract": {
+                  "invariants": [
+                    "The wait is durable in runtime.",
+                    "At most one new wait group is created by one pilot output.",
+                    "Every expected item of type intention references an intention of the same pilot output whose await_response is true.",
+                    "An intention whose await_response is false never appears in wait_group.expected."
+                  ],
+                  "morphing": "A validated asynchronous expectation becomes an active runtime wait group, created before the awaited intentions it references are invoked."
+                }
+              }
+            },
+            {
+              "#execute_intentions": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "intentions": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "items": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">for_each": {
+                    ">do": {
+                      ">if": {
+                        ">else": {
+                          "#invoke_fire_and_forget": {
+                            "inputs": {
+                              "params": {
+                                "intention": {
+                                  "type": "object"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {}
+                            },
+                            "resolution": {
+                              "invoke": {
+                                "@capacity": "$intention.target_capacity",
+                                "await_response": false,
+                                "with": {
+                                  "parameters": "$intention.parameters"
+                                }
+                              }
+                            },
+                            "role": "Invoke an intention without expecting any result.",
+                            "transformation_contract": {
+                              "invariants": [
+                                "No return route, correlation or wait group is attached."
+                              ],
+                              "morphing": "An intention with await_response false becomes a non-blocking invocation; no Response is tracked."
+                            }
+                          }
+                        },
+                        ">then": {
+                          "#invoke_awaited": {
+                            "inputs": {
+                              "params": {
+                                "continuity_id": {
+                                  "type": "string"
+                                },
+                                "intention": {
+                                  "type": "object"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "response": {
+                                  "type": "object"
+                                }
+                              }
+                            },
+                            "resolution": {
+                              ">sequence": {
+                                "items": [
+                                  {
+                                    "invoke": {
+                                      "@capacity": "$intention.target_capacity",
+                                      "as": "awaited_response",
+                                      "await_response": true,
+                                      "with": {
+                                        "parameters": "$intention.parameters"
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "#record_response": {
+                                      "inputs": {
+                                        "params": {
+                                          "continuity_id": {
+                                            "type": "string"
+                                          },
+                                          "intention": {
+                                            "type": "object"
+                                          },
+                                          "response": {
+                                            "type": "object"
+                                          }
+                                        }
+                                      },
+                                      "outputs": {
+                                        "payload": {
+                                          "message_id": {
+                                            "type": "string"
+                                          },
+                                          "wake": {
+                                            "type": "boolean"
+                                          }
+                                        }
+                                      },
+                                      "resolution": {
+                                        ">sequence": {
+                                          "items": [
+                                            {
+                                              "#build_response_message": {
+                                                "inputs": {
+                                                  "params": {
+                                                    "continuity_id": {
+                                                      "type": "string"
+                                                    },
+                                                    "intention": {
+                                                      "type": "object"
+                                                    },
+                                                    "response": {
+                                                      "type": "object"
+                                                    }
+                                                  }
+                                                },
+                                                "outputs": {
+                                                  "payload": {
+                                                    "message": {
+                                                      "type": "object"
+                                                    }
+                                                  }
+                                                },
+                                                "role": "Build the canonical capacity_response Message from the Response of an awaited invoke and the intention it answers.",
+                                                "transformation_contract": {
+                                                  "invariants": [
+                                                    "id derives deterministically from intention.id, so that a repeated delivery of the same Response is an idempotent retry in mailbox.send.",
+                                                    "from is the addressed target capacity (for a remote intention its external address, @ext_...:<context>/<capacity>) and to is the emitting continuity.",
+                                                    "kind is capacity_response and content.response is the canonical Brique Response, unchanged.",
+                                                    "correlation.intention_id is intention.id, matching expected.ref of the wait group.",
+                                                    "created_at is set at construction; seq is never provided because mailbox.send assigns it.",
+                                                    "A Response of a remote intention carries content.instance, the address of the instance; content.response is still the Response as it came."
+                                                  ],
+                                                  "morphing": "A Response and its pilot_intention become one canonical Message of kind capacity_response."
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "#deliver_response": {
+                                                "inputs": {
+                                                  "params": {
+                                                    "continuity_id": {
+                                                      "type": "string"
+                                                    },
+                                                    "message": {
+                                                      "type": "object"
+                                                    }
+                                                  }
+                                                },
+                                                "outputs": {
+                                                  "payload": {
+                                                    "message_id": {
+                                                      "type": "string"
+                                                    },
+                                                    "wake": {
+                                                      "type": "boolean"
+                                                    }
+                                                  }
+                                                },
+                                                "resolution": {
+                                                  "invoke": {
+                                                    "@capacity": "/root/agentic/mailbox/mailbox.send",
+                                                    "as": "response_delivery",
+                                                    "with": {
+                                                      "continuity_id": "$input.continuity_id",
+                                                      "message": "$input.message"
+                                                    }
+                                                  }
+                                                },
+                                                "role": "Deliver the constructed capacity_response Message through mailbox.send.",
+                                                "transformation_contract": {
+                                                  "invariants": [
+                                                    "Delivery is delegated to mailbox.send."
+                                                  ],
+                                                  "morphing": "A capacity_response Message becomes a durable event of the emitting continuity, captured by the matching wait group or admitted as a normal message."
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "role": "Associate the Response received from an awaited invoke with its intention and deliver it as a capacity_response message of the emitting continuity.",
+                                      "transformation_contract": {
+                                        "invariants": [
+                                          "The Response is first transformed into a canonical Message of kind capacity_response whose content carries the Response and whose correlation.intention_id is the invoked intention id; the raw Response is never sent to mailbox.send.",
+                                          "correlation.intention_id is the id of the pilot_intention that was invoked, matching expected.ref of the wait group.",
+                                          "Delivery is delegated to mailbox.send, which captures the message into the active wait group or admits it as a normal message."
+                                        ],
+                                        "morphing": "The Response of an awaited invoke becomes a capacity_response message correlated to its intention_id."
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "role": "Invoke an intention whose Response is expected and record the Response.",
+                            "transformation_contract": {
+                              "morphing": "An intention with await_response true becomes an invocation whose Response is recorded against its intention_id."
+                            }
+                          }
+                        },
+                        "when": {
+                          "left": "$intention.await_response",
+                          "op": "eq",
+                          "right": true
+                        }
+                      }
+                    },
+                    "as": "intention",
+                    "collection": "$input.intentions",
+                    "on_error": "fail"
+                  }
+                },
+                "role": "Invoke every explicitly addressed Brique capacity requested in intentions, either fire-and-forget or with the Response awaited, according to each intention's await_response.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Every target capacity comes from the validated intention.",
+                    "pilot.activate never substitutes a different target implicitly.",
+                    "Already successful invocations are never automatically replayed.",
+                    "await_response false: the invoke is non-blocking and no result is expected, tracked or delivered.",
+                    "await_response true: the Response is expected; its association with the intention goes through correlation.intention_id equal to the pilot_intention id.",
+                    "Any wait group referencing an awaited intention is materialized before that intention is invoked.",
+                    "A Response matching no active wait group enters as a normal message through mailbox.send and is never silently lost.",
+                    "Each target capacity is addressed in the family given by target_type of its pilot_intention (user when absent), so that engine-native capacities are reachable.",
+                    "An intention with a remote instance is dispatched to the external address of its context (@ext_...:<context>, the capacity unchanged): the engine carries it to that instance and its Response back.",
+                    "A discovery intention (vocabulary.query or meaning.query) without instance is sent to the local instance and to every remote instance at once, each remote one waited for at most limits.remote_discovery_timeout_s; the pilot receives one Response: for vocabulary.query the merged vocabulary, for meaning.query the rows of every instance with their instance (local first, then the declared order; limit applies to each instance, truncated lists the instances whose answer was truncated); both with connected and not_connected. With instance, only that instance is asked, the Response has the same shape.",
+                    "An explicit remote intention keeps the ordinary inactivity budget of an awaited call: a stopped instance gives no answer, and the Response is a timeout error when that budget runs out."
+                  ],
+                  "morphing": "A collection of validated pilot intentions becomes invocations of their addressed Brique capacities: non-blocking without result when await_response is false, with an expected Response when it is true."
+                }
+              }
+            },
+            {
+              "#send_messages": {
+                "role": "Deliver every addressed pilot message through the destination continuity mailbox.",
+                "inputs": {
+                  "params": {
+                    "messages": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "items": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A collection of pilot-addressed messages becomes durable incoming events of their destination continuities.",
+                  "invariants": [
+                    "Cross-continuity messages are always delegated to mailbox.send.",
+                    "pilot.activate never directly mutates another continuity's message stream.",
+                    "The destination is addressed only by the message to field; the Matters of the target continuity are resolved by the executing layer from the Matter ID convention, never exposed to cognition."
+                  ]
+                },
+                "resolution": {
+                  ">for_each": {
+                    "collection": "$input.messages",
+                    "as": "message",
+                    "on_error": "fail",
+                    ">do": {
+                      "invoke": {
+                        "@capacity": "/root/agentic/mailbox/mailbox.send",
+                        "with": {
+                          "continuity_id": "$message.to",
+                          "message": "$message"
+                        },
+                        "as": "message_send"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

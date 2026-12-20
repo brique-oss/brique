@@ -45,6 +45,20 @@ func instanceGitRemote(ctx context.Context, instanceDirectory string) string {
 	return strings.TrimSpace(string(url))
 }
 
+// deploymentGitOrigin is the origin a deployment of the instance records, checked before anything is sent: the scp
+// form becomes an ssh:// URL, a URL the server cannot use is refused (review F-03). "" when the instance has none.
+func deploymentGitOrigin(ctx context.Context, instanceDirectory string) (string, error) {
+	origin := instanceGitRemote(ctx, instanceDirectory)
+	if origin == "" {
+		return "", nil
+	}
+	normalized, err := deployment.NormalizeGitURL(origin)
+	if err != nil {
+		return "", fmt.Errorf("the instance's Git origin %q cannot be used by the server: %w", origin, err)
+	}
+	return normalized, nil
+}
+
 func deploymentGitBranch(alias string) string { return "instance/" + alias }
 
 // skipGitHooks leaves out the hooks of the local repository: they would run on the server.

@@ -64,9 +64,14 @@
           "Successful patching rewrites the local structure JSON file and refreshes the catalog projection."
         ],
         "failure": [
-          "The capacity fails when structure_id is missing or neither patches nor semantic_patch provides a non-empty mutation intent.",
-          "The capacity refuses patching when the structure is absent from the runtime catalog. It refuses with reason=revision_mismatch when the supplied expected revision differs from the current revision.",
-          "The capacity fails when any patch is invalid, cannot apply cleanly, or the committed descriptor cannot be written back to disk."
+          "code invalid, reason \"structure id is missing\": the structure identifier is missing.",
+          "code invalid, reason \"request invalid\" or \"payload is invalid\": neither patches nor semantic_patch carries a mutation.",
+          "code invalid, reason \"invalid patch for meaning update\": a patch operation is malformed or fails; nothing is applied.",
+          "code refused, reason \"invalid path\": a patch path does not address the structure.",
+          "code refused, reason \"structure id is unknown\": the structure is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"wrong kind element\": the catalog entry is not a structure.",
+          "code refused, reason revision_mismatch: the supplied expected revision is not the current one; nothing is applied.",
+          "code internal, reason \"failure during IO operation\": the structure cannot be written."
         ],
         "notes": [
           "Patch semantics are descriptor-only; structures do not have a separate substance payload.",

@@ -48,6 +48,8 @@ type CreateInstanceOptions struct {
 	// prepare runs before registration and can supply the instance's first Web publication.
 	prepare func(ctx context.Context, root string) (publicationPath string)
 	stage   func(string)
+	// reserved is told the BriqueSec directory reserved for a new instance, before BriqueSec writes into it.
+	reserved func(machine string) error
 }
 
 // CreationDefaults says whether this launcher can create instances (it is run from a built
@@ -135,18 +137,32 @@ func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions
 	if err := os.MkdirAll(options.ParentDirectory, 0o755); err != nil {
 		return Instance{}, err
 	}
+	mark, err := s.beginCreation(name)
+	if err != nil {
+		return Instance{}, err
+	}
 	target := filepath.Join(options.ParentDirectory, name)
 	if err := os.Mkdir(target, 0o755); err != nil {
+		mark.finish()
 		if errors.Is(err, fs.ErrExist) {
 			return Instance{}, fmt.Errorf("%s already exists", target)
 		}
 		return Instance{}, err
 	}
-	instance, err := s.copyAndInitialize(ctx, target, options, registry)
-	if err != nil {
+	if err := mark.noteTarget(target); err != nil {
 		_ = os.RemoveAll(target)
+		mark.finish()
 		return Instance{}, err
 	}
+	// The BriqueSec directory this creation reserves is removed with the instance folder if the creation fails
+	// (review A1-05): nothing else can use its keys.
+	options.reserved = mark.noteMachine
+	instance, err := s.copyAndInitialize(ctx, target, options, registry)
+	if err != nil {
+		mark.abandon()
+		return Instance{}, err
+	}
+	mark.finish()
 	return instance, nil
 }
 
@@ -250,6 +266,11 @@ func (s Store) initializeInstance(ctx context.Context, root string, options Crea
 		}
 		// If setup aborts before BriqueSec writes anything, release the empty reservation.
 		defer func() { _ = os.Remove(machine) }()
+		if options.reserved != nil {
+			if err := options.reserved(machine); err != nil {
+				return Instance{}, err
+			}
+		}
 	}
 	steps := [][]string{{"init", "--instance", instanceID, "--solo"}}
 	// Older templates rely on the Launcher to add the owner's browser principal.
@@ -354,8 +375,8 @@ func reserveSecurityIdentity(preferred string, registered []Instance) (string, s
 	}
 }
 
-// copyTemplate copies source files and refuses links. Generated build and
-// dependency folders belong to the instance that produced them.
+// copyTemplate copies source files and refuses links. Generated build,
+// projection and dependency folders belong to the instance that produced them.
 func copyTemplate(source, target string) error {
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -366,7 +387,7 @@ func copyTemplate(source, target string) error {
 			return err
 		}
 		switch entry.Name() {
-		case "build", "tmp":
+		case "build", "tmp", "projection":
 			if entry.IsDir() {
 				// Exclude generated Context directories, including artifacts from previous local builds.
 				if info, err := os.Stat(filepath.Join(filepath.Dir(path), "context.json")); err == nil && info.Mode().IsRegular() {
@@ -443,23 +464,71 @@ func currentRuntimePackage(repository string) string {
 	return directory
 }
 
-// PreparePythonEnvironments builds the Python environments of an instance: one for each folder envs/<name>/ that has a requirements.txt
-// (the engine runs a wrapper under envs/<name>/venv). A failure is reported without failing instance creation.
-func PreparePythonEnvironments(ctx context.Context, instanceDirectory string) []string {
-	return preparePythonEnvironments(ctx, instanceDirectory, func(string, int, int) {})
+// PrepareEnvironments prepares the environments declared in envs/<name>/environment.json.
+// Failures are reported without failing instance creation.
+func PrepareEnvironments(ctx context.Context, instanceDirectory string) []string {
+	return prepareEnvironments(ctx, instanceDirectory, func(string, int, int) {})
 }
 
-func preparePythonEnvironments(ctx context.Context, instanceDirectory string, progress func(string, int, int)) []string {
+type environmentPreparation struct {
+	Type         string     `json:"type"`
+	Requirements string     `json:"requirements"`
+	Commands     [][]string `json:"commands"`
+}
+
+func readEnvironmentPreparation(directory string) (environmentPreparation, error) {
+	file := filepath.Join(directory, "environment.json")
+	raw, err := readColdFile(file, 1<<20)
+	if err != nil {
+		return environmentPreparation{}, err
+	}
+	var descriptor struct {
+		Prepare environmentPreparation `json:"prepare"`
+	}
+	if err := json.Unmarshal(raw, &descriptor); err != nil {
+		return environmentPreparation{}, fmt.Errorf("invalid environment.json: %w", err)
+	}
+	preparation := descriptor.Prepare
+	switch preparation.Type {
+	case "python-venv":
+		if !filepath.IsLocal(preparation.Requirements) || filepath.Clean(preparation.Requirements) == "." || len(preparation.Commands) != 0 {
+			return environmentPreparation{}, errors.New("python-venv requires a relative requirements file")
+		}
+	case "commands":
+		if len(preparation.Commands) == 0 || preparation.Requirements != "" {
+			return environmentPreparation{}, errors.New("commands requires a nonempty list of commands")
+		}
+		for _, command := range preparation.Commands {
+			if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
+				return environmentPreparation{}, errors.New("an environment preparation command is empty")
+			}
+		}
+	default:
+		return environmentPreparation{}, fmt.Errorf("unknown environment preparation type %q", preparation.Type)
+	}
+	return preparation, nil
+}
+
+func prepareEnvironments(ctx context.Context, instanceDirectory string, progress func(string, int, int)) []string {
+	instanceDirectory, err := filepath.Abs(instanceDirectory)
+	if err != nil {
+		return []string{fmt.Sprintf("Could not resolve instance directory (%v).", err)}
+	}
 	entries, err := os.ReadDir(filepath.Join(instanceDirectory, "envs"))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			return []string{fmt.Sprintf("Could not read Python environments (%v).", err)}
+			return []string{fmt.Sprintf("Could not read environments (%v).", err)}
 		}
 		return nil
 	}
 	var environments []string
 	for _, entry := range entries {
-		if entry.IsDir() && isFile(filepath.Join(instanceDirectory, "envs", entry.Name(), "requirements.txt")) {
+		if !entry.IsDir() {
+			continue
+		}
+		directory := filepath.Join(instanceDirectory, "envs", entry.Name())
+		_, err := os.Lstat(filepath.Join(directory, "environment.json"))
+		if !errors.Is(err, fs.ErrNotExist) {
 			environments = append(environments, entry.Name())
 		}
 	}
@@ -470,13 +539,52 @@ func preparePythonEnvironments(ctx context.Context, instanceDirectory string, pr
 		}
 		progress(name, index+1, len(environments))
 		directory := filepath.Join(instanceDirectory, "envs", name)
-		requirements := filepath.Join(directory, "requirements.txt")
-		if err := buildPythonEnvironment(ctx, directory, requirements); err != nil {
-			warnings = append(warnings, fmt.Sprintf("Python environment %q was not built (%v). The wrappers written in Python need it: run python3 -m venv %s, then %s install -r %s",
-				name, err, filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
+		preparation, err := readEnvironmentPreparation(directory)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("Environment %q was not prepared (%v).", name, err))
+			continue
+		}
+		switch preparation.Type {
+		case "python-venv":
+			requirements := filepath.Join(directory, preparation.Requirements)
+			if err := buildPythonEnvironment(ctx, directory, requirements); err != nil {
+				warnings = append(warnings, fmt.Sprintf("Python environment %q was not built (%v). The wrappers written in Python need it: run python3 -m venv %s, then %s install -r %s",
+					name, err, filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
+			}
+		case "commands":
+			if err := prepareEnvironmentCommands(ctx, directory, preparation.Commands); err != nil {
+				warnings = append(warnings, fmt.Sprintf("Environment %q was not prepared (%v). See its environment.json.", name, err))
+			}
 		}
 	}
 	return warnings
+}
+
+func prepareEnvironmentCommands(ctx context.Context, directory string, commands [][]string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	for index, command := range commands {
+		if err := runEnvironmentCommand(ctx, directory, command[0], command[1:]...); err != nil {
+			return fmt.Errorf("command %d: %w", index+1, err)
+		}
+	}
+	return nil
+}
+
+func runEnvironmentCommand(ctx context.Context, directory, name string, args ...string) error {
+	command := exec.CommandContext(ctx, name, args...)
+	command.Dir = directory
+	command.WaitDelay = 2 * time.Second
+	var output bytes.Buffer
+	command.Stdout, command.Stderr = &output, &output
+	if err := command.Run(); err != nil {
+		message := strings.TrimSpace(output.String())
+		if len(message) > 400 {
+			message = message[len(message)-400:]
+		}
+		return fmt.Errorf("%v: %s", err, message)
+	}
+	return nil
 }
 
 func pythonVenvBin() string {
@@ -491,18 +599,7 @@ func buildPythonEnvironment(ctx context.Context, directory, requirements string)
 	defer cancel()
 	venv := filepath.Join(directory, "venv")
 	run := func(name string, args ...string) error {
-		command := exec.CommandContext(ctx, name, args...)
-		command.WaitDelay = 2 * time.Second
-		var output bytes.Buffer
-		command.Stdout, command.Stderr = &output, &output
-		if err := command.Run(); err != nil {
-			message := strings.TrimSpace(output.String())
-			if len(message) > 400 {
-				message = message[len(message)-400:]
-			}
-			return fmt.Errorf("%v: %s", err, message)
-		}
-		return nil
+		return runEnvironmentCommand(ctx, directory, name, args...)
 	}
 	info, err := os.Lstat(venv)
 	created := errors.Is(err, fs.ErrNotExist)

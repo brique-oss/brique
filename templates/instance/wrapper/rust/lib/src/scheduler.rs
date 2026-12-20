@@ -7,74 +7,144 @@
 //! at most `BRIQUE_QUEUE_LIMIT` more wait for one, and the work that asks to be ordered runs after the earlier work of its key.
 //! A work gives its slot back while it waits for the answer to a call it made, so that capacities waiting for each other can
 //! never use up every slot.
+//!
+//! Threads follow the work that runs, not the work accepted (Wrapper.md §14, as Go and Python, whose waiting work costs nothing):
+//! an accepted work waits in a queue without a thread, and gets one from a pool when it takes a slot. A thread that finished its
+//! work takes the next one; at most `BRIQUE_MAX_CONCURRENCY` threads stay idle, and an idle thread ends after a while. A work
+//! that waits for a call keeps its thread, so the threads alive are the works running or waiting for a call. When no thread can
+//! be created for a work being accepted, the work is refused (`busy`) and the wrapper goes on.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
-#[derive(Default)]
-struct Signal {
-    done: Mutex<bool>,
-    changed: Condvar,
-}
+use crate::locks::{CriticalSection, KeyedLocks};
 
-impl Signal {
-    fn wait(&self) {
-        let mut done = self.done.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        while !*done {
-            done = self.changed.wait(done).unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    }
+type Work = Box<dyn FnOnce(Arc<Lease>) + Send>;
 
-    fn set(&self) {
-        *self.done.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
-        self.changed.notify_all();
-    }
-}
+/// A job for a thread of the pool.
+pub type Job = Box<dyn FnOnce() + Send>;
 
-/// The lock of one key of a critical section.
-#[derive(Default)]
-struct KeyLock {
-    taken: Mutex<bool>,
-    released: Condvar,
-}
+/// How long an idle thread of the pool waits for a job before it ends.
+const IDLE_THREAD_LIMIT: Duration = Duration::from_secs(30);
 
-impl KeyLock {
-    fn try_take(&self) -> bool {
-        let mut taken = self.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        !std::mem::replace(&mut *taken, true)
-    }
-
-    fn take(&self) {
-        let mut taken = self.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        while *taken {
-            taken = self.released.wait(taken).unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        *taken = true;
-    }
-
-    fn release(&self) {
-        *self.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-        self.released.notify_one();
-    }
+/// An accepted work.
+struct Queued {
+    id: u64,
+    key: String,
+    ordered: bool,
+    work: Work,
 }
 
 struct State {
+    /// Accepted and not finished: queued, running, or waiting for a call.
     pending: usize,
+    /// Holding a slot.
     active: usize,
     accepting: bool,
-    tails: HashMap<String, Arc<Signal>>,
-    /// The lock of each key and the number of threads that hold it or wait for it.
-    critical: HashMap<String, (Arc<KeyLock>, usize)>,
+    /// Accepted works free to start, in arrival order, waiting for a slot.
+    ready: VecDeque<Queued>,
+    /// The keys whose ordered work is queued or running, with the ordered works that wait for it, in arrival order.
+    chains: HashMap<String, VecDeque<Queued>>,
+    /// Works waiting to take their slot back after a call: they go before the queue, being already under way.
+    resuming: usize,
     refused: u64,
+    next_id: u64,
+}
+
+/// The threads that run the works and the background jobs.
+struct Pool {
+    state: Mutex<PoolState>,
+    job_ready: Condvar,
+    keep_idle: usize,
+}
+
+#[derive(Default)]
+struct PoolState {
+    jobs: VecDeque<Job>,
+    idle: usize,
+    threads: usize,
+    /// For a test: thread creation fails, as when the system has no more threads to give.
+    #[cfg(test)]
+    refuse_threads: bool,
+}
+
+impl Pool {
+    fn lock(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs `job` on an idle thread, or on a new one. Gives the job back when no thread is idle and none can be created.
+    fn run(self: &Arc<Self>, job: Job) -> Result<(), Job> {
+        let mut state = self.lock();
+        if state.idle > state.jobs.len() {
+            state.jobs.push_back(job);
+            self.job_ready.notify_one();
+            return Ok(());
+        }
+        #[cfg(test)]
+        if state.refuse_threads {
+            return Err(job);
+        }
+        state.threads += 1;
+        drop(state);
+        // The job is handed over through a slot, so that it comes back when the thread cannot be created.
+        let slot = Arc::new(Mutex::new(Some(job)));
+        let (pool, first) = (self.clone(), slot.clone());
+        let spawned = std::thread::Builder::new().name("brique-work".into()).spawn(move || {
+            let first = first.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+            pool.work(first);
+        });
+        if spawned.is_ok() {
+            return Ok(());
+        }
+        self.lock().threads -= 1;
+        let job = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        job.map_or(Ok(()), Err)
+    }
+
+    /// The life of a thread: its first job, then the next ones, until it has been idle for long or enough threads are idle.
+    fn work(&self, first: Option<Job>) {
+        let mut job = first;
+        loop {
+            if let Some(job) = job.take() {
+                // A job owns its own logging and answers; a panic must not end the thread with the pool counting it.
+                let _ = catch_unwind(AssertUnwindSafe(job));
+            }
+            let mut state = self.lock();
+            if let Some(next) = state.jobs.pop_front() {
+                job = Some(next);
+                continue;
+            }
+            if state.idle >= self.keep_idle {
+                state.threads -= 1;
+                return;
+            }
+            state.idle += 1;
+            let (mut state, timeout) =
+                self.job_ready.wait_timeout(state, IDLE_THREAD_LIMIT).unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.idle -= 1;
+            match state.jobs.pop_front() {
+                Some(next) => job = Some(next),
+                None if timeout.timed_out() => {
+                    state.threads -= 1;
+                    return;
+                }
+                None => {}
+            }
+        }
+    }
 }
 
 struct Shared {
     max_concurrency: usize,
     queue_limit: usize,
     state: Mutex<State>,
+    critical: KeyedLocks,
     slot_freed: Condvar,
     idle: Condvar,
+    pool: Arc<Pool>,
 }
 
 /// The bounded execution of the wrapper.
@@ -92,11 +162,13 @@ pub struct SchedulerStats {
     pub active: usize,
     pub pending: usize,
     pub queued: usize,
-    /// Works refused because the queue was full, since the start.
+    /// Works refused because the queue was full or no thread could be created, since the start.
     pub refused: u64,
     pub ordered_chains: usize,
     pub locks: usize,
     pub accepting: bool,
+    /// The threads of the pool alive: the works running or waiting for a call, the background jobs, and the idle threads.
+    pub threads: usize,
 }
 
 impl Scheduler {
@@ -112,12 +184,16 @@ impl Scheduler {
                     pending: 0,
                     active: 0,
                     accepting: true,
-                    tails: HashMap::new(),
-                    critical: HashMap::new(),
+                    ready: VecDeque::new(),
+                    chains: HashMap::new(),
+                    resuming: 0,
                     refused: 0,
+                    next_id: 0,
                 }),
+                critical: KeyedLocks::default(),
                 slot_freed: Condvar::new(),
                 idle: Condvar::new(),
+                pool: Arc::new(Pool { state: Mutex::new(PoolState::default()), job_ready: Condvar::new(), keep_idle: max_concurrency }),
             }),
         })
     }
@@ -127,63 +203,151 @@ impl Scheduler {
     }
 
     /// Queues `work`. When `ordered`, it runs after the work already queued under the same key; otherwise it only waits for a
-    /// free slot. False when the queue is full or the scheduler is closed: the work is refused before it runs.
-    pub(crate) fn submit(&self, key: &str, ordered: bool, work: Box<dyn FnOnce(Arc<Lease>) + Send>) -> bool {
-        let (previous, done) = {
+    /// free slot. False when the queue is full, the scheduler is closed, or no thread can be created to start it now: the work
+    /// is refused before it runs, and the caller answers `busy`.
+    pub(crate) fn submit(&self, key: &str, ordered: bool, work: Work) -> bool {
+        let id = {
             let mut state = self.state();
             if !state.accepting || state.pending >= self.shared.max_concurrency + self.shared.queue_limit {
                 state.refused += 1;
                 return false;
             }
-            let done = Arc::new(Signal::default());
-            let previous = if ordered { state.tails.insert(key.to_string(), done.clone()) } else { None };
             state.pending += 1;
-            (previous, done)
-        };
-        let scheduler = self.clone();
-        let key_owned = key.to_string();
-        let thread_done = done.clone();
-        let spawned = std::thread::Builder::new().name("brique-work".into()).spawn(move || {
-            if let Some(previous) = previous {
-                previous.wait();
+            state.next_id += 1;
+            let id = state.next_id;
+            let queued = Queued { id, key: key.to_string(), ordered, work };
+            if ordered {
+                if let Some(chain) = state.chains.get_mut(key) {
+                    chain.push_back(queued); // after the earlier work of its key
+                    return true;
+                }
+                state.chains.insert(key.to_string(), VecDeque::new());
             }
-            scheduler.acquire_slot();
-            let lease = Arc::new(Lease { scheduler: scheduler.clone(), state: Mutex::new((true, 0)) });
-            // Runtime work owns detailed logging and answers its own panics; this keeps the chain alive.
-            let _ = catch_unwind(AssertUnwindSafe(|| work(lease.clone())));
-            lease.finish();
-            scheduler.finish(&key_owned, ordered, &thread_done);
-        });
-        if spawned.is_err() {
-            self.finish(key, ordered, &done);
-            return false;
+            state.ready.push_back(queued);
+            id
+        };
+        if self.dispatch() {
+            return true;
         }
-        true
-    }
-
-    fn finish(&self, key: &str, ordered: bool, done: &Arc<Signal>) {
+        // No thread could be created: the work is refused if it is still waiting, as when the queue is full.
         let mut state = self.state();
+        let Some(index) = state.ready.iter().position(|queued| queued.id == id) else {
+            return true;
+        };
+        let queued = state.ready.remove(index).expect("the position was just found");
         state.pending -= 1;
-        if ordered && state.tails.get(key).is_some_and(|tail| Arc::ptr_eq(tail, done)) {
-            state.tails.remove(key);
+        state.refused += 1;
+        if queued.ordered {
+            self.advance_chain(&mut state, &queued.key);
         }
-        done.set();
         if state.pending == 0 {
             self.shared.idle.notify_all();
         }
+        false
+    }
+
+    /// Runs `job` beside the works, on a thread of the pool, without an execution slot: a background job of hosted code (a wake,
+    /// an awaited call) that would otherwise take a thread of its own. Gives the job back when no thread is idle and none can be
+    /// created; the caller then answers as for a busy wrapper.
+    pub fn spawn(&self, job: Job) -> Result<(), Job> {
+        self.shared.pool.run(job)
+    }
+
+    /// Starts the ready works the free slots allow, each on a thread of the pool. False when a thread could not be created: the
+    /// work stays first in the queue, for the next thread that frees.
+    fn dispatch(&self) -> bool {
+        loop {
+            let queued = {
+                let mut state = self.state();
+                if state.active >= self.shared.max_concurrency || state.resuming > 0 {
+                    return true;
+                }
+                let Some(queued) = state.ready.pop_front() else {
+                    return true;
+                };
+                state.active += 1;
+                queued
+            };
+            let slot = Arc::new(Mutex::new(Some(queued)));
+            let (scheduler, taken) = (self.clone(), slot.clone());
+            let job: Job = Box::new(move || {
+                if let Some(queued) = taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+                    scheduler.run(queued);
+                }
+            });
+            if self.shared.pool.run(job).is_err() {
+                let back = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+                let mut state = self.state();
+                state.active -= 1;
+                if let Some(back) = back {
+                    state.ready.push_front(back);
+                }
+                self.shared.slot_freed.notify_all();
+                return false;
+            }
+        }
+    }
+
+    /// Runs one work on the thread of the pool that took it; its slot is already counted.
+    fn run(&self, queued: Queued) {
+        let Queued { key, ordered, work, .. } = queued;
+        let lease = Arc::new(Lease { scheduler: self.clone(), state: Mutex::new(LeaseState { holding: true, ..LeaseState::default() }) });
+        // Runtime work owns detailed logging and answers its own panics; this keeps the chain alive.
+        let _ = catch_unwind(AssertUnwindSafe(|| work(lease.clone())));
+        lease.finish();
+        self.finish(&key, ordered);
+    }
+
+    /// The next ordered work of `key` becomes ready; the key is free when none waits.
+    fn advance_chain(&self, state: &mut State, key: &str) {
+        match state.chains.get_mut(key).and_then(VecDeque::pop_front) {
+            Some(next) => state.ready.push_back(next),
+            None => {
+                state.chains.remove(key);
+            }
+        }
+    }
+
+    fn finish(&self, key: &str, ordered: bool) {
+        {
+            let mut state = self.state();
+            state.pending -= 1;
+            if ordered {
+                self.advance_chain(&mut state, key);
+            }
+            if state.pending == 0 {
+                self.shared.idle.notify_all();
+            }
+        }
+        self.dispatch();
     }
 
     fn acquire_slot(&self) {
-        let mut state = self.state();
-        while state.active >= self.shared.max_concurrency {
-            state = self.shared.slot_freed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        let more = {
+            let mut state = self.state();
+            state.resuming += 1;
+            while state.active >= self.shared.max_concurrency {
+                state = self.shared.slot_freed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            state.active += 1;
+            state.resuming -= 1;
+            state.resuming == 0 && state.active < self.shared.max_concurrency && !state.ready.is_empty()
+        };
+        if more {
+            self.dispatch();
         }
-        state.active += 1;
     }
 
     fn release_slot(&self) {
-        self.state().active -= 1;
-        self.shared.slot_freed.notify_one();
+        let start_queued = {
+            let mut state = self.state();
+            state.active -= 1;
+            self.shared.slot_freed.notify_all();
+            state.resuming == 0
+        };
+        if start_queued {
+            self.dispatch();
+        }
     }
 
     /// Works waiting for a slot.
@@ -206,26 +370,12 @@ impl Scheduler {
     /// each other. A wait for a taken lock gives the execution slot of `lease` back. A lock is local to this process and
     /// reduces conflicts; the guard on the write stays the guarantee. Do not hold it across a long wait.
     pub(crate) fn critical(&self, lease: Option<&Arc<Lease>>, keys: &[&str]) -> CriticalSection {
-        let ordered: BTreeSet<String> = keys.iter().map(|key| key.to_string()).collect();
-        let mut held = Vec::with_capacity(ordered.len());
-        for key in ordered {
-            let lock = {
-                let mut state = self.state();
-                let entry = state.critical.entry(key.clone()).or_insert_with(|| (Arc::new(KeyLock::default()), 0));
-                entry.1 += 1;
-                entry.0.clone()
-            };
-            if !lock.try_take() {
-                let _resume = lease.map(|lease| lease.yield_slot());
-                lock.take();
-            }
-            held.push((key, lock));
-        }
-        CriticalSection { scheduler: self.clone(), held }
+        self.shared.critical.critical(keys, || lease.map(|lease| lease.yield_slot()))
     }
 
     /// A snapshot of the scheduler; it changes nothing.
     pub fn stats(&self) -> SchedulerStats {
+        let threads = self.shared.pool.lock().threads;
         let state = self.state();
         SchedulerStats {
             max_concurrency: self.shared.max_concurrency,
@@ -235,50 +385,79 @@ impl Scheduler {
             pending: state.pending,
             queued: state.pending.saturating_sub(state.active),
             refused: state.refused,
-            ordered_chains: state.tails.len(),
-            locks: state.critical.len(),
+            ordered_chains: state.chains.len(),
+            locks: self.shared.critical.len(),
             accepting: state.accepting,
+            threads,
         }
+    }
+
+    /// For a test: whether creating a thread fails.
+    #[cfg(test)]
+    pub(crate) fn refuse_threads(&self, refuse: bool) {
+        self.shared.pool.lock().refuse_threads = refuse;
     }
 }
 
 /// The execution slot one work holds, and how many of its calls wait for an answer.
 pub(crate) struct Lease {
     scheduler: Scheduler,
-    /// (holding the slot, calls waiting)
-    state: Mutex<(bool, usize)>,
+    state: Mutex<LeaseState>,
+}
+
+#[derive(Default)]
+struct LeaseState {
+    holding: bool,
+    waiting: usize,
+    /// The work is over and its slot is back: a thread it started that is still alive owns no slot.
+    ended: bool,
 }
 
 impl Lease {
-    fn lock(&self) -> MutexGuard<'_, (bool, usize)> {
+    fn lock(&self) -> MutexGuard<'_, LeaseState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Gives the slot back until the guard is dropped, which takes it back, in turn. Several calls waiting together release the
-    /// slot once.
+    /// slot once. A thread that outlives its work shares a lease that has already given its slot back: its guard does nothing.
     pub fn yield_slot(self: &Arc<Self>) -> YieldGuard {
         let mut state = self.lock();
-        state.1 += 1;
-        if state.1 == 1 && state.0 {
-            state.0 = false;
+        if state.ended {
+            return YieldGuard::none();
+        }
+        state.waiting += 1;
+        if state.waiting == 1 && state.holding {
+            state.holding = false;
             self.scheduler.release_slot();
         }
         YieldGuard { lease: Some(self.clone()) }
     }
 
     fn resume(&self) {
-        let mut state = self.lock();
-        state.1 -= 1;
-        if state.1 == 0 && !state.0 {
-            self.scheduler.acquire_slot();
-            state.0 = true;
+        {
+            let mut state = self.lock();
+            state.waiting -= 1;
+            if state.waiting > 0 || state.holding || state.ended {
+                return;
+            }
         }
+        // The slot is taken without holding the lease, so that the work can end meanwhile; it is given back at once when nobody
+        // needs it any more: the work ended while this waited (nobody would give it back), or another call took it or started
+        // waiting again.
+        self.scheduler.acquire_slot();
+        let mut state = self.lock();
+        if state.ended || state.holding || state.waiting > 0 {
+            self.scheduler.release_slot();
+            return;
+        }
+        state.holding = true;
     }
 
     fn finish(&self) {
         let mut state = self.lock();
-        if state.0 {
-            state.0 = false;
+        state.ended = true;
+        if state.holding {
+            state.holding = false;
             self.scheduler.release_slot();
         }
     }
@@ -300,28 +479,6 @@ impl Drop for YieldGuard {
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
             lease.resume();
-        }
-    }
-}
-
-/// The locks of a critical section, released in reverse order when it is dropped.
-#[must_use = "the locks are released when the section is dropped"]
-pub struct CriticalSection {
-    scheduler: Scheduler,
-    held: Vec<(String, Arc<KeyLock>)>,
-}
-
-impl Drop for CriticalSection {
-    fn drop(&mut self) {
-        while let Some((key, lock)) = self.held.pop() {
-            lock.release();
-            let mut state = self.scheduler.state();
-            if let Some(entry) = state.critical.get_mut(&key) {
-                entry.1 -= 1;
-                if entry.1 == 0 && Arc::ptr_eq(&entry.0, &lock) {
-                    state.critical.remove(&key);
-                }
-            }
         }
     }
 }

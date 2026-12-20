@@ -42,7 +42,9 @@ inline std::vector<Setting>& declared_settings() {
         {"BRIQUE_CAS_ATTEMPTS", 12, 1, false},
         {"BRIQUE_CAS_PAUSE_BASE_MS", 2, 0, false},
         {"BRIQUE_CAS_PAUSE_CAP_MS", 50, 0, false},
-        {"BRIQUE_HEARTBEAT_MS", 10000, 50, false},
+        {"BRIQUE_HEARTBEAT_MS", 3000, 50, false},
+        {"BRIQUE_CALL_SILENCE_MS", 10000, 50, false},
+        {"BRIQUE_MAX_DURATION_MS", 120000, 1000, false},
     };
     return settings;
 }

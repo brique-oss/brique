@@ -54,8 +54,10 @@ async def construct(facts, rules, conditions) -> Optional[str]:
 def _search(facts, rules, conditions, returned, limit: int, seconds: float) -> List[Any]:
     janus = _janus()
     try:
+        # <brique:section id="#load">
         if not janus.query_once("ld_engine:ld_load(F, R)", {"F": facts, "R": rules})["truth"]:                    # #load
             raise RuntimeError("the engine refused to load the problem")
+        # <brique:section id="#search">
         out = janus.query_once("ld_engine:ld_solve(C, Ret, L, S, O)",                                          # #search
                                {"C": conditions, "Ret": returned, "L": limit, "S": seconds})
         if not out["truth"]:
@@ -66,6 +68,7 @@ def _search(facts, rules, conditions, returned, limit: int, seconds: float) -> L
             return ["resource", []]
         raise
     finally:
+        # <brique:section id="#release">
         janus.query_once("ld_engine:ld_reset")                        # #release: on every path
 
 

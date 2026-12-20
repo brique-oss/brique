@@ -17,6 +17,7 @@ import (
 	"brique_engine/engine/shared"
 )
 
+//brique:covers context.restart | In a deployed instance (prepared runtime)
 func TestPreparedChildRestartRefusesChangedWrapperBeforeStopping(t *testing.T) {
 	root := t.TempDir()
 	writeChildContextFixture(t, root, "kid")

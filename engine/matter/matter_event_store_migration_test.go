@@ -189,7 +189,7 @@ func TestMatterEventMarkersMigrateQuarantineAndRefuseFutureFormats(t *testing.T)
 			Params        map[string]any       `json:"params"`
 			Subscriptions []MatterSubscription `json:"subscriptions"`
 		}{ID: "legacy", MatterID: "matter", Revision: 2, Params: map[string]any{}, Subscriptions: []MatterSubscription{valid}})
-		if err := loop.reconcileMatterEventMarkers(false); err != nil {
+		if _, err := loop.reconcileMatterEventMarkers(false); err != nil {
 			t.Fatal(err)
 		}
 		if got := readEventFixtureObject(t, path)["format"]; got != matterEventMarkerFormat {
@@ -205,7 +205,7 @@ func TestMatterEventMarkersMigrateQuarantineAndRefuseFutureFormats(t *testing.T)
 		path := filepath.Join(dir, "event-ambiguous.json")
 		writeEventFixture(t, path, matterEventMarker{Format: matterEventMarkerFormat, ID: "ambiguous", MatterID: "matter",
 			Params: map[string]any{}, Subscriptions: []MatterSubscription{ambiguous}})
-		if err := loop.reconcileMatterEventMarkers(false); err != nil {
+		if _, err := loop.reconcileMatterEventMarkers(false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -222,7 +222,7 @@ func TestMatterEventMarkersMigrateQuarantineAndRefuseFutureFormats(t *testing.T)
 			Format: "brique.matter-event-marker/99", ID: "future", MatterID: "matter",
 			Params: map[string]any{}, Subscriptions: []MatterSubscription{valid},
 		})
-		if err := loop.reconcileMatterEventMarkers(false); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		if _, err := loop.reconcileMatterEventMarkers(false); err == nil || !strings.Contains(err.Error(), "unsupported") {
 			t.Fatalf("future marker error = %v", err)
 		}
 	})

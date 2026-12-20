@@ -1,6 +1,7 @@
 {
  "brique": {
   "cap_name": "call",
+  "max_duration_s": 960,
   "kind": "compiled",
   "lang": "go",
   "rel_ctx": "",

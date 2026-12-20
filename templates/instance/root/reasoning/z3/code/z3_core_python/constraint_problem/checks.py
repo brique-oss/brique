@@ -10,9 +10,12 @@ from .validate import validate
 
 
 def check(problem: Any) -> Dict[str, Any]:
+    # <brique:section id="#structure">
+    # <brique:section id="#typing">
     report = validate(problem)                                       # #structure, #typing
     if not report["valid"]:
         return report
+    # <brique:section id="#compile">
     failure = compiles(problem)                                      # #compile: no check
     if failure is not None:
         return {"valid": False, "errors": [{"code": "compilation_failed", "path": "", "message": f"Compilation failed: {failure}"}]}

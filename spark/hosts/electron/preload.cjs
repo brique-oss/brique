@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld("__SPARK_ELECTRON__", {
   editor,
   transport: {
     open: () => ipcRenderer.send("spark:transport:open"),
+    reconnect: () => ipcRenderer.send("spark:transport:reconnect"),
     close: () => ipcRenderer.send("spark:transport:close"),
     send: (frame) => ipcRenderer.invoke("spark:transport:send", frame),
     subscribe: (callback) => subscribe("spark:transport:message", callback),

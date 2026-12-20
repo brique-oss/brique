@@ -26,12 +26,12 @@ def served(origin, delegation="handle"):
 
 class SelfCallAuthority(unittest.TestCase):
     def test_a_call_agentic_core_made_to_itself_drops_the_delegation(self):
-        self.assertEqual(served({"context": "/root/agentic", "cap": "mailbox.send", "type": "execution"}), (True, "", ""))
+        self.assertEqual(served({"context": "/root/agentic/mailbox", "cap": "mailbox.send", "type": "execution"}), (True, "", ""))
 
     def test_every_other_caller_keeps_its_delegation(self):
         for origin in ({"context": "@local_ui:/c1/ui", "cap": "panel"},
                        {"context": "/root/mcp", "cap": "mcp.reader.response"},
-                       {"context": "/root/agentic/test", "cap": "mailbox.send"},
+                       {"context": "/root/atelier/validation_agentic/scenarios", "cap": "mailbox.send"},
                        {"context": "/root/agentic", "cap": "a.plan.defined.here"},
                        {"context": "/root/pilots", "cap": "plan"},
                        {}, None):
@@ -39,12 +39,12 @@ class SelfCallAuthority(unittest.TestCase):
                 self.assertEqual(served(origin), (False, "handle", "handle"))
 
     def test_nothing_happens_without_a_delegation(self):
-        self.assertEqual(served({"context": "/root/agentic", "cap": "pilot.activate"}, delegation=""), (False, "", ""))
+        self.assertEqual(served({"context": "/root/agentic/runtime", "cap": "pilot.activate"}, delegation=""), (False, "", ""))
 
     def test_the_list_of_own_capacities_is_the_list_of_bindings(self):
         with open(os.path.join(HERE, "..", "..", "bindings.py"), encoding="utf-8") as handle:
-            bound = set(re.findall(r'\("", "([a-z_.]+)"\)', handle.read()))
-        self.assertEqual(bound, set(authority.OWN_CAPACITIES))
+            bound = {(f"/root/agentic/{ctx}", cap) for ctx, cap in re.findall(r'\("(continuity|mailbox|input|runtime|cognition)", "([a-z_.]+)"\)', handle.read())}
+        self.assertEqual(bound, {(ctx, cap) for ctx, caps in authority.OWN_CAPACITIES.items() for cap in caps})
 
 
 if __name__ == "__main__":

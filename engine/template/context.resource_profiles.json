@@ -1,0 +1,20 @@
+{
+  "light": {
+    "communication": { "ingress_buffer": 16, "egress_buffer": 16 },
+    "execution": { "max_concurrent_jobs": 16 },
+    "matter": { "max_handlers": 32 },
+    "reflexive": { "max_handlers": 8, "inbox_capacity": 8 }
+  },
+  "standard": {
+    "communication": { "ingress_buffer": 256, "egress_buffer": 16 },
+    "execution": { "max_concurrent_jobs": 128 },
+    "matter": { "max_handlers": 128 },
+    "reflexive": { "max_handlers": 32, "inbox_capacity": 16 }
+  },
+  "intensive": {
+    "communication": { "ingress_buffer": 4096, "egress_buffer": 16 },
+    "execution": { "max_concurrent_jobs": 1024 },
+    "matter": { "max_handlers": 512 },
+    "reflexive": { "max_handlers": 64, "inbox_capacity": 16 }
+  }
+}

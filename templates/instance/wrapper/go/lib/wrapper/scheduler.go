@@ -6,7 +6,6 @@
 package wrapper
 
 import (
-	"sort"
 	"sync"
 )
 
@@ -22,14 +21,8 @@ type WorkScheduler struct {
 	tails          map[string]chan struct{}
 	leases         sync.Map // owner -> *WorkLease, while its work runs
 	wg             sync.WaitGroup
-	critical       map[string]*criticalEntry
+	critical       KeyedLocks
 	refused        int
-}
-
-// criticalEntry is the lock of one key and the number of goroutines that hold it or wait for it.
-type criticalEntry struct {
-	lock    chan struct{}
-	holders int
 }
 
 func NewWorkScheduler(maxConcurrency, queueLimit int) (*WorkScheduler, error) {
@@ -42,7 +35,6 @@ func NewWorkScheduler(maxConcurrency, queueLimit int) (*WorkScheduler, error) {
 		accepting:      true,
 		sem:            make(chan struct{}, maxConcurrency),
 		tails:          make(map[string]chan struct{}),
-		critical:       make(map[string]*criticalEntry),
 	}, nil
 }
 
@@ -141,6 +133,7 @@ type WorkLease struct {
 	mu        sync.Mutex
 	holding   bool
 	waiting   int
+	ended     bool // the work is over and its slot is back: a goroutine it started that is still alive owns no slot
 }
 
 // Yield gives the slot back while the work waits for the answer to a call it made, and returns
@@ -152,6 +145,10 @@ func (l *WorkLease) Yield() (resume func()) {
 		return func() {}
 	}
 	l.mu.Lock()
+	if l.ended { // a goroutine that outlives its work shares a lease that has already given its slot back
+		l.mu.Unlock()
+		return func() {}
+	}
 	l.waiting++
 	if l.waiting == 1 && l.holding {
 		l.holding = false
@@ -160,18 +157,30 @@ func (l *WorkLease) Yield() (resume func()) {
 	l.mu.Unlock()
 	return func() {
 		l.mu.Lock()
-		defer l.mu.Unlock()
 		l.waiting--
-		if l.waiting == 0 && !l.holding {
-			l.scheduler.acquireSlot()
-			l.holding = true
+		need := l.waiting == 0 && !l.holding && !l.ended
+		l.mu.Unlock()
+		if !need {
+			return
 		}
+		// The slot is taken without holding the lease, so that the work can end meanwhile; it is given back at once when
+		// nobody needs it any more: the work ended while this waited (nobody would give it back), or another call took it
+		// or started waiting again.
+		l.scheduler.acquireSlot()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.ended || l.holding || l.waiting > 0 {
+			l.scheduler.releaseSlot()
+			return
+		}
+		l.holding = true
 	}
 }
 
 func (l *WorkLease) finish() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.ended = true
 	if l.holding {
 		l.holding = false
 		l.scheduler.releaseSlot()
@@ -203,48 +212,7 @@ func (s *WorkScheduler) Close() {
 // there are slots would stop the wrapper, the one that holds the lock needing a slot itself to make progress. A lock is local to
 // this process and reduces conflicts; the guard on the write stays the guarantee. Do not hold it across a long wait.
 func (s *WorkScheduler) Critical(owner any, keys ...string) (release func()) {
-	unique := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		unique[key] = struct{}{}
-	}
-	ordered := make([]string, 0, len(unique))
-	for key := range unique {
-		ordered = append(ordered, key)
-	}
-	sort.Strings(ordered)
-	entries := make([]*criticalEntry, 0, len(ordered))
-	for _, key := range ordered {
-		s.mu.Lock()
-		entry := s.critical[key]
-		if entry == nil {
-			entry = &criticalEntry{lock: make(chan struct{}, 1)}
-			s.critical[key] = entry
-		}
-		entry.holders++
-		s.mu.Unlock()
-		select {
-		case entry.lock <- struct{}{}:
-		default:
-			resume := s.LeaseOf(owner).Yield()
-			entry.lock <- struct{}{}
-			resume()
-		}
-		entries = append(entries, entry)
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for i := len(entries) - 1; i >= 0; i-- {
-				<-entries[i].lock
-				s.mu.Lock()
-				entries[i].holders--
-				if entries[i].holders == 0 && s.critical[ordered[i]] == entries[i] {
-					delete(s.critical, ordered[i])
-				}
-				s.mu.Unlock()
-			}
-		})
-	}
+	return s.critical.Critical(s.LeaseOf(owner).Yield, keys...)
 }
 
 // Critical holds the lock of every key until the returned function is called; see WorkScheduler.Critical. The wait for a taken
@@ -284,7 +252,7 @@ func (s *WorkScheduler) Stats() SchedulerStats {
 		Queued:         queued,
 		Refused:        s.refused,
 		OrderedChains:  len(s.tails),
-		Locks:          len(s.critical),
+		Locks:          s.critical.len(),
 		Accepting:      s.accepting,
 	}
 }

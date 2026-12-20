@@ -213,7 +213,14 @@ func (l *CommLoop) cancelPendingExternalIntention(item signedExternalEgressItem)
 	}
 }
 
+// failSignedExternalIntention answers a signed intention that never reached its peer, or that the peer refused
+// definitively: nothing of it ran there (outcome not_run, review X3-01).
 func (l *CommLoop) failSignedExternalIntention(request circulation.Message, reason, detail string) {
+	l.failSignedExternalIntentionWith(request, reason, circulation.ValueOutcomeNotRun, detail)
+}
+
+// failSignedExternalIntentionWith answers a signed intention with its reason and what is known of its outcome.
+func (l *CommLoop) failSignedExternalIntentionWith(request circulation.Message, reason, outcome, detail string) {
 	l.sendToTrace(request, circulation.ValueTraceCommReject, reason, detail)
 	if request.Kind != circulation.ValueKindIntention || !request.Intention.AwaitResponse || request.Intention.From.Context == "" {
 		return
@@ -229,7 +236,7 @@ func (l *CommLoop) failSignedExternalIntention(request circulation.Message, reas
 		Status: circulation.ValueStatusError,
 		Error: &circulation.ResponseProblem{
 			Origin: circulation.ValueOriginCommunication, Code: circulation.ValueCodeUnavailable,
-			Message: detail, Details: map[string]any{circulation.KeyReason: reason},
+			Message: detail, Details: circulation.ReasonDetails(reason, outcome),
 		},
 	}}
 	l.deliverToOrigin(request.Intention.From, response)
@@ -373,7 +380,8 @@ func (l *CommLoop) deliverPendingExternalFailure(expired pending.Expired, nonBlo
 		Error: &circulation.ResponseProblem{
 			Origin: circulation.ValueOriginCommunication, Code: code,
 			Message: fmt.Sprintf("external response wait ended: %s", expired.Reason),
-			Details: map[string]any{circulation.KeyReason: string(expired.Reason)},
+			// The intention was sent: the peer may have run it (review X3-01).
+			Details: circulation.ReasonDetails(string(expired.Reason), circulation.ValueOutcomeUnknown),
 		},
 	}}
 	if originIsUI {

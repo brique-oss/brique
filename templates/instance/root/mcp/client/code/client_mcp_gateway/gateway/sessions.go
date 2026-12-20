@@ -23,6 +23,9 @@ import (
 
 const connectTimeout = 15 * time.Second
 
+// sessionCloseBudget bounds the close of the sessions at the stop of the gateway (see closeAll).
+var sessionCloseBudget = time.Second
+
 type sessionPool struct {
 	secrets  map[string]string
 	storeDir string           // where the OAuth grants are
@@ -126,5 +129,14 @@ func (p *sessionPool) closeAll() {
 			go func() { defer wg.Done(); session.Close() }()
 		}
 	}
-	wg.Wait()
+	// A session close tells the server (an HTTP DELETE): a server that does not answer must not hold the stop of the
+	// wrapper, which the engine kills 3 s after wrapper_stop. The sessions left open end with the process.
+	closed := make(chan struct{})
+	go func() { wg.Wait(); close(closed) }()
+	timer := time.NewTimer(sessionCloseBudget)
+	defer timer.Stop()
+	select {
+	case <-closed:
+	case <-timer.C:
+	}
 }

@@ -109,7 +109,8 @@ handle-free local traffic.
 - strict binding validation before connection
 - 4 MiB control-message limit, fragmented WebSocket reads and bounded startup retries
 - matter commit before notification, relative notification origins and owner-checked subscriptions
-- outbound correlation plus `running`-renewed inactivity waits; a capacity sends its own with `runtime.notify_running()` or, for a heartbeat until the end of the scope, `wrapper::Keepalive alive(runtime);` (`BRIQUE_HEARTBEAT_MS`; never automatic)
+- outbound correlation plus `running`-renewed silence waits (`BRIQUE_CALL_SILENCE_MS`, 10 s); a capacity sends its own with `runtime.notify_running()` or, for a heartbeat until the end of the scope, `wrapper::Keepalive alive(runtime);` (`BRIQUE_HEARTBEAT_MS`; never automatic)
+- a capacity runs for at most its maximum duration (`brique.max_duration_s` of its descriptor, passed by the engine, or `BRIQUE_MAX_DURATION_MS`, 2 min; Wrapper.md §9.1): past it the caller is answered `timeout` (`max_duration_exceeded`), `notify_running` and the keepalive send nothing more, and the result returned later is dropped (`event=late_result_dropped`); the handler is not interrupted
 - a call refused `busy` is asked again with bounded backoff and jitter (`emit_and_wait`; `OutboundParams::busy_attempts` to insist longer)
 - an error response is a `CallError` (`code()`, `details()`, `reason()`, `kind()`, `outcome_unknown()`)
 - `SIGUSR1` writes `$TMPDIR/brique_wrapper_tasks_<pid>.txt` (slots and settings not at their default; threads have no portable stack to read)
@@ -121,7 +122,13 @@ Build and run the runtime test with:
 cd lib
 c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/runtime_test.cpp -lcurl -o runtime_test
 ./runtime_test
+for test in failure_vectors_test transit_values_test file_modes_test lock_order_test threads_test lease_proxy_test redaction_test; do
+  c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/$test.cpp -lcurl -o $test && (cd tests && ../$test)
+done
 ```
+
+The shared corpora (`../vectors/failures.json`, `../vectors/transit_values.json`) are read relative to `tests/`, or from the paths in
+`BRIQUE_FAILURE_VECTORS` and `BRIQUE_TRANSIT_VALUE_VECTORS`.
 
 ## Shared mechanisms
 
@@ -133,6 +140,6 @@ Wrapper.md §14.1 describes the mechanisms the three runtimes share; in C++:
 
 ## Placement and transit
 
-`ParamsView::value_raw(name)` resolves inline JSON, wrapper-local `@object`, shared-filesystem `@file`, and transient cross-instance `@matter`; `string_value(name)` uses that same resolution. The destructor releases references the capacity did not consume. Semantic Matters remain explicit and are never consumed by this path: `ParamsView::matter(name)` returns a `MatterRef` for an incoming semantic Matter (`intention.matters`, delivered under its `repr`, or its `id` when `repr` is missing) or for a parameter or result field holding exactly the wire form `{"context","id"[,"mode"]}`, and throws `TransitError` with reason `not_found` or `type_mismatch`. `value_raw(name)` of an incoming Matter returns that wire form, and `MatterRef::json()` produces it for a returned payload. `Runtime::call(target, params, matters)` sends each `MatterRef` in `intention.matters` with its name as `repr`. A `MatterRef` nested in a structured value is data (Wrapper.md §10.1).
+`ParamsView::value_raw(name)` resolves inline JSON, wrapper-local `@object`, shared-filesystem `@file`, and transient cross-instance `@matter`; `string_value(name)` uses that same resolution. `value_raw` gives its fallback (`null`) for an absent parameter; `value(name)` is the same resolution for a parameter the call must carry, and throws `TransitError` `not_found` when it is absent, as `get`/`Value`/`value` do in the other runtimes. A reference that cannot be resolved throws `TransitError` with its reason (Wrapper.md §14, "Failures"). The destructor releases references the capacity did not consume. Semantic Matters remain explicit and are never consumed by this path: `ParamsView::matter(name)` returns a `MatterRef` for an incoming semantic Matter (`intention.matters`, delivered under its `repr`, or its `id` when `repr` is missing) or for a parameter or result field holding exactly the wire form `{"context","id"[,"mode"]}`, and throws `TransitError` with reason `not_found` or `type_mismatch`. `value_raw(name)` of an incoming Matter returns that wire form, and `MatterRef::json()` produces it for a returned payload. `Runtime::call(target, params, matters)` sends each `MatterRef` in `intention.matters` with its name as `repr`. A `MatterRef` nested in a structured value is data (Wrapper.md §10.1).
 
 Hosted code calls `Runtime::emit(value_raw, TransitTarget{...})` or `Runtime::call(target, params)` with ordinary JSON fragments. The runtime selects the carrier from the address, creates transient destination Matters through HTTP or HTTPS leases when necessary, verifies `brique.transient`, revision and size, and guarded-deletes after successful decoding. The C++ runtime links to libcurl (`-lcurl`) so HTTPS keeps normal certificate verification. `emit_intention` and `emit_and_wait` remain available for raw non-capacity intentions. C++ calls currently stay engine-routed; the Python-only optimization is direct in-process execution, not parameter transit.

@@ -41,7 +41,7 @@ func (ui *WebUI) remoteUpdate(r *http.Request, entry remoteDeployment) (any, int
 	}
 	for _, current := range ui.deployments {
 		if current.Running {
-			return nil, http.StatusConflict, errors.New("a deployment or an update is already running")
+			return nil, http.StatusConflict, inProgress("a deployment or an update is already running")
 		}
 	}
 	job := deployJob{Target: &entry.deploymentTarget, Step: "Reading the installed deployment", Running: true}
@@ -68,7 +68,7 @@ func (ui *WebUI) remoteUpdate(r *http.Request, entry remoteDeployment) (any, int
 
 // updateRemoteDeployment moves a deployment to this launcher's runtime. It returns the final step to show.
 func updateRemoteDeployment(ctx context.Context, entry remoteDeployment, step func(string)) (string, error) {
-	target := entry.deploymentTarget
+	target := entry.target()
 	raw, err := sshScript(ctx, target, nil, `set -eu; cat -- "$1/deployment.json"`)
 	if err != nil {
 		return "", fmt.Errorf("read the installed deployment: %w", err)
@@ -114,7 +114,8 @@ func updateRemoteDeployment(ctx context.Context, entry remoteDeployment, step fu
 		return "", err
 	}
 	step("Building the image of the new runtime with the installed Wrappers")
-	output, err := sshScript(ctx, target, nil, rebuildRuntimeImage, target.Directory, platform, entry.Alias, images.Images["base"], installedImage)
+	output, err := sshScript(ctx, target, nil, rebuildRuntimeImage, target.Directory, platform, entry.Alias, images.Images["base"], installedImage,
+		deploymentProject(entry.Alias, target.Directory))
 	if err != nil {
 		return "", fmt.Errorf("build the updated image: %w", err)
 	}
@@ -152,6 +153,17 @@ func updateRemoteDeployment(ctx context.Context, entry remoteDeployment, step fu
 	}
 
 	step("Installing the maintenance launcher and the administration scripts of this version")
+	// The tooling in place is kept until the switch succeeds: a failure before it, or a return to the previous image,
+	// puts it back (review F-09).
+	if err := keepPreviousTooling(ctx, target); err != nil {
+		return "", err
+	}
+	switched := false
+	defer func() {
+		if !switched {
+			restorePreviousTooling(ctx, target)
+		}
+	}()
 	if err := installHostLauncher(ctx, target, runtimeDirectory); err != nil {
 		return "", err
 	}
@@ -186,6 +198,7 @@ exit "$status"
 	if err != nil {
 		return "", fmt.Errorf("switch the runtime: %w", err)
 	}
+	switched = true
 	return "Updated to " + shortCommit(runtimeInfo.Provenance.VCSRevision), nil
 }
 
@@ -216,24 +229,108 @@ func serverDeploymentDefinition(ctx context.Context, target deploymentTarget) (s
 		return "", nil, err
 	}
 	cleanup := func() { os.RemoveAll(directory) }
-	raw, err := sshScript(ctx, target, nil, `set -eu
-if [ -f "$1/instance/deploy/images.json" ]; then tar -C "$1/instance" -cf - deploy; fi`)
+	// The definition comes as a tar archive, written whole to a file: it has no size bound (review F-17).
+	archive, err := os.Create(filepath.Join(directory, ".definition.tar"))
 	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	defer archive.Close()
+	if err := sshScriptTo(ctx, target, archive, `set -eu
+if [ -f "$1/instance/deploy/images.json" ]; then tar -C "$1/instance" -cf - deploy; fi`); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("read the deployed definition: %w", err)
 	}
-	if len(raw) == 0 {
+	if size, err := archive.Seek(0, io.SeekEnd); err != nil || size == 0 {
 		cleanup()
+		if err != nil {
+			return "", nil, err
+		}
 		definition, err := deploymentDefinition(Instance{})
 		return definition, func() {}, err
 	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return "", nil, err
+	}
 	extract := exec.CommandContext(ctx, "tar", "-x", "-f", "-", "-C", directory)
-	extract.Stdin = bytes.NewReader(raw)
+	extract.Stdin = archive
 	if _, err := commandOutput(extract); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("read the deployed definition: %w", err)
 	}
 	return filepath.Join(directory, "deploy"), cleanup, nil
+}
+
+// The tooling of a deployment before an Update (review F-09): deploy/, proxy/Caddyfile and host/brique-launcher are
+// copied to .tooling-previous before the new ones are written. ./admin runtime switch forgets the copy once the new
+// image runs, and runtime recover puts it back with the previous image; the Launcher puts it back itself when the
+// Update stops before a transition was staged. restore_previous_tooling of deploy/brique-maintenance.sh is the one
+// implementation of the restore, read here from the scripts this Launcher carries.
+func keepPreviousTooling(ctx context.Context, target deploymentTarget) error {
+	restore, err := toolingRestoreFunction()
+	if err != nil {
+		return err
+	}
+	if _, err := sshScript(ctx, target, nil, `set -eu
+cd -- "$1"
+BRIQUE_DEPLOY_DIR=$(pwd -P)
+umask 077
+if [ -e launcher/runtime-transition.json ] || [ -L launcher/runtime-transition.json ]; then
+  echo "A runtime transition is pending: recover it before updating" >&2
+  exit 1
+fi
+`+restore+`
+# A copy left by an Update that stopped before its switch is the tooling of the image that runs: put it back first.
+restore_previous_tooling all
+rm -rf -- .tooling-previous.new
+mkdir -p .tooling-previous.new/deploy .tooling-previous.new/proxy .tooling-previous.new/host
+for file in deploy/*; do
+  if [ -f "$file" ]; then cp -p -- "$file" .tooling-previous.new/deploy/; fi
+done
+if [ -f proxy/Caddyfile ]; then cp -p -- proxy/Caddyfile .tooling-previous.new/proxy/; fi
+if [ -f host/brique-launcher ]; then cp -p -- host/brique-launcher .tooling-previous.new/host/; fi
+mv -- .tooling-previous.new .tooling-previous
+`); err != nil {
+		return fmt.Errorf("keep the tooling in place: %w", err)
+	}
+	return nil
+}
+
+// restorePreviousTooling puts back the tooling kept by keepPreviousTooling, unless a runtime transition is pending:
+// its recovery puts it back with the previous image. It runs after a failure, so it gets its own time budget.
+func restorePreviousTooling(ctx context.Context, target deploymentTarget) {
+	restore, err := toolingRestoreFunction()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	_, _ = sshScript(ctx, target, nil, `set -eu
+cd -- "$1"
+BRIQUE_DEPLOY_DIR=$(pwd -P)
+if [ -e launcher/runtime-transition.json ] || [ -L launcher/runtime-transition.json ]; then exit 0; fi
+`+restore+`
+restore_previous_tooling all
+`)
+}
+
+// toolingRestoreFunction is the text of restore_previous_tooling in the carried deploy/brique-maintenance.sh.
+func toolingRestoreFunction() (string, error) {
+	raw, err := deploy.Files.ReadFile("brique-maintenance.sh")
+	if err != nil {
+		return "", err
+	}
+	text := string(raw)
+	start := strings.Index(text, "\nrestore_previous_tooling() {\n")
+	if start < 0 {
+		return "", errors.New("the carried maintenance script has no restore_previous_tooling")
+	}
+	end := strings.Index(text[start:], "\n}\n")
+	if end < 0 {
+		return "", errors.New("the carried restore_previous_tooling is not closed")
+	}
+	return text[start+1 : start+end+3], nil
 }
 
 // installHostLauncher puts the Linux launcher of the carried runtime at host/brique-launcher of the deployment, the
@@ -308,8 +405,7 @@ func SetDeploymentFingerprint(manifestPath, keyID string) error {
 // refreshDeploymentTooling replaces the administration scripts and recipes of a deployment (its deploy/ directory)
 // with this launcher's, which are the contract it administers deployments through. Each file is replaced atomically.
 func refreshDeploymentTooling(ctx context.Context, target deploymentTarget) error {
-	reader, writer := io.Pipe()
-	go func() {
+	produce := func(writer io.Writer) error {
 		archive := tar.NewWriter(writer)
 		files, err := fs.ReadDir(deploy.Files, ".")
 		for _, entry := range files {
@@ -323,9 +419,9 @@ func refreshDeploymentTooling(ctx context.Context, target deploymentTarget) erro
 				}
 			}
 		}
-		writer.CloseWithError(errors.Join(err, archive.Close()))
-	}()
-	if _, err := sshScript(ctx, target, reader, `set -eu
+		return errors.Join(err, archive.Close())
+	}
+	if err := sshPipe(ctx, target, produce, `set -eu
 stage=$(mktemp -d "$1/.deploy-tooling.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tar -xf - -C "$stage" --no-same-owner

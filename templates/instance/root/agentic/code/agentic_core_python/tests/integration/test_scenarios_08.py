@@ -101,8 +101,8 @@ class S23DecidedSuccession(SuccessionScenario):
 
         # a whole lineage is deleted together, or not at all
         with self.assertRaises(DriverError):
-            await d.call(AGENTIC, "continuity.delete", "user", {"continuity_id": succ})
-        await d.call(AGENTIC, "continuity.delete", "user", {"continuity_id": succ, "cascade": True})
+            await d.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": succ})
+        await d.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": succ, "cascade": True})
         self.assertTrue(await d.gone(cid))
         self.assertTrue(await d.gone(succ))
 
@@ -145,7 +145,7 @@ class S25ContentByReference(Scenario):
         big = "z" * 150_000                                                       # above the 64 KiB of a value: it travels to test.echo as a transit file
         await d.reset_world([
             {"when": {"continuity": cid, "stimulus": "none"},
-             "then": {"output": {"intentions": [{"id": "big_{{call}}", "target_capacity": "/root/agentic/test/test.echo",
+             "then": {"output": {"intentions": [{"id": "big_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo",
                                                  "parameters": {"payload": big}, "await_response": True}],
                                  "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "big_{{call}}"}]}}}},
             {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("got it whole")}},
@@ -161,7 +161,7 @@ class S25ContentByReference(Scenario):
         self.assertEqual(response["status"], "ok")
         self.assertEqual(response["payload"]["echo"], big)                        # the Response is in its line, whole: no reference
         self.assertFalse(await d.exists(AGENTIC, f"content_{cid}_response_{cid}_big_1"))          # and no overflow Matter exists
-        await d.call(AGENTIC, "continuity.delete", "user", {"continuity_id": cid})
+        await d.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": cid})
         self.assertTrue(await d.gone(cid))
 
     def cids(self):

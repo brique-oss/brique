@@ -5,6 +5,8 @@
 
 //! Control messages (substrate/controls.py): suspend, resume, set_intention, set_pilot, delete.
 
+// <brique:import name="/root/agentic/continuity/continuity.delete" signature="capacity" resolution="wrapper_internal">
+
 use brique_wrapper::{json, Map, Value};
 
 use super::cas::update;
@@ -87,7 +89,7 @@ pub fn resume(port: &dyn Port, continuity_id: &str, ids: &MatterIds) -> Res<bool
 
 fn delete(port: &dyn Port, continuity_id: &str, content: &Value) -> Res<String> {
     let cascade = py::truthy(content.get("cascade"));
-    port.call(&format!("{CONTEXT}/continuity.delete"), &json!({"continuity_id": continuity_id, "cascade": cascade}))?;
+    port.call(&format!("{CONTEXT}/continuity/continuity.delete"), &json!({"continuity_id": continuity_id, "cascade": cascade}))?;
     Ok(DELETED.into())
 }
 

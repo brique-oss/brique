@@ -19,6 +19,7 @@ package comm
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -342,5 +343,41 @@ func TestAdmissionRecordsTheProvenanceOfTheRoot(t *testing.T) {
 	<-w.matterIn
 	if _, _, ok := w.registry.Provenance().Lookup("arch-prov"); ok {
 		t.Fatal("provenance recorded for a trusted wrapper")
+	}
+}
+
+// A restricted wrapper that proved its launch secret is authenticated: refused, it is told why, its intention not run,
+// and the journal names the real cause; one that did not prove it is told nothing (review X3-05).
+func TestARefusedRestrictedWrapperIsToldWhyWhenItIsAuthenticated(t *testing.T) {
+	for _, test := range []struct {
+		cause         error
+		code, reason  string
+		journalReason string
+	}{
+		{errWrapperRateLimited, circulation.ValueCodeUnavailable, circulation.ValueReasonBusy, audit.ReasonRateLimited},
+		{fmt.Errorf("%w: disabled", errWrapperNotAdmitted), circulation.ValueCodeUnauthorized, audit.ReasonPrincipalInactive, audit.ReasonPrincipalInactive},
+		{fmt.Errorf("%w: no route", errWrapperIntentionInvalid), circulation.ValueCodeInvalid, "invalid_intention", audit.ReasonUnsupported},
+		{errWrapperNotAuthenticated, "", "", audit.ReasonWrapperSecret},
+	} {
+		w := newRestrictedWorld(t)
+		egress := make(chan circulation.Message, 1)
+		w.loop.ifaces["pilot"] = &InterfaceRuntime{Name: "pilot", Type: EndpointWrapper, Egress: egress, status: InterfaceRunning}
+		w.loop.refuseRestrictedWrapper(w.item("pilot", w.secrets["pilot"], readIntention("r-1")), test.cause)
+		records := w.journal.Records()
+		if len(records) == 0 || records[len(records)-1].Reason != test.journalReason {
+			t.Fatalf("%v: journal = %+v, want %s", test.cause, records, test.journalReason)
+		}
+		select {
+		case answer := <-egress:
+			problem := answer.Response.Error
+			if test.code == "" || answer.Response.IntentionID != "r-1" || problem == nil || problem.Code != test.code ||
+				problem.Details[circulation.KeyReason] != test.reason || circulation.OutcomeOf(answer.Response) != circulation.ValueOutcomeNotRun {
+				t.Fatalf("%v: the wrapper got %+v, want %s/%s not_run", test.cause, problem, test.code, test.reason)
+			}
+		default:
+			if test.code != "" {
+				t.Fatalf("%v: the authenticated wrapper was not answered", test.cause)
+			}
+		}
 	}
 }

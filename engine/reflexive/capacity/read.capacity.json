@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "read.capacity",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_read.go",
+    "file": "engine/reflexive/reflexive_read_state.go",
     "function": "capReadCapacity"
   },
   "objective": {
@@ -25,7 +25,7 @@
           },
           "detail": {
             "type": "string",
-            "_comment": "Optional, default 'invoke'. Accepted values: 'invoke' (functional.#root reduced to {role, inputs, outputs} — drops effects, transformation_contract, and any other narrative fields), 'full' (entire descriptor, unchanged). Use the 'invoke' default when only building an invocation; pass 'full' when the capacity's behavior is not yet understood. Ignored when include_raw is true and only descriptor_json is consulted, since descriptor_json is never filtered."
+            "_comment": "Optional, default 'invoke'. Accepted values: 'invoke' (functional.#root reduced to {role, inputs, outputs, invocation_notes} — drops effects, transformation_contract, and any other narrative fields), 'full' (entire descriptor, unchanged). Use the 'invoke' default when only building an invocation; pass 'full' when the capacity's behavior is not yet understood. Ignored when include_raw is true and only descriptor_json is consulted, since descriptor_json is never filtered."
           }
         }
       },
@@ -37,7 +37,7 @@
           },
           "descriptor": {
             "type": "object",
-            "_comment": "Parsed capacity descriptor as a structured JSON object. Key order may differ from source. functional.#root is reduced to {role, inputs, outputs} unless detail is 'full'."
+            "_comment": "Parsed capacity descriptor as a structured JSON object. Key order may differ from source. functional.#root is reduced to {role, inputs, outputs, invocation_notes} unless detail is 'full'."
           },
           "descriptor_json": {
             "type": "string",
@@ -53,14 +53,16 @@
         "invariants": [
           "Resolution is read-only and never modifies local context state.",
           "The capacity name must exactly match a known engine capacity; partial names or wildcards are not supported.",
-          "descriptor (parsed object) is always returned; descriptor_json (raw string) is only included when include_raw is true.",
-          "descriptor_json, when included, always carries the full raw source — detail never filters it, only descriptor."
+          "cap_name is trimmed. Only the engine's own capacities are resolved (engine/<family>/capacity); a capacity of a Context is read with read.meaning.",
+          "descriptor is reduced to the invoke view (role, inputs, outputs, invocation_notes) unless detail is 'full'; descriptor_json, when include_raw is true, always carries the full raw source."
         ],
         "success": [
-          "Returns the normalized cap_name and the parsed descriptor object; descriptor_json is included only when include_raw was requested."
+          "Returns cap_name and the parsed descriptor; descriptor_json only when include_raw is true."
         ],
         "failure": [
-          "Fails when params.cap_name is missing or does not match any known engine capacity."
+          "code invalid, reason \"missing params\": params or cap_name is missing or blank.",
+          "code not_found, reason capacity_not_found (details.cap_name): no engine capacity has that name.",
+          "code configuration, reason capacity_parse_failed: the engine descriptor cannot be parsed."
         ]
       }
     }

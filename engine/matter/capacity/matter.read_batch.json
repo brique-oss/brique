@@ -61,16 +61,16 @@
         "morphing": "A list of matter identifiers becomes an ordered batch of per-item success or error results, each carrying the requested matter sections when available.",
         "invariants": [
           "The batch preserves the original identifier order after blank entries are discarded.",
-          "One failing item does not invalidate successful sibling items."
-          ,"Each item is read under its own per-matter read lock so its descriptor and substance view are coherent."
+          "One failing item does not invalidate successful sibling items.",
+          "Each item is read under its own per-matter read lock so its descriptor and substance view are coherent."
         ],
         "success": [
           "A successful batch response always returns result as one ordered list of per-item envelopes.",
           "Each successful item contains ok=true plus the requested readable sections that could be assembled for that matter."
         ],
         "failure": [
-          "The capacity fails terminally when matter_ids is missing or empty.",
-          "Per-item read failures are reported inside result entries rather than failing the whole batch."
+          "code invalid, reason \"matter ids are missing\": matter_ids is missing or empty.",
+          "Per-item failures are reported inside result entries with the same codes and reasons as matter.read; they do not fail the batch. For an external caller an absent Matter and one it may not read are the same not_found entry."
         ],
         "notes": [
           "The batch uses fail-soft semantics: item-level errors are embedded in result instead of aborting the whole response.",

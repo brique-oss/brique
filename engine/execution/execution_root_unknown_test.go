@@ -19,8 +19,8 @@ func TestACallToAnUnknownCapacityIsAnsweredAtTheRootAsInAChild(t *testing.T) {
 		if resp.Status != circulation.ValueStatusError || resp.Error == nil {
 			t.Fatalf("%s: status=%q error=%+v, want an error", ctx, resp.Status, resp.Error)
 		}
-		if resp.Error.Code != circulation.ValueCodeInvalid || resp.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
-			t.Fatalf("%s: error=%+v, want invalid/unknown_cap", ctx, resp.Error)
+		if resp.Error.Code != circulation.ValueCodeNotFound || resp.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
+			t.Fatalf("%s: error=%+v, want not_found/unknown_cap", ctx, resp.Error)
 		}
 	}
 }

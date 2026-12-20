@@ -63,9 +63,10 @@
           "For local brique-mode unsubscription, removed reports whether a subscription entry was actually deleted."
         ],
         "failure": [
-          "The capacity fails when matter_id or sub_id is missing.",
-          "The capacity refuses unsubscription when the matter is absent from the runtime catalog.",
-          "The capacity refuses wrapper-mode unsubscription when the owning wrapper boundary cannot be resolved to a running wrapper."
+          "code invalid, reason \"matter id is missing\" or \"request invalid\": matter_id or sub_id is missing.",
+          "code refused, reason \"matter id is not in the catalogue\": the Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"wrapper is not running\": wrapper mode and the owning wrapper is not running.",
+          "code internal, reason \"failure during IO operation\": the durable subscription record cannot be removed."
         ],
         "notes": [
           "Only local brique-mode subscriptions are tracked in MatterLoop memory.",

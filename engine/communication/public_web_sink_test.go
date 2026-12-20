@@ -21,7 +21,7 @@ import (
 func TestPublicWebSinkAdmitsAndReturnsOnlyToItsExactChannel(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 2)
+	world.loop.ingress = make(chan *IngressItem, 2)
 	world.loop.browserUI = make(map[string]func(circulation.Message) error)
 	world.loop.browserPublicUI = make(map[string]browserPublicUIRoute)
 	returned := make(chan []byte, 1)
@@ -137,7 +137,7 @@ func TestPublicWebSinkAdmitsAndReturnsOnlyToItsExactChannel(t *testing.T) {
 func TestPublicWebSinkEnforcesFrameAndConnectionBudgets(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 1)
+	world.loop.ingress = make(chan *IngressItem, 1)
 	next := 0
 	sink, err := NewPublicWebSink(PublicWebSinkOptions{
 		Loop:           world.loop,
@@ -171,7 +171,7 @@ func TestPublicWebSinkEnforcesFrameAndConnectionBudgets(t *testing.T) {
 func TestPublicWebSinkAppliesConfiguredAggregatePrincipalRate(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 2)
+	world.loop.ingress = make(chan *IngressItem, 2)
 	sink, err := NewPublicWebSink(PublicWebSinkOptions{
 		Loop: world.loop, Admit: world.runtime.AdmitPublicWeb,
 		Deliver:       func(string, []byte) error { return nil },
@@ -217,7 +217,7 @@ func TestPublicWebSinkRequiresRootAndRuntimeRegistry(t *testing.T) {
 func BenchmarkPublicWebSinkAdmission(b *testing.B) {
 	world := newRestrictedWorld(b)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 1)
+	world.loop.ingress = make(chan *IngressItem, 1)
 	sink, err := NewPublicWebSink(PublicWebSinkOptions{
 		Loop: world.loop, Admit: world.runtime.AdmitPublicWeb,
 		Deliver:      func(string, []byte) error { return nil },

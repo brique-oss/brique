@@ -28,6 +28,7 @@ class AtelierRealPilot(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await start_real_atelier(self.d)
         self.cid = "real_atelier_representative"
         await self.d.cleanup(self.cid, f"{self.cid}_g2")
@@ -96,6 +97,7 @@ class AtelierRealPressure(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await start_real_atelier(self.d)
         self.cid = "real_atelier_pressure"
         await self.d.cleanup(self.cid, *[f"{self.cid}_g{n}" for n in range(2, 5)])
@@ -169,6 +171,7 @@ class AtelierRealCapacityPilot(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await start_real_atelier(self.d)
         self.cid = "real_atelier_capacity"
         await self.d.cleanup(self.cid)

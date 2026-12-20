@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "document",
+    "file": "document/capacity_input_request.md"
+  },
+  "objective": {
+    "name": "capacity_input_request",
+    "description": "Intention, decisions and contract of the input request and answer Capacities."
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "mime_type": "text/markdown",
+    "source_kind": "local"
+  },
+  "subjective": {}
+}

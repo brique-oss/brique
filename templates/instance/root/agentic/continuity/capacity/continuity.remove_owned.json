@@ -1,0 +1,203 @@
+{
+  "brique": {
+    "cap_name": "continuity.remove_owned",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "continuity",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "continuity.remove_owned",
+    "description": "Remove the four owned Matters of a continuity after its deletion plan has reached the owned-state stage."
+  },
+  "functional": {
+    "#root": {
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "continuity_id": {
+            "type": "string"
+          }
+        }
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#delete_runtime": {
+                "inputs": {
+                  "params": {
+                    "matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Delete the runtime Matter runtime_<id> owned by the continuity.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Delegated capacity: matter.delete."
+                  ],
+                  "morphing": "The continuity runtime Matter becomes absent."
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/matter.delete",
+                    "as": "runtime_deleted",
+                    "to_type": "matter",
+                    "with": {
+                      "matter_id": "$input.matter_id"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "#delete_mailbox": {
+                "inputs": {
+                  "params": {
+                    "matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Delete the mailbox Matter mailbox_<id> owned by the continuity.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Delegated capacity: matter.delete."
+                  ],
+                  "morphing": "The continuity mailbox Matter becomes absent."
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/matter.delete",
+                    "as": "mailbox_deleted",
+                    "to_type": "matter",
+                    "with": {
+                      "matter_id": "$input.matter_id"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "#delete_journal": {
+                "inputs": {
+                  "params": {
+                    "matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/matter.delete",
+                    "as": "journal_deleted",
+                    "to_type": "matter",
+                    "with": {
+                      "matter_id": "$input.matter_id"
+                    }
+                  }
+                },
+                "role": "Delete the journal Matter journal_<id> owned by the continuity.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Delegated capacity: matter.delete."
+                  ],
+                  "morphing": "The continuity journal Matter becomes absent."
+                }
+              }
+            },
+            {
+              "#delete_continuity": {
+                "inputs": {
+                  "params": {
+                    "matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Delete the continuity header Matter continuity_<id> itself after owned operational state and external references have been handled.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Delegated capacity: matter.delete."
+                  ],
+                  "morphing": "The target continuity header Matter becomes absent."
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/matter.delete",
+                    "as": "continuity_deleted",
+                    "to_type": "matter",
+                    "with": {
+                      "matter_id": "$input.matter_id"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "role": "Remove the four owned Matters of a continuity after its deletion plan has reached the owned-state stage.",
+      "transformation_contract": {
+        "invariants": [
+          "Physical deletion of each Matter is delegated to matter.delete.",
+          "Deletion of one owned Matter does not imply deletion of unrelated Matters.",
+          "No external history is deleted.",
+          "The Matters to delete are runtime_<id>, mailbox_<id>, journal_<id>, and continuity_<id> (header), derived from continuity_id, in that order.",
+          "Only continuity.delete may invoke this stage, after it has verified the target identity and established its deletion plan.",
+          "Each step treats an already absent or already cleaned target as an idempotent success when the remaining state is consistent; the absence of the continuity header Matter marks completion; a continuity header present without its mailbox, runtime or journal is a detectable partial deletion completed by re-running the deletion.",
+          "Deleting the runtime before the mailbox and the continuity prevents any new activation, since pilot.activate and mailbox.send fail on a missing runtime."
+        ],
+        "morphing": "A relation-clean target continuity bundle becomes absent from Brique persistent Matter state.",
+        "notes": [
+          "matter.delete takes only matter_id; the four invocations use the Matter IDs derived by #derive_matter_ids."
+        ],
+        "failure": [
+          "An invocation from outside continuity.delete is refused before any mutation."
+        ]
+      },
+      "effects": {
+        "continuity": "Deletes the target continuity header Matter.",
+        "mailbox": "Deletes the mailbox Matter owned by the target continuity.",
+        "runtime": "Deletes the runtime Matter owned by the target continuity.",
+        "journal": "Deletes the journal Matter of the continuity."
+      }
+    }
+  },
+  "subjective": {}
+}

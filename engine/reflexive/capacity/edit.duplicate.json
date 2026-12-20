@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "edit.duplicate",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_edit.go",
+    "file": "engine/reflexive/reflexive_edit_create.go",
     "function": "capEditDuplicate"
   },
   "objective": {
@@ -35,9 +35,13 @@
       "transformation_contract": {
         "morphing": "A batch of local duplication requests becomes a per-item duplication result set, with successful items producing new local copies of the requested Brique elements.",
         "invariants": [
-          "edit.duplicate is batch-oriented and returns one result entry per parsed item.",
+          "Once params.items is valid the response is ok and result holds one entry per object item, in order (an entry that is not an object is skipped): { ok, type, source_name, target_name, destination_ctx_id when given, and error { code, message, details.reason } when ok is false }. A batch can succeed partially; callers read each entry.",
+          "Supported types are context, capacity, schema and document. matter and structure are refused (code refused, reason unsupported_item_type) because MatterLoop owns them; any other type is invalid (reason unsupported_item_type).",
+          "Structural edits (edit.create, edit.delete, edit.duplicate) of one Context never overlap; edit.patch_meaning waits for them and serializes edits of the same descriptor.",
+          "Every successful item notifies the Context's projection (meaning index and editors) once the batch is done.",
           "Duplication is a pure copy primitive in v1 and refuses any patch payload in the same item.",
           "Context duplication copies the whole child context tree while filtering out .git paths.",
+          "A new context name (created, or the target_name of a context duplicate) must start with a lowercase letter and use at most 64 lowercase letters, digits, '.', '_' or '-' (the identifier the security layer accepts for a context segment); otherwise the item fails with reason invalid_name. Existing contexts are not re-checked.",
           "Descriptor duplication preserves source key order; target-local document adjustments retain existing key positions and append only missing keys.",
           "When duplicating within the same context (no destination_ctx_id, or destination_ctx_id equal to the addressed context), source_name and target_name must differ.",
           "When duplicating to a different context, source_name and target_name may be identical, since the destination context is a distinct namespace."
@@ -47,8 +51,9 @@
           "Document duplication preserves local content semantics by copying the local file and rewriting brique.file deterministically for the target name."
         ],
         "failure": [
-          "The capacity fails when params.items is missing or cannot be parsed into a valid edit batch.",
-          "Individual items return errors when the type is unsupported, names are missing, source_name and target_name are equal within the same context, destination_ctx_id cannot be resolved, the source cannot be read, the target already exists, or copying cannot complete."
+          "code invalid, reason \"missing params\": params is missing.",
+          "code invalid, reason \"invalid params\": params.items is missing, not an array or empty.",
+          "Item errors: missing_name, invalid_name, same_name, patch_not_supported, missing_extension, invalid_json, invalid_doc_path, resolve_failed (invalid); scope_violation (refused); source_not_found or destination_not_found (not_found); source_read_failed (not_found or read_fail: the source descriptor is absent or unreadable); exists or doc_exists (conflict); copy_failed, doc_copy_failed, write_failed or parent_update_failed (internal)."
         ],
         "notes": [
           "Matter and structure duplication is refused here because those element kinds are owned by MatterLoop.",

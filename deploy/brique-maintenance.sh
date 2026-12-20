@@ -8,6 +8,14 @@ record() {
     host_launcher record "$BRIQUE_DEPLOY_DIR" "$1" "$2"
 }
 
+# apply_retention removes what the deployment no longer needs (deployment.json "retention"): older backups,
+# publications and images. The operation before it has succeeded, so a refusal is only reported.
+apply_retention() {
+    host_launcher retention "$BRIQUE_DEPLOY_DIR" "${BRIQUE_BACKUP_DIR:-$BRIQUE_DEPLOY_DIR/backups}" >&2 ||
+        printf '%s
+' 'Retention was not applied; the operation itself succeeded.' >&2
+}
+
 load_installed_image() {
     image_file="${BRIQUE_DEPLOY_DIR:-}/launcher/image-reference"
     if [ -n "${BRIQUE_DEPLOY_DIR:-}" ] && [ -f "$image_file" ]; then
@@ -99,6 +107,7 @@ backup_create() (
         record backup ready
     fi
     record backup complete
+    apply_retention
 )
 
 backup_restore() (
@@ -110,8 +119,26 @@ backup_restore() (
     record restore complete
 )
 
+# prepare_network gives the brique container about to be recreated the network it joins (compose.tls.yaml): the
+# network service when the recipes in place declare it, nothing otherwise. Recipes that do not declare it (a return
+# to tooling from before it) publish port 443 on brique itself, so a network container left by newer recipes is
+# removed first. The brique container is stopped at this point.
+prepare_network() {
+    [ -n "${BRIQUE_BIND_IP:-}" ] || return 0
+    if compose config --services | grep -qx network; then
+        compose up -d --no-build --pull never --no-recreate network
+    else
+        holder=$(docker ps -aq --filter "label=com.docker.compose.project=$BRIQUE_PROJECT" \
+            --filter "label=com.docker.compose.service=network")
+        if [ -n "$holder" ]; then
+            docker rm -f $holder >/dev/null
+        fi
+    fi
+}
+
 boot_transition() {
     load_installed_image &&
+        prepare_network &&
         compose up -d --force-recreate --no-deps --no-build --pull never brique &&
         wait_for_launcher &&
         control start >/dev/null || return 1
@@ -129,18 +156,42 @@ finish_transition() {
     fi
 }
 
+# restore_previous_tooling puts back the tooling an Update replaced (review F-09), which the Launcher kept in
+# .tooling-previous before it wrote the new one: the scripts and recipes of deploy/ and the proxy configuration, and
+# with "all" the maintenance launcher too, after which the copy is forgotten. Each file is replaced by a rename, so a
+# script that runs keeps reading the version it started with. Without a copy there is nothing to do.
+restore_previous_tooling() {
+    previous_tooling="$BRIQUE_DEPLOY_DIR/.tooling-previous"
+    [ -d "$previous_tooling" ] || return 0
+    for kept in "$previous_tooling"/deploy/* "$previous_tooling"/proxy/Caddyfile "$previous_tooling"/host/brique-launcher; do
+        [ -f "$kept" ] || continue
+        destination="$BRIQUE_DEPLOY_DIR/${kept#"$previous_tooling"/}"
+        if [ "$destination" = "$BRIQUE_DEPLOY_DIR/host/brique-launcher" ] && [ "${1:-}" != all ]; then
+            continue
+        fi
+        cp -p -- "$kept" "$destination.restore" && mv -f -- "$destination.restore" "$destination" || return 1
+    done
+    if [ "${1:-}" = all ]; then
+        rm -rf -- "$previous_tooling"
+    fi
+}
+
 runtime_recover() {
     record runtime-recover begin
     detach_proxy
     compose stop brique
     recover_state=$(host_launcher runtime recover "$BRIQUE_DEPLOY_DIR")
     record runtime-recover selected
+    # The previous image comes back with the recipes and proxy configuration it was installed with; the maintenance
+    # launcher that staged the transition finishes it, then the previous one is put back too.
+    restore_previous_tooling
     if ! boot_transition "$recover_state"; then
         compose stop brique || true
         record runtime-recover failed
         return 1
     fi
-    finish_transition runtime-recover "$recover_state"
+    finish_transition runtime-recover "$recover_state" || return 1
+    restore_previous_tooling all
 }
 
 runtime_switch() (
@@ -181,5 +232,8 @@ runtime_switch() (
         printf '%s\n' 'Candidate runtime failed verification. The previous image is selected.' >&2
         return 1
     fi
-    finish_transition runtime-switch "$was_running"
+    finish_transition runtime-switch "$was_running" || return 1
+    # The new tooling is the one of the running image: the copy of the previous one is no longer needed.
+    rm -rf -- "$BRIQUE_DEPLOY_DIR/.tooling-previous"
+    apply_retention
 )

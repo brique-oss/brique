@@ -167,8 +167,8 @@ func dumpLines(lines []map[string]any) (string, error) {
 	return out.String(), nil
 }
 
-// guardedWritePause is the pause after a lost race, attempt number attempt (0 for the first): random up to a bound that doubles up to a cap.
-func guardedWritePause(attempt int, random float64, baseMs, capMs int) time.Duration {
+// GuardedWritePause is the pause after a lost race, attempt number attempt (0 for the first): random up to a bound that doubles up to a cap.
+func GuardedWritePause(attempt int, random float64, baseMs, capMs int) time.Duration {
 	bound := math.Min(float64(capMs), float64(baseMs)*math.Pow(2, float64(min(attempt, 30))))
 	return time.Duration(random * bound * float64(time.Millisecond))
 }
@@ -194,7 +194,15 @@ func (p *Params) Store(context string) *MatterClient {
 
 func newMatterClient(call func(cap string, params map[string]any, context string) (map[string]any, error), context string) *MatterClient {
 	timeout := time.Duration(settingInt("BRIQUE_LEASE_TIMEOUT_MS")) * time.Millisecond
-	return &MatterClient{call: call, context: context, http: &http.Client{Timeout: timeout}}
+	return &MatterClient{call: call, context: context, http: leaseHTTPClient(timeout)}
+}
+
+// leaseHTTPClient reaches the engine for a Matter lease. A lease URL carries a one-shot token: it goes straight to the
+// engine, never through a proxy of the environment, whatever the engine's address (Wrapper.md section 14.1, vector V13).
+func leaseHTTPClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Timeout: timeout, Transport: transport}
 }
 
 func (c *MatterClient) where(context []string) string {
@@ -493,32 +501,50 @@ func (c *MatterClient) AppendLines(matterID string, lines []map[string]any, expe
 // errors.Is(err, ErrConcurrencyExhausted) recognizes it.
 var ErrConcurrencyExhausted = errors.New("revision conflicts exhausted the attempts")
 
+// RetryOnConflict reruns step when it reports a revision conflict. The boolean
+// return is false when all attempts conflicted. Other errors leave immediately.
+func RetryOnConflict[T any](attempts int, step func() (T, bool, error), pause func(int)) (T, bool, error) {
+	for attempt := 0; attempt < max(1, attempts); attempt++ {
+		value, done, err := step()
+		if err != nil || done {
+			return value, done, err
+		}
+		pause(attempt)
+	}
+	var zero T
+	return zero, false, nil
+}
+
 // Update reads, recomputes and writes guarded by expected_revision, and starts again after a short random pause when another writer got there
 // first. compute gets the content and returns the new content (nil when there is nothing to write: the update is already done) and a result.
 // It returns the result, or an error that wraps ErrConcurrencyExhausted after BRIQUE_CAS_ATTEMPTS lost races. Run it inside Params.Critical
 // when the writers of this process should take turns instead of racing.
 func (c *MatterClient) Update(matterID string, compute func(content map[string]any) (map[string]any, any, error)) (any, error) {
 	attempts := settingInt("BRIQUE_CAS_ATTEMPTS")
-	for attempt := 0; attempt < attempts; attempt++ {
+	result, done, err := RetryOnConflict(attempts, func() (any, bool, error) {
 		view, err := c.Read(matterID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		next, result, err := compute(view.Content)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if next == nil {
-			return result, nil
+			return result, true, nil
 		}
-		if _, err = c.Write(matterID, next, &view.Revision); err != nil {
+		if _, err := c.Write(matterID, next, &view.Revision); err != nil {
 			if IsRevisionMismatch(err) {
-				time.Sleep(guardedWritePause(attempt, rand.Float64(), settingInt("BRIQUE_CAS_PAUSE_BASE_MS"), settingInt("BRIQUE_CAS_PAUSE_CAP_MS")))
-				continue
+				return nil, false, nil
 			}
-			return nil, err
+			return nil, false, err
 		}
-		return result, nil
+		return result, true, nil
+	}, func(attempt int) {
+		time.Sleep(GuardedWritePause(attempt, rand.Float64(), settingInt("BRIQUE_CAS_PAUSE_BASE_MS"), settingInt("BRIQUE_CAS_PAUSE_CAP_MS")))
+	})
+	if err != nil || done {
+		return result, err
 	}
 	return nil, &CallError{Code: "conflict", Message: fmt.Sprintf("revision conflicts on %s exhausted %d attempts", matterID, attempts),
 		Details: map[string]any{"reason": "concurrency_failure", "what": matterID, "attempts": attempts}}

@@ -35,6 +35,9 @@ export type { UIRuntimeIdentityConfig } from "./ui/UIRuntimeIdentity.js";
 export { SubscriptionRegistry } from "./flow/SubscriptionRegistry.js";
 export type { SubscriptionCallback } from "./flow/SubscriptionRegistry.js";
 export { FlowRegistry } from "./flow/FlowRegistry.js";
+export { SUCCESS_STATUSES, FAILURE_STATUSES, TERMINAL_STATUSES, isSuccessStatus, isFailureStatus } from "./flow/responseStatus.js";
+export { awaitResponse } from "./core/awaitResponse.js";
+export type { AwaitResponseOptions } from "./core/awaitResponse.js";
 export type {
   Flow,
   FlowSnapshot,

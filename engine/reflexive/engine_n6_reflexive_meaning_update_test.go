@@ -280,6 +280,8 @@ func TestEngine_N6_REF_33_MeaningUpdateErrorBranches(t *testing.T) {
 //  3. call meaning.update(elements=[...])
 //  4. assert affected_vocab_paths in response contains the new key path
 //  5. assert vocabulary.query exposes the new path
+//
+//brique:covers meaning.update | Successful updates refresh participating projection rows
 func TestEngine_N6_REF_34_MeaningUpdateAffectsVocabulary(t *testing.T) {
 	h := newEngineN6Harness(t)
 
@@ -400,6 +402,8 @@ func TestEngine_N6_REF_35_MeaningUpdateBatchPartialInvalid(t *testing.T) {
 //  1. rebuild full (baseline)
 //  2. rebuild meaning-only  → meaning.query still works
 //  3. rebuild vocabulary-only → vocabulary.query still works
+//
+//brique:covers meaning.rebuild | Successful execution may rebuild meaning rows, vocabulary rows, or both
 func TestEngine_N6_REF_36_MeaningRebuildModes(t *testing.T) {
 	t.Run("meaning_only", func(t *testing.T) {
 		h := newEngineN6Harness(t)

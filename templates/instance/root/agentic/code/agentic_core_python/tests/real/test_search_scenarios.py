@@ -1,6 +1,6 @@
 """Search scenario (R-SEARCH): a Capacity pilot whose prompt aggregates the prompt Matter /root/agentic/prompt/brique_search.
 
-The pilot is the Capacity /root/agentic/test/search_pilot: a plan with one pilot.infer per round, whose prompt is a task text written in
+The pilot is the Capacity /root/atelier/validation_agentic/scenarios/search_pilot: a plan with one pilot.infer per round, whose prompt is a task text written in
 the plan followed by the Matter brique_search (prompt_matters). The plan's answer is a pilot_output: the model asks for queries of
 the engine (intentions and a wait_group), pilot.activate sends them, waits, and invokes the plan again with the answers in the
 history, until the model reports a JSON array of {kind, context, name, why}. Run with BRIQUE_REAL_LLM=1; a few inferences.
@@ -31,6 +31,7 @@ class SearchScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         self.ids = []
 
     async def asyncTearDown(self):

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .ids import CONTEXT, MatterIds, now
+from .schemas import schema_reference
 
 # schema constraining the content (substance) of each kind of Matter
 DATA_SCHEMA = {
@@ -13,7 +14,7 @@ DATA_SCHEMA = {
     "pilot_definition": "pilot_definition_data",
     "reading": "reading_data",
 }
-SCHEMA_REF = {kind: f"{CONTEXT}/schema/{name}" for kind, name in DATA_SCHEMA.items()}
+SCHEMA_REF = {kind: schema_reference(name) for kind, name in DATA_SCHEMA.items()}
 
 
 def matter_descriptor(kind: str, name: str, description: str) -> Dict[str, Any]:
@@ -66,18 +67,6 @@ def find_entry(entries: List[Dict[str, Any]], message_id: str) -> Optional[Dict[
         if entry.get("message_id") == message_id:
             return entry
     return None
-
-
-def find_message(messages: List[Dict[str, Any]], message_id: str) -> Optional[Dict[str, Any]]:
-    for message in messages:
-        if message.get("id") == message_id:
-            return message
-    return None
-
-
-def next_seq(messages: List[Dict[str, Any]]) -> int:
-    """seq derives exclusively from continuity.messages: 1 when empty, otherwise max(seq) + 1."""
-    return 1 if not messages else max(int(m.get("seq", 0)) for m in messages) + 1
 
 
 def structure_reference(matter_id: str) -> Dict[str, Any]:

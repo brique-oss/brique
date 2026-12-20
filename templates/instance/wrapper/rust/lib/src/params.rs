@@ -11,15 +11,15 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value};
 
 use crate::scheduler::Lease;
-use crate::transit::{is_transit_ref, matter_entries, CallScope, TransitError, TransitValue};
+use crate::transit::{is_transit_ref, CallScope, TransitError, TransitValue};
 use crate::{
-    Address, Arg, Args, CriticalSection, Error, Intention, Keepalive, MatterRef, Outbound, OutboundParams, Runtime, YieldGuard,
+    Address, Args, CriticalSection, Error, Intention, Keepalive, MatterRef, Outbound, OutboundParams, Runtime, YieldGuard,
 };
 
 /// The options of [`Params::call_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallOptions {
-    /// The inactivity budget of the wait: each `running` received renews it.
+    /// The silence budget of the wait (`BRIQUE_CALL_SILENCE_MS` by default): each `running` received renews it.
     pub timeout: std::time::Duration,
     /// Attempts in all when the callee is busy; 0 for `BRIQUE_BUSY_ATTEMPTS`.
     pub busy_attempts: u32,
@@ -27,7 +27,7 @@ pub struct CallOptions {
 
 impl Default for CallOptions {
     fn default() -> Self {
-        CallOptions { timeout: std::time::Duration::from_secs(30), busy_attempts: 0 }
+        CallOptions { timeout: crate::duration::call_silence(), busy_attempts: 0 }
     }
 }
 
@@ -42,6 +42,8 @@ pub struct Params {
     lease: Option<Arc<Lease>>,
     resolved: Mutex<HashMap<String, TransitValue>>,
     consumed: Mutex<HashSet<String>>,
+    /// The capacity call these parameters belong to; `None` for the result of a call.
+    call: Option<Arc<crate::duration::CallState>>,
 }
 
 impl Params {
@@ -60,7 +62,13 @@ impl Params {
             lease,
             resolved: Mutex::new(HashMap::new()),
             consumed: Mutex::new(HashSet::new()),
+            call: None,
         }
+    }
+
+    pub(crate) fn with_call(mut self, call: Arc<crate::duration::CallState>) -> Params {
+        self.call = Some(call);
+        self
     }
 
     fn scope(&self) -> CallScope {
@@ -228,60 +236,22 @@ impl Params {
 
     /// `call` with its own inactivity budget and number of attempts when the callee is busy.
     pub fn call_with(&self, target: &Address, args: impl Into<Args>, options: CallOptions) -> Result<Params, Error> {
-        let transit = self.runtime.transit()?;
-        let scope = self.scope();
-        let mut emitted = Map::new();
-        let mut posted = Vec::new();
-        let mut matters = Vec::new();
-        let release = |posted: &[Value]| transit.release_all(&self.runtime, posted, &scope);
-        for (name, arg) in args.into().0 {
-            let value = match arg {
-                Arg::Matter(reference) => {
-                    matters.extend(matter_entries(&name, std::slice::from_ref(&reference)).inspect_err(|_| release(&posted))?);
-                    continue;
-                }
-                Arg::Matters(references) => {
-                    matters.extend(matter_entries(&name, &references).inspect_err(|_| release(&posted))?);
-                    continue;
-                }
-                Arg::Value(value) => TransitValue::Json(value),
-                Arg::Bytes(bytes) => TransitValue::Bytes(bytes),
-            };
-            let given_ref = matches!(&value, TransitValue::Json(json) if is_transit_ref(json));
-            let out = transit.emit(&self.runtime, value, target, &scope).inspect_err(|_| release(&posted))?;
-            if !given_ref && is_transit_ref(&out) {
-                posted.push(out.clone());
-            } else if let Value::Array(items) = &out {
-                posted.extend(items.iter().filter(|item| is_transit_ref(item)).cloned());
-            }
-            emitted.insert(name, out);
-        }
-        let (from, correlation) = scope.origin(&self.runtime);
-        let answer = self.outbound().emit_and_wait(OutboundParams {
-            to_context: target.context.clone(),
-            to_cap: target.cap.clone(),
-            to_type: target.r#type.clone(),
-            from_context: from.context,
-            from_cap: from.cap,
-            params: emitted,
-            matters,
-            correlation,
-            timeout: options.timeout,
-            busy_attempts: options.busy_attempts,
-            ..OutboundParams::default()
-        });
-        match answer {
-            Ok(payload) => {
-                Ok(Params::new(payload, self.runtime.clone(), self.origin.clone(), self.delegation.clone(), self.lease.clone()))
-            }
-            Err(err) => {
-                // not found, refused, failed, or not even sent: released; after a timeout the callee may still take it
-                if err.downcast_ref::<crate::Timeout>().is_none() {
-                    release(&posted);
-                }
-                Err(err)
-            }
-        }
+        let (from, correlation) = self.scope().origin(&self.runtime);
+        self.outbound().emit_with_transit(
+            OutboundParams {
+                to_context: target.context.clone(),
+                to_cap: target.cap.clone(),
+                to_type: target.r#type.clone(),
+                from_context: from.context,
+                from_cap: from.cap,
+                correlation,
+                timeout: options.timeout,
+                busy_attempts: options.busy_attempts,
+                await_response: true,
+                ..OutboundParams::default()
+            },
+            args,
+        )
     }
 
     /// The client of the Matters of `context` ("" for the context of the capacity being served): its calls are children of
@@ -337,6 +307,9 @@ impl Params {
 
     /// Sends one `running` response for this call: its caller keeps waiting and renews its inactivity budget.
     pub fn notify_running(&self) -> Result<(), Error> {
+        if self.call.as_ref().is_some_and(|call| call.over()) {
+            return Ok(()); // the call is over (its maximum duration was reached): nothing may follow its final answer
+        }
         crate::router::send_running(&self.runtime, &self.origin, &self.delegation)
     }
 
@@ -344,8 +317,14 @@ impl Params {
     /// automatic: ask for it where the work may last, never around code that could be stuck.
     pub fn keepalive(&self) -> Keepalive {
         let (runtime, origin, delegation) = (self.runtime.clone(), self.origin.clone(), self.delegation.clone());
+        let call = self.call.clone();
         crate::running::keepalive(
-            move || crate::router::send_running(&runtime, &origin, &delegation),
+            move || {
+                if call.as_ref().is_some_and(|call| call.over()) {
+                    return Ok(());
+                }
+                crate::router::send_running(&runtime, &origin, &delegation)
+            },
             crate::running::heartbeat_period(),
         )
     }

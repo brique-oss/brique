@@ -19,7 +19,7 @@ func panicIntention(id, capName string) circulation.Message {
 // and leaves the loop serving requests with its handler slot released.
 func TestMatterHandlerPanicAnswersInternalError(t *testing.T) {
 	l, commCh, _ := newMatterLoopHarness(t)
-	l.caps["test.panic"] = func(*MatterLoop, circulation.Message) { panic("boom") }
+	l.testCapTable()["test.panic"] = func(*MatterLoop, circulation.Message) { panic("boom") }
 
 	l.handleInboxMessage(panicIntention("mp-1", "test.panic"))
 	resp := recvMatterLoopMsg(t, commCh, "panic answer").Response
@@ -38,7 +38,7 @@ func TestMatterHandlerPanicAnswersInternalError(t *testing.T) {
 
 	l.handleInboxMessage(panicIntention("mp-2", "no.such.capacity"))
 	next := recvMatterLoopMsg(t, commCh, "answer after the panic").Response
-	if next.IntentionID != "mp-2" || next.Error == nil || next.Error.Code != circulation.ValueCodeInvalid {
+	if next.IntentionID != "mp-2" || next.Error == nil || next.Error.Code != circulation.ValueCodeNotFound {
 		t.Fatalf("unexpected answer after the panic: %#v", next)
 	}
 	if got := len(l.handlerSlots); got != 0 {

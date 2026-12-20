@@ -70,7 +70,7 @@ func TestWebSocketWrapperConnectionIsBoundToFramesAndRotatesOnReconnect(t *testi
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	ingress := make(chan InterfaceIngressItem, 4)
+	ingress := make(chan *InterfaceIngressItem, 4)
 	disconnected := make(chan WrapperConnection, 4)
 	routeHandle, err := listener.Register(WebSocketRoute{
 		Path: "/wrapper", Owner: "/root/worker", IfaceName: "worker", Endpoint: "wrapper", Ingress: ingress,

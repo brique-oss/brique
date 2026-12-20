@@ -35,7 +35,7 @@ class S41HardKillWhileWaiting(Scenario):
             {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("recovered")}},
             {"when": {"continuity": cid, "stimulus": "none"},
              "then": {"output": {"wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "s_{{call}}"}]},
-                                 "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/agentic/test/test.slow",
+                                 "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow",
                                                  "parameters": {"gate": "gHardKill", "value": "x"}, "await_response": True}]}}},
         ])
         await d.create(cid)
@@ -181,7 +181,7 @@ class S44HardKillAnswersExactlyOnce(BurstRounds):
 
     The run writes the answer of a message, then acknowledges the message. Killed between the two, the dead run leaves the message claimed with its
     answer already written. The messages of the pilot now carry the message they answer, and the last one of a chain ends it (ends_chain): the takeover
-    reads that proof and acknowledges the message instead of presenting it again (document/capacity_pilot_activate.md, "Exactly one response per
+    reads that proof and acknowledges the message instead of presenting it again (/root/agentic/runtime/document/capacity_pilot_activate, "Exactly one response per
     message"). This scenario kills the wrapper at random moments of a burst; the window is narrow, so it hits it only some of the time. Its deterministic
     form is the contract test test_a_takeover_does_not_answer_again_a_message_whose_chain_already_ended (test_pilot_activate.py).
     """

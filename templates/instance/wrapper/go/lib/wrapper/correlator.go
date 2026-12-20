@@ -30,6 +30,9 @@ type pendingEntry struct {
 type AwaitCorrelator struct {
 	mu      sync.Mutex
 	pending map[string]*pendingEntry
+	// closed is the reason of CancelAll: once the waits were cancelled, a new wait could never be answered and
+	// fails at once (as in the Python, Rust and C++ libraries).
+	closed string
 }
 
 func NewAwaitCorrelator() *AwaitCorrelator {
@@ -40,6 +43,10 @@ func NewAwaitCorrelator() *AwaitCorrelator {
 func (c *AwaitCorrelator) Register(intentionID string) (<-chan *ResponseMsg, error) {
 	ch := make(chan *ResponseMsg, 1)
 	c.mu.Lock()
+	if c.closed != "" {
+		c.mu.Unlock()
+		return nil, &CallError{Code: "cancelled", Message: "wrapper shutdown: " + c.closed}
+	}
 	if _, exists := c.pending[intentionID]; exists {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("duplicate pending intention id %q", intentionID)
@@ -82,6 +89,9 @@ func (c *AwaitCorrelator) Unregister(intentionID string) {
 // CancelAll fails all pending entries with reason — called on shutdown.
 func (c *AwaitCorrelator) CancelAll(reason string) {
 	c.mu.Lock()
+	if c.closed == "" {
+		c.closed = reason
+	}
 	pending := c.pending
 	c.pending = make(map[string]*pendingEntry)
 	c.mu.Unlock()

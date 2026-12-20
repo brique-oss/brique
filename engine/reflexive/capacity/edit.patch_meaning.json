@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "edit.patch_meaning",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_edit.go",
+    "file": "engine/reflexive/reflexive_edit_meaning.go",
     "function": "capEditPatchMeaning"
   },
   "objective": {
@@ -35,8 +35,10 @@
       "transformation_contract": {
         "morphing": "A batch of meaning patch requests becomes a per-item patch result set, with each successful item materializing a new local meaning descriptor state.",
         "invariants": [
-          "edit.patch_meaning is batch-oriented and returns one result entry per parsed item.",
-          "Only supported local edit types can be patched; matter and structure items are explicitly refused because they are owned by MatterLoop.",
+          "Once params.items is valid the response is ok and result holds one entry per object item, in order (an entry that is not an object is skipped): { ok, type, name, and error { code, message, details.reason } when ok is false }. A batch can succeed partially; callers read each entry.",
+          "Supported types are context, capacity, schema and document. matter and structure are refused (code refused, reason unsupported_type) because MatterLoop owns them; any other type is invalid (reason unsupported_type).",
+          "Structural edits (edit.create, edit.delete, edit.duplicate) of one Context never overlap; edit.patch_meaning waits for them and serializes edits of the same descriptor.",
+          "Every successful item notifies the Context's projection (meaning index and editors) once the batch is done.",
           "Each successful item replaces only the provided top-level sections and/or applies semantic_patch operations atomically before re-validating meaning invariants.",
           "semantic_patch supports ordered set, add, remove, delete, insert, and test operations with object-key and array-index path segments.",
           "A failed semantic operation leaves the descriptor unchanged, and concurrent edits of the same descriptor are serialized across the complete read-modify-write cycle.",
@@ -48,8 +50,9 @@
           "Mixed batches can succeed partially because invalid or refused items are returned as item-level errors in the same result array."
         ],
         "failure": [
-          "The capacity fails when params.items is missing or cannot be parsed into a valid edit batch.",
-          "Individual items return errors when the target is unsupported, missing, outside scope, invalid JSON, fails invariants, or cannot be written atomically."
+          "code invalid, reason \"missing params\": params is missing.",
+          "code invalid, reason \"invalid params\": params.items is missing, not an array or empty.",
+          "Item errors: missing_name, invalid_payload, invalid_json, resolve_failed (invalid); invariants_failed (invalid: the patched descriptor breaks the meaning invariants of its type, nothing is written); scope_violation (refused); not_found or read_failed (the descriptor is absent or unreadable); write_failed (internal: nothing is replaced)."
         ],
         "notes": [
           "Patch semantics remain section replacement semantics for patch/patch_json. semantic_patch.operations is the canonical precise mutation form; legacy add/remove remains compatible.",

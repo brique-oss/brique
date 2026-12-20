@@ -54,15 +54,22 @@ pub fn operations(status: &Value, resolution: &Value) -> Value {
         {"op": "set", "path": ["objective", "requirement", "resolution"], "value": resolution}])
 }
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:capacity name="requirement.resolve">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate -------------------------------------------------------------------------------------------------
+    // <brique:section id="#validate">
     let reference = memory::check_ref(params.get("requirement").unwrap_or(&Value::Null), &["document"], "requirement")?;
     let status = params.get("status").cloned().unwrap_or(Value::Null);
     let resolution = requirement::check_resolution(&status, params.get("resolution").unwrap_or(&Value::Null))?;
     let (ctx_id, name) = (py::str_of(&reference["ctx_id"]), py::str_of(&reference["name"]));
     // --- #current: a terminal Requirement is answered without any write ---------------------------------------------
+    // <brique:section id="#current">
     let mut resolved = !settled(&current(port, &ctx_id, &name)?, &status, &resolution, &ctx_id, &name)?;
     // --- #patch: status and resolution in one conditional item ----------------------------------------------------------
+    // <brique:section id="#patch">
     if resolved {
         let patched = requirement::item(&requirement::reflexive(port, &ctx_id, "edit.patch_meaning", &json!({"items": [{
             "type": "document", "name": name, "semantic_patch": {"operations": operations(&status, &resolution)}}]}))?);
@@ -78,7 +85,10 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
     }
     // --- #publish ----------------------------------------------------------------------------------------------------
-    let indexed = requirement::discoverable(port, &ctx_id, &name, "objective.requirement.status", &py::str_of(&status), "requirement_resolve")?;
+    // <brique:section id="#publish">
+    let indexed = requirement::discoverable(port, &ctx_id, &name, "objective.requirement.status", &py::str_of(&status))?;
     // --- #confirm ----------------------------------------------------------------------------------------------------
+    // <brique:section id="#confirm">
     Ok(obj(json!({"requirement": reference, "status": status, "resolved": resolved, "indexed": indexed})))
 }
+// </brique:capacity>

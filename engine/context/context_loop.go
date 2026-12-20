@@ -24,6 +24,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
@@ -55,6 +56,8 @@ type ContextLoop struct {
 
 	families           map[shared.FamilyName]junction.FamilyLoop
 	matterHTTP         *matterpkg.HTTPSubstanceGetter
+	matterMaintenance  *matterpkg.MatterMaintenance
+	ownsMaintenance    bool
 	matterPublicOrigin string
 
 	Children []string
@@ -144,11 +147,11 @@ type webSocketListenerCloser interface {
 // - Child creation failures do not roll back already created children or initialized families.
 
 func NewContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry) (*ContextLoop, error) {
-	return newContextLoop(contextDir, contextId, ctxCommReg, nil, "")
+	return newContextLoop(contextDir, contextId, ctxCommReg, nil, nil, "")
 }
 
 func NewDeployedRoot(contextDir string, ctxCommReg junction.ContextCommInRegistry, matterPublicOrigin string) (*ContextLoop, error) {
-	root, err := newContextLoop(contextDir, shared.RootContextID, ctxCommReg, nil, matterPublicOrigin)
+	root, err := newContextLoop(contextDir, shared.RootContextID, ctxCommReg, nil, nil, matterPublicOrigin)
 	if err == nil && matterPublicOrigin != "" && root.matterHTTP.BaseURL() != matterPublicOrigin {
 		root.Stop()
 		return nil, errors.New("deployment Matter listener did not start")
@@ -156,7 +159,7 @@ func NewDeployedRoot(contextDir string, ctxCommReg junction.ContextCommInRegistr
 	return root, err
 }
 
-func newContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry, sharedMatterHTTP *matterpkg.HTTPSubstanceGetter, matterPublicOrigin string) (*ContextLoop, error) {
+func newContextLoop(contextDir string, contextId string, ctxCommReg junction.ContextCommInRegistry, sharedMatterHTTP *matterpkg.HTTPSubstanceGetter, maintenance *matterpkg.MatterMaintenance, matterPublicOrigin string) (*ContextLoop, error) {
 	c := &ContextLoop{
 		dir:                contextDir,
 		frame:              junction.ContextRegistry{CtxCommReg: ctxCommReg},
@@ -167,6 +170,7 @@ func newContextLoop(contextDir string, contextId string, ctxCommReg junction.Con
 		childLoops:         make(map[string]*ContextLoop),
 		done:               make(chan struct{}),
 		matterHTTP:         sharedMatterHTTP,
+		matterMaintenance:  maintenance,
 		matterPublicOrigin: matterPublicOrigin,
 	}
 
@@ -309,7 +313,7 @@ func (c *ContextLoop) createChildrenFromDescriptor(parentContextDir string, pare
 				c.tracePanic(text)
 				errs[i] = "internal error on child " + parentContextId + "/" + childName
 			})
-			child, err := newContextLoop(filepath.Join(parentContextDir, childName), parentContextId+"/"+childName, ctxCommReg, c.matterHTTP, "")
+			child, err := newContextLoop(filepath.Join(parentContextDir, childName), parentContextId+"/"+childName, ctxCommReg, c.matterHTTP, c.matterMaintenance, "")
 			if err != nil {
 				errs[i] = err.Error() + " on child " + parentContextId + "/" + childName
 				return
@@ -657,12 +661,15 @@ func (c *ContextLoop) Stop() {
 	}
 	stopWG.Wait()
 
-	// Stop families.
-	for _, fam := range c.families {
-		if fam == nil {
-			continue
+	// Stop families in a fixed order: Execution first (its wrappers have the longest stop), Comm last (the others
+	// still answer through it while they stop).
+	for _, name := range familyStopOrder(c.families) {
+		if fam := c.families[name]; fam != nil {
+			fam.Stop()
 		}
-		fam.Stop()
+	}
+	if c.ownsMaintenance {
+		c.matterMaintenance.Stop()
 	}
 
 	if c.frame.CtxId == shared.RootContextID {
@@ -678,6 +685,30 @@ func (c *ContextLoop) Stop() {
 		c.state = shared.ContextStopped
 	}
 	c.stateMu.Unlock()
+}
+
+// familyStopOrder is the order in which the families of a context stop: Execution, then the others by name, then Comm.
+func familyStopOrder(families map[shared.FamilyName]junction.FamilyLoop) []shared.FamilyName {
+	rank := func(name shared.FamilyName) int {
+		switch name {
+		case shared.FamilyExecution:
+			return 0
+		case shared.FamilyComm:
+			return 2
+		}
+		return 1
+	}
+	names := make([]shared.FamilyName, 0, len(families))
+	for name := range families {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if rank(names[i]) != rank(names[j]) {
+			return rank(names[i]) < rank(names[j])
+		}
+		return names[i] < names[j]
+	})
+	return names
 }
 
 // run
@@ -732,12 +763,13 @@ func (c *ContextLoop) serveControl(delivery junction.Delivery) (stop bool) {
 	}
 	op, known := childOpForCap(in.To.Cap)
 	if !known {
-		c.respondControlError(in, circulation.ValueCodeInvalid, "unsupported control capacity: "+in.To.Cap, nil)
+		c.respondControlError(in, circulation.ValueCodeInvalid, "unsupported control capacity: "+in.To.Cap,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap})
 		return false
 	}
 	children, err := parseControlChildren(in.Params)
 	if err != nil {
-		c.respondControlError(in, circulation.ValueCodeInvalid, err.Error(), nil)
+		c.respondControlError(in, circulation.ValueCodeInvalid, err.Error(), map[string]any{circulation.KeyReason: reasonInvalidChild})
 		return false
 	}
 	c.wg.Add(1)
@@ -850,7 +882,11 @@ func (c *ContextLoop) initFamiliesFromDescriptor(desc ContextDescriptor) error {
 	if c.matterPublicOrigin != "" {
 		matterCfg = deploymentMatterConfig(matterCfg, c.matterPublicOrigin)
 	}
-	matterLoop := matterpkg.NewMatterLoopWithSharedHTTP(&c.frame, matterCfg, c.matterHTTP)
+	if c.matterMaintenance == nil {
+		c.matterMaintenance = matterpkg.NewMatterMaintenance()
+		c.ownsMaintenance = true
+	}
+	matterLoop := matterpkg.NewMatterLoopWithSharedServices(&c.frame, matterCfg, c.matterHTTP, c.matterMaintenance)
 	c.families[shared.FamilyMatter] = matterLoop
 	c.matterHTTP = matterLoop.SubstanceHTTP()
 

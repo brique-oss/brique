@@ -54,7 +54,9 @@ type TraceLoop struct {
 
 	// respQ carries trace.user answers from the ring goroutine to the responder
 	// goroutine, so a slow Comm never freezes the ring and the flush ticker.
-	respQ       chan circulation.Message
+	// It holds pointers: its places are reserved even when trace is off, and a
+	// by-value message would make each empty place cost the full envelope.
+	respQ       chan *circulation.Message
 	respStarted atomic.Bool
 
 	// loss/throughput accounting (see Stats)
@@ -73,6 +75,7 @@ type TraceLoop struct {
 	stateMu sync.RWMutex
 	state   shared.FamilyState
 	done    chan struct{}
+	stopped chan struct{}
 	once    sync.Once
 	wg      sync.WaitGroup
 }
@@ -90,6 +93,9 @@ const (
 // responseQueueSize bounds the queue between the ring goroutine and the
 // goroutine that answers trace.user callers.
 const responseQueueSize = 64
+
+// Disabled Trace only handles family intentions. It has no event queue.
+const traceControlInboxSize = 16
 
 // defaultFinalFlushWait bounds the wait for the writer at shutdown.
 const defaultFinalFlushWait = 2 * time.Second
@@ -155,18 +161,24 @@ const defaultFinalFlushWait = 2 * time.Second
 func NewTraceLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *TraceLoop {
 	cfg := ParseTraceCfg(engineCfg)
 
+	inboxSize := traceControlInboxSize
+	if cfg.Enabled {
+		inboxSize = cfg.InChanCapacity
+	}
 	l := &TraceLoop{
 		frame:      frame,
-		deliveryIn: make(chan junction.Delivery, cfg.InChanCapacity),
+		deliveryIn: make(chan junction.Delivery, inboxSize),
 		cfg:        cfg,
 
-		ring:        newEventRing(cfg.RingCapacity),
-		flushReq:    make(chan []circulation.TraceWire, 4),
-		freeBatches: make(chan []circulation.TraceWire, freeBatchPool),
-		respQ:       make(chan circulation.Message, responseQueueSize),
+		respQ: make(chan *circulation.Message, responseQueueSize),
 
 		state: shared.FamilyInitializing,
 		done:  make(chan struct{}),
+	}
+	if cfg.Enabled {
+		l.ring = newEventRing(cfg.RingCapacity)
+		l.flushReq = make(chan []circulation.TraceWire, 4)
+		l.freeBatches = make(chan []circulation.TraceWire, freeBatchPool)
 	}
 
 	// Publish the trace gate configuration now, while the context is still being
@@ -357,7 +369,7 @@ func (l *TraceLoop) State() shared.FamilyState {
 // - Emits no response, trace, or outbound message directly from this call.
 // - Produces no effect when `l.state` is already `shared.FamilyRunning` or `shared.FamilyStopped`.
 // - When start proceeds and `l.frame != nil`, copies `l.cfg.Enabled` and `l.cfg.Level` into the frame.
-// - When start proceeds, spawns exactly one ingress goroutine and one writer goroutine, then sets `l.state` to `shared.FamilyRunning`.
+// - Starts ingress and response workers. The writer only starts when recording is enabled.
 // - Already-running instances are left unchanged.
 // - Once state reached `shared.FamilyStopped`, the same TraceLoop instance is not restarted.
 func (l *TraceLoop) Start() {
@@ -387,12 +399,13 @@ func (l *TraceLoop) Start() {
 		l.loopIngress()
 	}()
 
-	// Writer (single-threaded invariant)
-	l.wg.Add(1)
-	go func() {
-		defer l.wg.Done()
-		l.loopWriter()
-	}()
+	if l.cfg.Enabled {
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			l.loopWriter()
+		}()
+	}
 
 	l.state = shared.FamilyRunning
 	l.stateMu.Unlock()
@@ -458,19 +471,22 @@ func (l *TraceLoop) Start() {
 // - Sets lifecycle state to `shared.FamilyStopped` even if the wait times out.
 // - Repeated calls after the first shutdown may still wait on `l.wg`, but they do not re-close `l.done`.
 func (l *TraceLoop) Stop() {
-	l.once.Do(func() { close(l.done) })
-
-	// Wait best-effort (avoid deadlock)
-	done := make(chan struct{})
-	go func() { l.wg.Wait(); close(done) }()
+	l.once.Do(func() {
+		l.stateMu.Lock()
+		l.state = shared.FamilyStopped
+		l.stopped = make(chan struct{})
+		close(l.done)
+		l.stateMu.Unlock()
+		go func() {
+			l.wg.Wait()
+			l.ring, l.flushReq, l.freeBatches = nil, nil, nil
+			close(l.stopped)
+		}()
+	})
 	select {
-	case <-done:
+	case <-l.stopped:
 	case <-time.After(5 * time.Second):
 	}
-
-	l.stateMu.Lock()
-	l.state = shared.FamilyStopped
-	l.stateMu.Unlock()
 }
 
 // Suspend
@@ -578,14 +594,14 @@ func (l *TraceLoop) respond(msg circulation.Message) {
 		l.emitToComm(msg)
 		return
 	}
-	l.respQ <- msg
+	l.respQ <- &msg
 }
 
 // loopResponder emits the queued trace.user answers to Comm until the queue is
 // closed (end of ingress), which drains it first.
 func (l *TraceLoop) loopResponder() {
 	for msg := range l.respQ {
-		l.emitToCommSafely(msg)
+		l.emitToCommSafely(*msg)
 	}
 }
 
@@ -623,7 +639,7 @@ func traceErrorResp(in circulation.Intention, code string, details map[string]an
 func (l *TraceLoop) userTraceFromIntention(in circulation.Intention) (circulation.TraceWire, map[string]any, bool) {
 	params := in.Params
 	if params == nil {
-		return circulation.TraceWire{}, map[string]any{circulation.KeyReason: circulation.ValueReasonMissingPayload}, false
+		return circulation.TraceWire{}, map[string]any{circulation.KeyReason: circulation.ValueReasonMissingPayload, "field": "user_text"}, false
 	}
 	if rawKind, ok := params["trace_kind"]; ok {
 		if s, ok := rawKind.(string); !ok || s != configuration.ValueConfigTraceLevelUser {
@@ -696,9 +712,7 @@ func (l *TraceLoop) handleUserTraceIntention(in circulation.Intention, enabled b
 	if accepted {
 		if ok := l.ring.push(tw); !ok {
 			l.counters.ringRejected.Add(1)
-			l.respond(traceErrorResp(in, circulation.ValueCodeUnavailable, map[string]any{
-				circulation.KeyReason: circulation.ValueReasonBusy,
-			}, "trace ring saturated"))
+			l.respond(traceErrorResp(in, circulation.ValueCodeUnavailable, circulation.BusyDetails(), "trace ring saturated"))
 			return
 		}
 	}
@@ -917,13 +931,16 @@ func (l *TraceLoop) traceRoot() (string, bool) {
 // - Uses best-effort non-blocking send to writer queue; drops flush batch on saturation.
 // - Emits no response or non-response outbound message.
 // - On shutdown or input close, performs one final flush attempt then closes `l.flushReq`.
-// - When tracing is disabled, the loop still drains ingress and ring state to avoid backpressure on miswired producers.
+// - When tracing is disabled, the loop still admits and answers valid family intentions.
 func (l *TraceLoop) loopIngress() {
 	enabled := l.cfg.Enabled
 
-	flushInterval := time.Duration(l.cfg.FlushEveryInterval) * time.Millisecond
-	ticker := time.NewTicker(flushInterval)
-	defer ticker.Stop()
+	var tick <-chan time.Time
+	if enabled {
+		ticker := time.NewTicker(time.Duration(l.cfg.FlushEveryInterval) * time.Millisecond)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 
 	// pendingSinceFlush counts events admitted since the last successful hand-off
 	// to the writer.
@@ -938,6 +955,10 @@ func (l *TraceLoop) loopIngress() {
 	handle := func(msg circulation.Message) {
 		switch msg.Kind {
 		case circulation.ValueKindIntention:
+			if !enabled {
+				l.handleUserTraceIntention(msg.Intention, false)
+				return
+			}
 			before := l.ring.count
 			l.handleUserTraceIntention(msg.Intention, enabled)
 			if l.ring.count > before {
@@ -976,8 +997,10 @@ func (l *TraceLoop) loopIngress() {
 		}
 	}
 	finish := func() {
-		flush(true)
-		close(l.flushReq)
+		if enabled {
+			flush(true)
+			close(l.flushReq)
+		}
 		if l.respQ != nil {
 			close(l.respQ) // ingress is the only sender: the responder drains and exits
 		}
@@ -1002,7 +1025,7 @@ func (l *TraceLoop) loopIngress() {
 				}
 			}
 
-		case <-ticker.C:
+		case <-tick:
 			flush(false)
 
 		case d, ok := <-deliveryIn:
@@ -1044,7 +1067,9 @@ func (l *TraceLoop) messageFromDelivery(delivery junction.Delivery) (circulation
 //     dropping the last batch.
 func (l *TraceLoop) flushRing(enabled bool, final bool) bool {
 	if !enabled {
-		l.ring.drainAll(nil)
+		if l.ring != nil {
+			l.ring.drainAll(nil)
+		}
 		return true
 	}
 	if l.ring.count == 0 {
@@ -1305,11 +1330,13 @@ func (r *eventRing) drainAll(dst []circulation.TraceWire) []circulation.TraceWir
 	if dst != nil {
 		for r.count > 0 {
 			dst = append(dst, r.buf[r.head])
+			r.buf[r.head] = circulation.TraceWire{}
 			r.head = (r.head + 1) % r.capacity
 			r.count--
 		}
 	} else {
 		// discard
+		clear(r.buf)
 		r.head = 0
 		r.tail = 0
 		r.count = 0

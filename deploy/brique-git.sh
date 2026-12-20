@@ -68,7 +68,9 @@ git_pull() (
     prepared=$(git_role prepare-pull)
     case "$prepared" in
         current)
-            printf '%s\n' 'Checkout already matches the declared branch.'
+            printf '%s\n' 'Checkout already matches the declared branch.' >&2
+            # The last line of stdout is the result the Launcher reads (the words above are for people).
+            printf '%s\n' '{"kind":"pull","result":"current"}'
             return 0
             ;;
         candidate) ;;
@@ -106,6 +108,7 @@ git_pull() (
         return 1
     fi
     record git-pull complete
+    apply_retention
     git_role report
 )
 

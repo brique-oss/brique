@@ -109,4 +109,23 @@ async function clearEditorTraces(root, input, clearTraceSegments) {
   return { contextDirs: [...visited], deletedCount };
 }
 
-module.exports = { within, editorPath, contextDescriptor, clearEditorTraces };
+// What the operating system runs, installs or follows when asked to open it, rather than showing it (H-06/H-08).
+// The editor opens documents and folders with the OS; these are refused on every platform…
+const EXECUTABLE_EVERYWHERE = [
+  ".app", ".exe", ".com", ".bat", ".cmd", ".command", ".desktop", ".lnk", ".msi", ".scr", ".url",
+  ".appimage", ".run", ".jar", ".pkg", ".mpkg", ".dmg", ".tool", ".terminal", ".workflow", ".action",
+  ".webloc", ".inetloc", ".fileloc", ".pif", ".hta", ".cpl", ".msc", ".msp", ".reg", ".appref-ms",
+  ".application", ".gadget", ".scf", ".xbap",
+];
+// …and these where Windows runs them through its script host on a double click (documents elsewhere).
+const EXECUTABLE_ON_WINDOWS = [".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ws", ".ps1", ".psm1"];
+
+function assertOpenableWithOS(file, platform = process.platform) {
+  const extension = path.extname(file.real).toLowerCase();
+  const refused = EXECUTABLE_EVERYWHERE.includes(extension) ||
+    (platform === "win32" && EXECUTABLE_ON_WINDOWS.includes(extension)) ||
+    (file.info.isFile() && extension === "" && (file.info.mode & 0o111) !== 0);
+  if (refused) throw new Error("Select a document or folder to open with the operating system.");
+}
+
+module.exports = { within, editorPath, contextDescriptor, clearEditorTraces, assertOpenableWithOS };

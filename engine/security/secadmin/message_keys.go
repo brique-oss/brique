@@ -213,9 +213,7 @@ func (d *Dir) ChangeMessageKey(id string, revoke, reload bool) (*ApplyResult, er
 		_ = os.Remove(d.abs(pendingMessageKey)) // Safe to retry if the prepared copy still exists.
 	}
 	result := &ApplyResult{Generation: name, Revision: head.Revision + 1, Hash: decoded.PolicyHash()}
-	if reload {
-		result.Reloaded, result.ReloadNote = d.signalEngine()
-	}
+	d.finishInstall(result, reload)
 	return result, nil
 }
 

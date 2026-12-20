@@ -41,7 +41,7 @@ The profile can be **tested** without being in force: `brique-sec simulate local
 
 1. **The policy.** `brique-sec --root <instance>/root diff`, then `apply --reload`. It takes effect at once, including for a wrapper that is already connected: no need to restart it. `brique-sec` is compiled from the engine sources (`go build ./cmd/brique-sec`).
 2. **The code.** `context.restart` of the `mcp` context recompiles and reloads both wrappers. The engine does not start them again by itself afterwards: `wrapper.start` for each. This cuts the current MCP connection; the editor reconnects by itself to the hardened server.
-3. **The second wrapper** requires a `code/mcp_reader` folder: the engine compiles each wrapper in `code/<wrapper name>` and offers no other location. It is a symbolic link to `code/mcp_server_go` (a single source). A startup failure is **remembered** by the engine until the context is reloaded: `wrapper.start` then answers `wrapper_already_failed_to_be_ready`.
+3. **The second wrapper** requires a `code/mcp_reader` folder: the engine compiles each wrapper in `code/<wrapper name>` and offers no other location. It is a copy of `code/mcp_server_go`, like `code/mcp_remote`: the three folders are kept identical (a Launcher test compares them), so a change is made in `mcp_server_go` and copied to the other two. A startup failure is remembered for a short time: until then `wrapper.start` answers `wrapper_already_failed_to_be_ready`; the wrapper is started again when its sources change, after a short delay, or when its context restarts.
 4. **To use the read profile**, add to `.mcp.json` an entry pointing to `http://127.0.0.1:18201/sse` (the tool will be called `mcp__brique_reader__brique`).
 
 Rollback: `brique-sec principal remove local.mcp_reader` then `apply --reload`.
@@ -54,6 +54,28 @@ Rollback: `brique-sec principal remove local.mcp_reader` then `apply --reload`.
 - Read profile: reading and calling a user capacity pass; writing, creating, defining, driving a context: `not authorized`.
 - Architect profile: everything passes, as before the policy.
 - The editor client (Claude Code) passes the `Origin` and `Host` checks: it sends no `Origin`.
+
+## Optional local tokens
+
+Without authentication, any process that reaches the loopback gets the profile's rights, including a process of
+**another account** of the same machine: on a shared computer that is one account acting with another's instance.
+Both local profiles run with `BRIQUE_MCP_AUTH=optional` and `"store": true`. While their private store holds no token
+list, nothing changes: they stay open, as the editor and the Launcher expect. Once the owner adds a token, every request
+of both servers of that wrapper (the SDK one and the legacy SSE one) needs it; removing the list opens them again. An
+empty list (every token revoked) keeps them closed.
+
+```sh
+SERVER=<instance>/root/mcp/build/mcp_server_go/mcp_server_go
+SERVER token add laptop --store MACHINE/wrappers/mcp_server_go    # prints the token once
+SERVER token list --store MACHINE/wrappers/mcp_server_go
+rm MACHINE/wrappers/mcp_server_go/tokens.json                      # back to open
+```
+
+(`mcp_reader` likewise, with `MACHINE/wrappers/mcp_reader`.) The client sends the token as `Authorization: Bearer
+<token>`; in `.mcp.json`, keep it out of the file with `"headers": {"Authorization": "Bearer ${BRIQUE_MCP_TOKEN}"}` and
+the variable in the environment of the client. The token list holds only digests; the token itself is shown once.
+With tokens on, the Launcher cannot check which Context the Architect serves (it holds no token): it takes a server
+that asks for a token as running.
 
 ## What this does not cover
 

@@ -8,7 +8,7 @@
   },
   "objective": {
     "name": "wrapper.restart",
-    "description": "Restart a named wrapper in the current context. Stops the current process then starts it again and waits for readiness."
+    "description": "Restart a named wrapper in the current context. Stops the current process (killed after its stop_timeout_ms, at most 3 s), then starts it again and waits for readiness. The failure of a previous launch does not hold it back: a wrapper left degraded by a readiness timeout, an exit before ready or a build failure is started again (and built again)."
   },
   "functional": {
     "#root": {
@@ -33,16 +33,24 @@
       "transformation_contract": {
         "morphing": "A restart request becomes a freshly started, ready wrapper process.",
         "invariants": [
-          "params.name must refer to a wrapper declared in execution config.",
-          "The handler runs asynchronously — it does not block the execution inbox.",
-          "Stop is performed first; start is only attempted after the wrapper process has exited or the stop timeout has elapsed."
+          "params.name must name a wrapper declared in the addressed context's OWN engine_config.execution.wrappers: resolution is strictly local, with no inheritance from a parent context. A wrapper declared in a parent is never reachable from a child context.",
+          "The handler runs in its own goroutine: it does not block the execution inbox and is not bounded by the job slots of the Context.",
+          "Stop is performed first, as wrapper.stop; start is attempted once the process has exited or after its stop grace (stop_timeout_ms, 3 s when absent, never more).",
+          "A recorded readiness failure is cleared before the start, so a restart always tries again (unless a build or start is already in progress).",
+          "While building or starting, a caller that awaits the answer receives a running response every 3 s. Without ready_timeout_ms (or with 0) the wait for readiness has no end of its own."
         ],
         "success": [
-          "Emits an OK response with empty payload when the wrapper is ready after restart."
+          "Emits an OK response with empty payload once the wrapper is running and ready after the restart."
         ],
         "failure": [
-          "Emits an error response when the wrapper name is missing or not configured.",
-          "Emits an error response when the restart build or start process fails."
+          "code invalid, reason missing_wrapper_name: params.name is missing.",
+          "code configuration, reason wrapper_not_configured: the wrapper is not declared in this context, or its mode is not supported.",
+          "code refused, reason wrapper_failed_to_be_built or wrapper_failed_to_be_run, outcome not_run: the build or the process start fails.",
+          "code refused, reason wrapper_readiness_timeout, outcome not_run: the process started but did not send wrapper_ready within ready_timeout_ms. A missing interfaces[] entry (type='wrapper', same name) ends this way: check the three declarations before looking for a build or process failure.",
+          "code unavailable, reason wrapper_starting, outcome not_run: another call is building or starting the same wrapper and did not finish within this wait; ask again.",
+          "code refused, reason context_stopped, outcome not_run: the Context stopped during the wait.",
+          "code refused, reason wrapper_stopped, outcome not_run: a wrapper.stop or wrapper.restart ended the start before the wrapper became ready. The call that started it and every call that waited for it get this answer; none is told the wrapper is ready.",
+          "If the engine stops during the wait for the old process, the call is not answered."
         ]
       }
     }

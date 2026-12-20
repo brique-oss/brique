@@ -114,7 +114,7 @@ func (l *CommLoop) routeEgress(msg circulation.Message, source ...junction.Deliv
 		return
 	}
 	if wrapperName, delegated := delivery.ExternalWrapperDispatch(); delegated {
-		l.routeExternalWrapperDispatch(delivery, wrapperName)
+		l.routeExternalWrapperDispatch(delivery, wrapperName, false)
 		return
 	}
 	if l.frame != nil && shared.IsRootContext(l.frame.CtxId) {

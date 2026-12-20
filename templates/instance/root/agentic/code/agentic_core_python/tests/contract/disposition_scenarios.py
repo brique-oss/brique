@@ -1,4 +1,4 @@
-"""The explicit initial disposition of a Matter pilot (agentic/document/prompt_composition.md): prompt_matters composes the disposition from
+"""The explicit initial disposition of a Matter pilot (agentic/prompt/document/prompt_composition.md): prompt_matters composes the disposition from
 text Matters, in order, joined by a blank line, then the inline prompt; the pinned framework is no longer given to that pilot.
 
 A mixin of PilotActivateContract (test_pilot_activate.py): its tests count for the contract of pilot.activate.
@@ -7,7 +7,7 @@ import copy
 import json
 
 from .harness import PILOT_ID, covers, entry, message
-from substrate import disposition
+import prompt_compose as disposition
 from substrate.errors import ConfigurationError
 import pilot_activate
 
@@ -38,7 +38,7 @@ class DispositionScenarios:
     def system(self, n=0):
         return self.requests[n]["messages"][0]["content"]
 
-    @covers("Explicit initial disposition (/root/agentic/document/prompt_composition)")
+    @covers("Explicit initial disposition (/root/agentic/prompt/document/prompt_composition)")
     async def test_the_disposition_is_the_matters_in_order_then_the_inline_prompt_and_no_legacy_frame(self):
         self.framed()
         self.compose("world", "operation", prompt="ACTIVITY PART", world=A, operation=B)
@@ -98,7 +98,7 @@ class DispositionScenarios:
         await self.activate()
         self.assertGreaterEqual(len(self.requests), 2)
         self.assertTrue(all(r["messages"][0]["content"].startswith(A) for r in self.requests))       # the activation keeps what it composed
-        await self.p.call_capacity("/root/agentic/mailbox.send", {"continuity_id": "c1", "message": {"id": "m2", "kind": "user", "from": "user:1",
+        await self.p.call_capacity("/root/agentic/mailbox/mailbox.send", {"continuity_id": "c1", "message": {"id": "m2", "kind": "user", "from": "user:1",
                                                                                                     "content": "again"}, "wake": False})
         await self.activate()
         self.assertTrue(self.requests[-1]["messages"][0]["content"].startswith("EDITED DURING THE ACTIVATION"))   # the next one sees the edit
@@ -157,7 +157,7 @@ class DispositionScenarios:
         self.w.full("c1", messages=[message(1, "framework_c1", kind="framework", content={"text": "THE LEGACY FRAME", "source": "s"}),
                                     message(2, "m1"), message(3, "m2")], entries=[entry("m1"), entry("m2")])
         self.script = [lambda r: wrap({"succession": {"summary": "s"}}) if "too full" in r["messages"][-1]["content"] else self.with_usage(say(), 900)]
-        self.e.caps["/root/agentic/pilot.activate"] = pilot_activate.run
+        self.e.caps["/root/agentic/runtime/pilot.activate"] = pilot_activate.run
         await self.activate()
         await self.e.drain()
         compactions = [r for r in self.requests if "too full" in r["messages"][-1]["content"]]

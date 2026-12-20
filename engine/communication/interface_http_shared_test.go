@@ -21,9 +21,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,8 +45,8 @@ func controlRequest(t *testing.T, ctx context.Context) *http.Request {
 }
 
 func TestControlIngressHandlerAppliesBackpressureUntilAccepted(t *testing.T) {
-	ingress := make(chan IngressItem, 1)
-	ingress <- IngressItem{}
+	ingress := make(chan *IngressItem, 1)
+	ingress <- &IngressItem{}
 	done := make(chan struct{})
 	rt := &InterfaceRuntime{Name: "http", Type: EndpointOuterCtx, Ingress: ingress}
 	handler := controlIngressHandler(rt, done, 4096)
@@ -81,7 +84,7 @@ func TestControlIngressHandlerAppliesBackpressureUntilAccepted(t *testing.T) {
 
 func TestControlIngressHandlerReportsUnavailableAndCancellation(t *testing.T) {
 	t.Run("invalid JSON", func(t *testing.T) {
-		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan IngressItem, 1)}
+		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan *IngressItem, 1)}
 		request := httptest.NewRequest(http.MethodPost, "/msg", strings.NewReader("{"))
 		response := httptest.NewRecorder()
 		controlIngressHandler(rt, make(chan struct{}), 4096)(response, request)
@@ -91,7 +94,7 @@ func TestControlIngressHandlerReportsUnavailableAndCancellation(t *testing.T) {
 	})
 
 	t.Run("payload too large", func(t *testing.T) {
-		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan IngressItem, 1)}
+		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan *IngressItem, 1)}
 		response := httptest.NewRecorder()
 		controlIngressHandler(rt, make(chan struct{}), 8)(response, controlRequest(t, context.Background()))
 		if response.Code != http.StatusRequestEntityTooLarge {
@@ -111,7 +114,7 @@ func TestControlIngressHandlerReportsUnavailableAndCancellation(t *testing.T) {
 	t.Run("closing", func(t *testing.T) {
 		done := make(chan struct{})
 		close(done)
-		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan IngressItem)}
+		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan *IngressItem)}
 		response := httptest.NewRecorder()
 		controlIngressHandler(rt, done, 4096)(response, controlRequest(t, context.Background()))
 		if response.Code != http.StatusServiceUnavailable {
@@ -122,7 +125,7 @@ func TestControlIngressHandlerReportsUnavailableAndCancellation(t *testing.T) {
 	t.Run("canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan IngressItem)}
+		rt := &InterfaceRuntime{Name: "http", Ingress: make(chan *IngressItem)}
 		response := httptest.NewRecorder()
 		controlIngressHandler(rt, make(chan struct{}), 4096)(response, controlRequest(t, ctx))
 		if response.Code != http.StatusRequestTimeout {
@@ -157,7 +160,7 @@ func TestSignedExternalIngressHandlerKeepsRawEnvelopeSeparateAndBounded(t *testi
 		SecurityRuntime:   fixture.registry.SecurityRuntime,
 		SignedExternalNow: func() time.Time { return fixture.now },
 	}
-	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0)
+	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0, nil)
 	envelope := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/msg", bytes.NewReader(envelope)))
@@ -190,7 +193,7 @@ func TestSignedExternalIngressHandlerUsesOneNeutralResponseBeforeAuthentication(
 		SecurityRuntime:   fixture.registry.SecurityRuntime,
 		SignedExternalNow: func() time.Time { return fixture.now },
 	}
-	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0)
+	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0, nil)
 	valid := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
 	corrupted := append([]byte(nil), valid...)
 	corrupted[len(corrupted)-2] ^= 1
@@ -218,7 +221,7 @@ func TestSignedExternalIngressHandlerKeepsAuthenticatedRetryOpaqueToTransport(t 
 		SecurityRuntime:   fixture.registry.SecurityRuntime,
 		SignedExternalNow: func() time.Time { return fixture.now },
 	}
-	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0)
+	handler := signedExternalIngressHandler(runtime, make(chan struct{}), wire.MaxEnvelopeBytes, 0, nil)
 	envelope := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
 	for attempt := 0; attempt < 2; attempt++ {
 		response := httptest.NewRecorder()
@@ -260,7 +263,7 @@ func TestSignedExternalIngressAddressBudget(t *testing.T) {
 		queue := make(chan signedExternalIngressItem, 20000)
 		return signedExternalIngressHandler(&InterfaceRuntime{Name: "secure", SignedExternalIngress: queue,
 			SecurityRuntime:   fixture.registry.SecurityRuntime,
-			SignedExternalNow: func() time.Time { return fixture.now }}, make(chan struct{}), wire.MaxEnvelopeBytes, rate)
+			SignedExternalNow: func() time.Time { return fixture.now }}, make(chan struct{}), wire.MaxEnvelopeBytes, rate, nil)
 	}
 
 	// The default carries a burst of 4000 at once: far above the 400 it used to refuse at.
@@ -270,5 +273,103 @@ func TestSignedExternalIngressAddressBudget(t *testing.T) {
 	// A budget that is set applies: rate 10 means a burst of 20.
 	if accepted, refused := post(newHandler(10), 100); accepted != 20 || refused != 80 {
 		t.Fatalf("budget of 10 a second: accepted=%d refused=%d, want 20 and 80", accepted, refused)
+	}
+}
+
+// blockingBody delivers one byte, then blocks until released: a sender that declares a body and
+// sends it slowly.
+type blockingBody struct {
+	sent    bool
+	release chan struct{}
+}
+
+func (body *blockingBody) Read(p []byte) (int, error) {
+	if !body.sent {
+		body.sent = true
+		p[0] = '{'
+		return 1, nil
+	}
+	<-body.release
+	return 0, io.ErrUnexpectedEOF
+}
+
+// Slow senders hold reads, never the verification slots: with more slow bodies than slots, from
+// many addresses, a complete signed envelope is still verified and accepted (B-02). One address
+// holds at most maxSignedBodyReadsPerAddress reads.
+func TestSlowSignedBodiesDoNotHoldVerificationSlots(t *testing.T) {
+	fixture, _, _ := newSignedExternalTestLoop(t)
+	queue := make(chan signedExternalIngressItem, 1)
+	handler := signedExternalIngressHandler(&InterfaceRuntime{Name: "secure", SignedExternalIngress: queue,
+		SecurityRuntime:   fixture.registry.SecurityRuntime,
+		SignedExternalNow: func() time.Time { return fixture.now }}, make(chan struct{}), wire.MaxEnvelopeBytes, 0, nil)
+	release := make(chan struct{})
+	var holders sync.WaitGroup
+	slow := func(address string) {
+		holders.Add(1)
+		go func() {
+			defer holders.Done()
+			request := httptest.NewRequest(http.MethodPost, "/msg", &blockingBody{release: release})
+			request.RemoteAddr = address
+			handler(httptest.NewRecorder(), request)
+		}()
+	}
+	for index := 0; index < verificationSlotCount+8; index++ {
+		slow(fmt.Sprintf("198.51.100.%d:5000", index+1))
+	}
+	// Let every slow body start being read.
+	time.Sleep(200 * time.Millisecond)
+	envelope := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/msg", bytes.NewReader(envelope))
+	request.RemoteAddr = "192.0.2.77:6000"
+	handler(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("with %d slow bodies a complete envelope got %d, want 202", verificationSlotCount+8, response.Code)
+	}
+	<-queue
+
+	// One address beyond its share of reads gets the neutral answer at once.
+	for index := 0; index < maxSignedBodyReadsPerAddress; index++ {
+		slow("203.0.113.9:7000")
+	}
+	time.Sleep(200 * time.Millisecond)
+	response = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPost, "/msg", bytes.NewReader(envelope))
+	request.RemoteAddr = "203.0.113.9:7001"
+	handler(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("an address over its share of reads got %d, want the neutral 404", response.Code)
+	}
+	close(release)
+	holders.Wait()
+}
+
+// Behind a reverse proxy, the client address it forwards names the budget, but only when the
+// direct peer is a trusted proxy.
+func TestClientBucketTrustsOnlyTheDeclaredProxy(t *testing.T) {
+	trusted, err := TrustedProxySet([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/msg", nil)
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Set(ClientAddressHeader, "198.51.100.4")
+	if got := clientBucket(request, trusted); got != "198.51.100.4" {
+		t.Fatalf("proxied bucket = %q, want the client address", got)
+	}
+	if got := clientBucket(request, nil); got != "127.0.0.1" {
+		t.Fatalf("without a trusted proxy the header must be ignored, bucket = %q", got)
+	}
+	request.RemoteAddr = "192.0.2.5:40000"
+	if got := clientBucket(request, trusted); got != "192.0.2.5" {
+		t.Fatalf("a header from an untrusted peer named the bucket: %q", got)
+	}
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Add(ClientAddressHeader, "198.51.100.5")
+	if got := clientBucket(request, trusted); got != "127.0.0.1" {
+		t.Fatalf("two forwarded addresses must not be trusted, bucket = %q", got)
+	}
+	if _, err := TrustedProxySet([]string{"not-an-ip"}); err == nil {
+		t.Fatal("an invalid trusted_proxy was accepted")
 	}
 }

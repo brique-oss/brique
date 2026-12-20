@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBriqueSubstrate } from "../../../React_Substrate_Adapter/context.js";
 import type { WrapperSnapshot } from "../../../Brique_Substrate/capability/typed.js";
+import { refusalText } from "../refusal.js";
 
 type WrapperActionState = "idle" | "start" | "stop" | "restart";
 
@@ -29,6 +30,9 @@ export function WrappersSection({ selectedContext, wrappers }: WrappersSectionPr
   const substrate = useBriqueSubstrate();
   // actionState per wrapper — drives display and button disabled state
   const [pending, setPending] = useState<Record<string, WrapperActionState>>({});
+  // The engine's refusal of the last command of each wrapper (review X3-14). A command the bridge stops waiting for
+  // (a long build) is not shown as refused: the polled state stays the authority for it.
+  const [refused, setRefused] = useState<Record<string, string | undefined>>({});
   // timestamp when action was fired — used to ignore stale polls
   const sentAtRef = useRef<Record<string, number>>({});
   // timeout handles to force-clear pending if poll never catches a transient state
@@ -54,11 +58,17 @@ export function WrappersSection({ selectedContext, wrappers }: WrappersSectionPr
     // Safety timeout: force idle after 15s if poll never resolves
     clearTimeout(timeoutRef.current[wrapperName]);
     timeoutRef.current[wrapperName] = setTimeout(() => clearPending(wrapperName), 15000);
-    void substrate.mutate({
+    setRefused((r) => ({ ...r, [wrapperName]: undefined }));
+    substrate.mutate({
       context: selectedContext,
       capability: action,
       params: { name: wrapperName },
-    });
+    }).then((result) => {
+      const text = refusalText(result.response);
+      if (!text) return;
+      setRefused((r) => ({ ...r, [wrapperName]: text }));
+      clearPending(wrapperName);
+    }, () => { /* no answer in time: the poll shows the outcome */ });
   }, [substrate, selectedContext, clearPending]);
 
   // Watch wrappers props — clear pending when state is stable AND poll is fresh
@@ -109,6 +119,7 @@ export function WrappersSection({ selectedContext, wrappers }: WrappersSectionPr
               key={w.name}
               wrapper={w}
               actionState={pending[w.name] ?? "idle"}
+              refused={refused[w.name]}
               onStart={() => sendWrapperCommand(w.name, "wrapper.start")}
               onStop={() => sendWrapperCommand(w.name, "wrapper.stop")}
               onRestart={() => sendWrapperCommand(w.name, "wrapper.restart")}
@@ -123,12 +134,14 @@ export function WrappersSection({ selectedContext, wrappers }: WrappersSectionPr
 function WrapperItem({
   wrapper: w,
   actionState,
+  refused,
   onStart,
   onStop,
   onRestart,
 }: {
   wrapper: WrapperSnapshot;
   actionState: WrapperActionState;
+  refused: string | undefined;
   onStart: () => void;
   onStop: () => void;
   onRestart: () => void;
@@ -149,6 +162,7 @@ function WrapperItem({
         <span>Ready: {w.ready ? "yes" : "no"}</span>
       </div>
       {error && <span style={styles.error}>{error}</span>}
+      {refused && <span role="alert" style={styles.error}>{refused}</span>}
       <div style={styles.actions}>
         <ActionButton label="Start" busy={busy} onClick={onStart} />
         <ActionButton label="Stop" busy={busy} onClick={onStop} />

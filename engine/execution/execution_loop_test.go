@@ -561,8 +561,8 @@ func TestExecutionLoop_N1_EXLOOP_16_ErrorBuildersAndTimeoutFor(t *testing.T) {
 	}
 
 	l, _, _ := newExecutionLoopHarness(nil)
-	if got := l.timeoutFor(circulation.Intention{}); got != 30*time.Second {
-		t.Fatalf("timeoutFor default=%v want 30s", got)
+	if got := l.timeoutFor(circulation.Intention{}); got != 10*time.Second {
+		t.Fatalf("timeoutFor default=%v want 10s (silence of a DSL step)", got)
 	}
 
 	lCustom, _, _ := newExecutionLoopHarness(map[string]any{
@@ -575,7 +575,7 @@ func TestExecutionLoop_N1_EXLOOP_16_ErrorBuildersAndTimeoutFor(t *testing.T) {
 
 // A capacity declared in this context can point at a wrapper owned by a
 // different context (no local `execution.wrappers` entry at all, only a
-// comm-registry boundary binding). runUserJob must resolve it, skip local
+// comm-registry boundary binding). runUserJobAuthorized must resolve it, skip local
 // readiness enforcement entirely (no build/start attempted on a wrapper this
 // context does not own), and hand off to Comm with the transport address
 // rewritten to the owning context's wrapper boundary.
@@ -613,7 +613,7 @@ func TestExecutionLoop_N1_EXLOOP_17_RunUserJobResolvesAndSkipsReadinessForRemote
 // "@wrapper_<name>:/<rel>" into this context's own execution family, for a
 // capacity (here "image.photo_au_hasard") that is NOT declared in this
 // context's own capacity registry at all — it belongs to the context that
-// originally resolved it (e.g. a child context). runUserJob must recognize
+// originally resolved it (e.g. a child context). runUserJobAuthorized must recognize
 // the wrapper-transport form of to.context and treat it purely as
 // readiness-then-relay: it must NOT call resolveIn/getCapEntry (which would
 // fail with unknown_cap, since the capacity is genuinely absent from this

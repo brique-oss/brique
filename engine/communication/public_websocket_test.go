@@ -27,7 +27,7 @@ import (
 func TestPublicWebSocketIsolatesTwoClientsAndManufacturesAuthority(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 8)
+	world.loop.ingress = make(chan *IngressItem, 8)
 	world.loop.browserUI = make(map[string]func(circulation.Message) error)
 	world.loop.browserPublicUI = make(map[string]browserPublicUIRoute)
 	var idMu sync.Mutex
@@ -68,7 +68,7 @@ func TestPublicWebSocketIsolatesTwoClientsAndManufacturesAuthority(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	items := []IngressItem{<-world.loop.ingress, <-world.loop.ingress}
+	items := []*IngressItem{<-world.loop.ingress, <-world.loop.ingress}
 	if items[0].Msg.Intention.From.Context == items[1].Msg.Intention.From.Context {
 		t.Fatal("two public clients shared a channel authority")
 	}
@@ -140,7 +140,7 @@ func TestPublicWebProfileFixtureMatchesRuntimeLimits(t *testing.T) {
 func TestPublicWebSocketIdleTimeoutRequiresPongAndReleasesQuota(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 4)
+	world.loop.ingress = make(chan *IngressItem, 4)
 	world.loop.browserUI = make(map[string]func(circulation.Message) error)
 	world.loop.browserPublicUI = make(map[string]browserPublicUIRoute)
 	handler, err := NewPublicWebSocketHandler(PublicWebSocketOptions{
@@ -207,7 +207,7 @@ func TestPublicWebSocketIdleTimeoutRequiresPongAndReleasesQuota(t *testing.T) {
 func TestPublicWebSocketRejectsOriginHostAndPerAddressOverflow(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 4)
+	world.loop.ingress = make(chan *IngressItem, 4)
 	handler, err := NewPublicWebSocketHandler(PublicWebSocketOptions{
 		Loop: world.loop, Admit: world.runtime.AdmitPublicWeb,
 		UIName:         func(*http.Request) (string, bool) { return "root", true },
@@ -282,7 +282,7 @@ func TestPublicWebSocketSlowConsumerIsDisconnectedAtQueueBoundary(t *testing.T) 
 func TestPublicWebSocketAbruptCloseCleansChannel(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 1)
+	world.loop.ingress = make(chan *IngressItem, 1)
 	const channelID = "bpw1_abrupt_close"
 	handler, err := NewPublicWebSocketHandler(PublicWebSocketOptions{
 		Loop: world.loop, Admit: world.runtime.AdmitPublicWeb,
@@ -317,7 +317,7 @@ func TestPublicWebSocketAbruptCloseCleansChannel(t *testing.T) {
 func TestPublicWebServerPublishesLoopbackEndpointAndRoutes(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 1)
+	world.loop.ingress = make(chan *IngressItem, 1)
 	server, err := StartPublicWebServer(world.loop, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func responseStatus(response *http.Response) any {
 func TestPublicWebProxyObservedAddressIsStrictAndSeparatesQuotas(t *testing.T) {
 	world := newRestrictedWorld(t)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 4)
+	world.loop.ingress = make(chan *IngressItem, 4)
 	world.loop.browserUI = make(map[string]func(circulation.Message) error)
 	world.loop.browserPublicUI = make(map[string]browserPublicUIRoute)
 	handler, err := NewPublicWebSocketHandler(PublicWebSocketOptions{
@@ -449,7 +449,7 @@ func TestPublicWebProxyObservedAddressIsStrictAndSeparatesQuotas(t *testing.T) {
 func BenchmarkPublicWebSocketRoundTrip(b *testing.B) {
 	world := newRestrictedWorld(b)
 	world.loop.frame.CtxId = shared.RootContextID
-	world.loop.ingress = make(chan IngressItem, 16)
+	world.loop.ingress = make(chan *IngressItem, 16)
 	var ticks atomic.Int64
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	handler, err := NewPublicWebSocketHandler(PublicWebSocketOptions{

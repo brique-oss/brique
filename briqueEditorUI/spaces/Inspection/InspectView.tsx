@@ -21,6 +21,7 @@ import type {
   ReflexiveMeaningSections,
 } from "./contracts.js";
 import { usePreview } from "../Overlay/PreviewContext.js";
+import { isModKey } from "../shared/platformKeys.js";
 import { useOpen } from "../Overlay/OpenContext.js";
 
 export type InspectViewProps = {
@@ -34,7 +35,7 @@ export type InspectViewProps = {
 
 export function InspectView({ readState, semanticFilter, inspectBase, onRefresh, onActivateContext, onOpenInNewTab }: InspectViewProps) {
   const { capability, error, loading, result, target } = readState;
-  const { requestPreview } = usePreview();
+  const { requestPreview, dismissPreview } = usePreview();
   const { requestOpen } = useOpen();
   const [openedSections, setOpenedSections] = useState<Set<SectionKey>>(
     () => new Set(sections.map(({ key }) => key))
@@ -82,7 +83,7 @@ export function InspectView({ readState, semanticFilter, inspectBase, onRefresh,
         <span
           style={{ ...styles.identityAddress, cursor: "pointer" }}
           onClick={(e) => {
-            if (e.metaKey) { onActivateContext(target.context); return; }
+            if (isModKey(e)) { dismissPreview(); onActivateContext(target.context); return; }
             if (e.shiftKey && (target.elementKind === "document" || target.elementKind === "matter")) {
               requestOpen({ elementKind: target.elementKind, elementName: target.elementName, context: target.context });
               return;

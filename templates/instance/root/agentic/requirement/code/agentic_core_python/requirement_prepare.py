@@ -15,7 +15,11 @@ DEFAULT_LIMIT = 20
 DEFAULT_VOCABULARY_BYTES = 8192
 
 
+# <brique:import name="/root/agentic/prompt/requirement_emit" signature="matter" resolution="engine_external">
+# <brique:import name="/root/vocabulary.query" signature="capacity" resolution="engine_external">
+
 # <brique:capacity name="requirement.prepare">
+# <brique:section id="#root">
 async def requirement_prepare(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="requirement"), await resolve_params(params))
 # </brique:capacity>
@@ -44,6 +48,7 @@ def _bounded(vocabulary: Dict[str, Any], limit: int):
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """An intended Context and the elements involved become what the pilot needs to formulate a Requirement."""
     # --- #situation --------------------------------------------------------------------------------------------------
+    # <brique:section id="#situation">
     context = params.get("context")
     if not memory.valid_context(context):
         raise InvalidRequest("context is required: the absolute canonical path of the Context responsible for the need")
@@ -56,6 +61,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     unavailable: List[Dict[str, Any]] = []
 
     # --- #perceive, #disposition, #schemas, #vocabulary together -------------------------------------------------------
+    # <brique:section id="#perceive">
     async def perceive():
         try:
             return await port.call_capacity(requirement.PERCEIVE, {"contexts": [context], "elements": elements, "status": [requirement.OPEN],
@@ -64,12 +70,14 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             unavailable.append({"kind": "requirements", "reason": exc.reason})
             return {"requirements": [], "truncated": False, "unavailable": []}
 
+    # <brique:section id="#disposition">
     async def disposition():
         try:
             return await port.matter_read_text(PROMPT_CONTEXT, PROMPT)
         except NotFound as exc:
             raise NotFound("the disposition of formulation is missing (Matter requirement_emit of /root/agentic/prompt)") from exc
 
+    # <brique:section id="#schemas">
     async def schemas():
         out = await port.call_capacity(f"{requirement.CONTEXT}/read.meaning", {"input": [{"element_kind": "schema", "element_name": n, "sections": ["functional"]}
                                                                                         for n in SCHEMAS]}, to_type="reflexive")
@@ -79,6 +87,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         gabarit = lambda n: _strip(((by_name.get(n) or {}).get("descriptor") or {}).get("functional") or {})   # noqa: E731
         return gabarit("requirement_candidate"), {"element_ref": gabarit("element_ref")}
 
+    # <brique:section id="#vocabulary">
     async def vocabulary():
         try:
             out = await port.call_capacity("/root/vocabulary.query", {"axis": "objective", "path": "requirement.meaning"}, to_type="reflexive")
@@ -93,6 +102,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     perceived, prompt, (schema, referenced), (vocab, vocab_cut) = await asyncio.gather(perceive(), disposition(), schemas(), vocabulary())
 
     # --- #assemble ------------------------------------------------------------------------------------------------------
+    # <brique:section id="#assemble">
     return {"context": context, "elements": elements, "prompt": prompt, "schema": schema, "referenced_schemas": referenced,
             "vocabulary": vocab, "vocabulary_truncated": vocab_cut, "requirements": perceived.get("requirements") or [],
             "truncated": bool(perceived.get("truncated")), "unavailable": unavailable + list(perceived.get("unavailable") or []),

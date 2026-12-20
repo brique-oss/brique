@@ -52,6 +52,9 @@ type MCPServer struct {
 	handler *MCPHandler
 	guard   guard
 	srv     *http.Server
+	// tokens, when set (BRIQUE_MCP_AUTH=optional), asks every request for a token of the list once the operator
+	// created it.
+	tokens *tokenStore
 }
 
 func NewMCPServer(addr string, handler *MCPHandler) *MCPServer {
@@ -137,9 +140,20 @@ func (s *MCPServer) Stop() {
 	}
 }
 
+// check is the guard, then the token when the operator turned tokens on.
+func (s *MCPServer) check(r *http.Request) (int, string) {
+	if code, msg := s.guard.check(r); code != 0 {
+		return code, msg
+	}
+	if s.tokens != nil && s.tokens.enabled() && !s.tokens.authorizeBearer(r) {
+		return http.StatusUnauthorized, "a bearer token is required"
+	}
+	return 0, ""
+}
+
 // handleSSE opens an SSE stream toward one client and tells it where to post: /message?session=<its session>.
 func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
-	if code, msg := s.guard.check(r); code != 0 {
+	if code, msg := s.check(r); code != 0 {
 		http.Error(w, msg, code)
 		return
 	}
@@ -163,7 +177,7 @@ func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 // handleMessage receives a JSON-RPC 2.0 request from the LLM and dispatches it for the session that sent it.
 func (s *MCPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
-	if code, msg := s.guard.check(r); code != 0 {
+	if code, msg := s.check(r); code != 0 {
 		http.Error(w, msg, code)
 		return
 	}
@@ -279,11 +293,11 @@ type ProgressForwarder interface {
 var _ ProgressForwarder = (*BriqueCapacityClient)(nil)
 
 type BriqueOutbound interface {
-	// <brique:import name="mcp.initialize" signature="capacity" resolution="engine_external">
+	// <brique:import name="/root/mcp/mcp.initialize" signature="capacity" resolution="wrapper_internal">
 	Initialize() (map[string]any, error)
 	Framework() (string, error)
 	FrameworkPath() (string, error)
-	// <brique:import name="brique.intention" signature="capacity" resolution="engine_external">
+	// <brique:import name="/root/mcp/brique.intention" signature="capacity" resolution="wrapper_internal">
 	ForwardIntention(intention map[string]any) (map[string]any, error)
 }
 
@@ -383,8 +397,7 @@ func (h *MCPHandler) Dispatch(s *session, req JSONRPCRequest) {
 	switch req.Method {
 
 	// <brique:capacity name="mcp.initialize">
-	// <brique:section id="#read_framework">
-	// <brique:section id="#build_response">
+	// <brique:section id="#root">
 	case "initialize":
 		result, err := h.outbound.Initialize()
 		if err != nil {
@@ -392,15 +405,15 @@ func (h *MCPHandler) Dispatch(s *session, req JSONRPCRequest) {
 			return
 		}
 		s.reply(okResponse(req.ID, result))
+	// </brique:capacity>
 
 	case "notifications/initialized":
 		// Notification — no response.
 
 	// <brique:capacity name="brique.intention">
-	// <brique:section id="#extract_intention">
-	// <brique:section id="#dispatch">
-	// <brique:section id="#wrap_response">
+	// <brique:section id="#root">
 	case "tools/call":
+		// <brique:section id="#extract_intention">
 		var p struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
@@ -447,6 +460,7 @@ func (h *MCPHandler) Dispatch(s *session, req JSONRPCRequest) {
 		var result map[string]any
 		var err error
 		onRunning := h.progressReporter(s, p.Meta.ProgressToken)
+		// <brique:section id="#dispatch">
 		if forwarder, ok := h.outbound.(ProgressForwarder); ok && onRunning != nil {
 			result, err = forwarder.ForwardIntentionWithProgress(p.Arguments, onRunning)
 		} else {
@@ -456,12 +470,14 @@ func (h *MCPHandler) Dispatch(s *session, req JSONRPCRequest) {
 			s.reply(errResponse(req.ID, -32603, err.Error()))
 			return
 		}
+		// <brique:section id="#wrap_response">
 		content, _ := result["content"].([]any)
 		if content == nil {
 			content = []any{map[string]any{"type": "text", "text": fmt.Sprintf("%v", result)}}
 		}
 		s.reply(okResponse(req.ID, map[string]any{"content": content, "isError": false}))
 
+	// </brique:capacity>
 	case "tools/list":
 		s.reply(okResponse(req.ID, map[string]any{
 			"tools": []any{

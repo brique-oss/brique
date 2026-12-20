@@ -61,3 +61,18 @@ func TestValidElementNamePattern(t *testing.T) {
 		}
 	}
 }
+
+// A new context's name is also a segment the security layer must be able to name in a policy, so it follows the
+// security identifier rule on top of the element name rule.
+func TestValidContextName(t *testing.T) {
+	for _, name := range []string{"orders", "a", "billing.v2", "team_a-1", strings.Repeat("a", 64)} {
+		if err := ValidContextName(name); err != nil {
+			t.Errorf("%q refused: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", "1orders", "_x", "-x", "Orders", "a/b", "..", "a..b", "con", "trailing.", strings.Repeat("a", 65), "été"} {
+		if err := ValidContextName(name); err == nil {
+			t.Errorf("%q accepted", name)
+		}
+	}
+}

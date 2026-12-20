@@ -1,10 +1,10 @@
 """A public, open MCP server (DeepWiki, https://mcp.deepwiki.com/mcp) reached through the outbound gateway, both ways.
 
-1. Deterministic: the Capacity pilot deepwiki_topics (/root/agentic/test) calls read_wiki_structure from its plan, with no inference.
+1. Deterministic: the Capacity pilot deepwiki_topics (/root/atelier/validation_agentic/scenarios) calls read_wiki_structure from its plan, with no inference.
 2. Model-selected: a Matter pilot whose mcp section names deepwiki gets its tools natively, and Haiku calls one of them.
 
 Needs: BRIQUE_REAL_LLM=1 (the second test spends tokens); network access to mcp.deepwiki.com; the registry of security/mcp_registry.json
-installed for client_mcp_gateway (server deepwiki, plan /root/agentic/test/capacity/deepwiki_topics); the secret mcp_authority_key granted
+installed for client_mcp_gateway (server deepwiki, plan /root/atelier/validation_agentic/scenarios/capacity/deepwiki_topics); the secret mcp_authority_key granted
 to agentic_core. Judged on facts: the gateway's terminal state of each call and where it came from, never the wording.
 """
 import json
@@ -29,7 +29,7 @@ PILOT = {
     "mcp": {"servers": ["deepwiki"], "mandatory": ["deepwiki"], "max_calls_per_turn": 2},
 }
 DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-              "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+              "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
               "objective": {"name": PILOT_ID, "type": "pilot_definition",
                             "description": "Pilot of the real public MCP test: answers about GitHub repositories with the native tools of DeepWiki."},
               "subjective": {}}

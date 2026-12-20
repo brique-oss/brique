@@ -78,7 +78,7 @@
             },
             {
               "invoke": {
-                "@capacity": "/root/agentic/pilot.infer",
+                "@capacity": "/root/agentic/cognition/pilot.infer",
                 "as": "triage",
                 "with": {
                   "continuity_id": "$input.continuity_id",

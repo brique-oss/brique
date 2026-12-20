@@ -1,0 +1,337 @@
+{
+  "brique": {
+    "cap_name": "continuity.delete",
+    "max_duration_s": 600,
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "continuity",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "continuity.delete",
+    "description": "Deletes one continuity and its associated mailbox and runtime while preserving the consistency of parent, child, structure, and external historical relations."
+  },
+  "functional": {
+    "#root": {
+      "role": "Remove one continuity from the Brique world, optionally recurse through its descendants, clean every owned operational Matter and relation, and never rewrite history already materialized elsewhere.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "cascade": {
+            "type": "boolean"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "cascade": {
+            "type": "boolean"
+          },
+          "detached_children": {
+            "type": "array"
+          },
+          "deleted_children": {
+            "type": "array"
+          }
+        },
+        "@matter": {
+          "delete": {
+            "continuity": {},
+            "mailbox": {},
+            "runtime": {},
+            "journal": {}
+          },
+          "modify": {
+            "parent": {
+              "schema": "/root/agentic/continuity/schema/continuity_data"
+            },
+            "children": {
+              "schema": "/root/agentic/continuity/schema/continuity_data"
+            }
+          }
+        }
+      },
+      "effects": {
+        "continuity": "Deletes the target continuity header Matter.",
+        "mailbox": "Deletes the mailbox Matter owned by the target continuity.",
+        "runtime": "Deletes the runtime Matter owned by the target continuity.",
+        "parent": "Removes the deleted continuity id from its parent children relation when a parent exists.",
+        "children": "Either detaches surviving children or recursively deletes them according to cascade.",
+        "structure": "Removes every Structure reference to each deleted continuity.",
+        "external_history": "Leaves messages and effects already materialized in other continuities or external systems untouched.",
+        "journal": "Deletes the journal Matter of the continuity."
+      },
+      "transformation_contract": {
+        "morphing": "An existing continuity becomes absent from Brique together with its owned operational Matters and explicit local relations, while already materialized external history remains unchanged.",
+        "invariants": [
+          "Deleting a continuity never rolls back already materialized external effects.",
+          "Messages already stored in another continuity are never rewritten or deleted.",
+          "A deleted continuity leaves no owned mailbox or runtime behind.",
+          "A deleted continuity leaves no parent children reference behind.",
+          "A deleted continuity leaves no Structure reference behind.",
+          "cascade defaults to false.",
+          "Without cascade, children survive and their parent_id becomes empty.",
+          "With cascade, every descendant follows the same deletion semantics.",
+          "Deletion never creates a closed or archived continuity state.",
+          "A late external result never recreates a deleted continuity.",
+          "The Matter IDs of a continuity are derived from continuity_id as continuity_<id> (header), journal_<id>, mailbox_<id>, and runtime_<id>; callers never bind them.",
+          "A deleted continuity is always removed from the canonical continuities Structure, and the same rule applies recursively to every cascaded descendant.",
+          "Mutations of the Matters of one continuity are serialized by short critical-section locks keyed by continuity_id inside the agentic_core wrapper process: a lock is held only around a read, recompute and guarded write, never during an LLM inference, an external invoke or a wait; it is never the sole guarantee.",
+          "Every write to a mutable Matter carries expected_revision; a revision conflict causes a bounded read, recompute and retry.",
+          "Revision is opaque concurrency metadata and is never used as an application sequence.",
+          "Each Matter mutation is individually atomic; the operation as a whole is a recoverable multi-Matter operation with no rollback, whose global consistency is reconstructed through deterministic, idempotent steps and optimistic concurrency.",
+          "Locks held simultaneously are acquired in deterministic continuity_id order; a lock of a parent continuity is never held around a recursive call on a child, the state being revalidated when the call returns.",
+          "Deletion is a recoverable multi-step protocol executed in this order: children (cascade or detach), parent relation cleanup, Structure reference cleanup, runtime Matter, mailbox Matter, journal Matter, continuity header Matter last.",
+          "Each step treats an already absent or already cleaned target as an idempotent success when the remaining state is consistent; the absence of the continuity header Matter marks completion; a continuity header present without its mailbox, runtime or journal is a detectable partial deletion completed by re-running the deletion.",
+          "Deleting the runtime before the mailbox and the continuity prevents any new activation, since pilot.activate and mailbox.send fail on a missing runtime.",
+          "Writes to a parent or child Matter and to the canonical continuities Structure carry the same expected_revision guard, read just before the write.",
+          "A continuity already fully deleted yields an idempotent success with deleted false and no side effect.",
+          "A continuity that belongs to a lineage of successions is deleted only with cascade, which removes the whole lineage, newest generation first.",
+          "A deleted continuity leaves no reading cursor behind: the cursors of every reader on it are removed before its header, so that a rerun of an interrupted deletion finishes the cleaning.",
+          "Once invoked, continuity.delete performs the deletion immediately irrespective of runtime.status. Safe-point scheduling belongs to mailbox.send and pilot.activate."
+        ],
+        "success": [
+          "The target continuity Matter no longer exists.",
+          "Its mailbox and runtime no longer exist.",
+          "Its parent relation is cleaned when applicable.",
+          "Its Structure references are removed.",
+          "Without cascade, direct children survive as roots.",
+          "With cascade, all descendants are deleted recursively.",
+          "No historical data stored outside the deleted continuity is altered."
+        ],
+        "failure": [
+          "Fails if the target continuity bundle is internally inconsistent.",
+          "Fails if a required relation cleanup cannot be completed coherently.",
+          "Does not pretend rollback when some external effect already existed.",
+          "A partial deletion must remain explicitly detectable and recoverable rather than being reported as complete.",
+          "Fails explicitly with a concurrency failure when the bounded retries on revision conflict are exhausted.",
+          "Fails when the continuity belongs to a lineage of successions and cascade is not requested."
+        ],
+        "notes": [
+          "Physical Matter deletion is delegated to the engine-native matter.delete capacity.",
+          "Existing Matter mutations such as parent.children removal and child.parent_id clearing belong to matter.write.",
+          "Existing Structure mutations belong to structure.patch.",
+          "The contracts of matter.write, matter.delete, and structure.patch were retrieved from the engine and every section that calls them is now formalized.",
+          "continuity.delete may recursively invoke itself for cascade deletion.",
+          "Safe-point scheduling is an upstream control-delivery rule of mailbox.send and pilot.activate: while a continuity is running or waiting they defer the delete control, and invoke continuity.delete only at the applicable safe point. Once invoked, continuity.delete performs the deletion immediately and does not inspect runtime status.",
+          "Consequently, continuity.delete never interrupts active work when reached through the public control protocol; that guarantee is validated against the capacities that decide when to invoke it, not against direct invocation of continuity.delete.",
+          "Deletion order for each continuity: clean parent and children, remove the reference from the canonical continuities Structure, then runtime_<id>, mailbox_<id>, journal_<id>, and continuity_<id>.",
+          "The concurrency model of agentic_core is defined once in the document agentic_core_concurrency_model.",
+          "Implementation constraint: the in-memory object that duplicates the continuity for performance is evicted with the deletion of its Matters."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#prepare": {
+                "inputs": {
+                  "params": {
+                    "cascade": {
+                      "type": "boolean"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "cascade": {
+                      "type": "boolean"
+                    },
+                    "children": {
+                      "type": "array"
+                    },
+                    "parent_id": {
+                      "type": "string"
+                    },
+                    "continuity_matter_id": {
+                      "type": "string"
+                    },
+                    "mailbox_matter_id": {
+                      "type": "string"
+                    },
+                    "runtime_matter_id": {
+                      "type": "string"
+                    },
+                    "parent_matter_id": {
+                      "type": "string"
+                    },
+                    "child_matter_ids": {
+                      "type": "array"
+                    },
+                    "journal_matter_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#relations": {
+                          "inputs": {
+                            "params": {}
+                          },
+                          "outputs": {
+                            "payload": {
+                              "children": {
+                                "type": "array"
+                              },
+                              "parent_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "role": "Capture parent and child relations required for cleanup or recursive deletion.",
+                          "transformation_contract": {
+                            "morphing": "A target continuity becomes an explicit relation-cleanup plan."
+                          }
+                        }
+                      },
+                      {
+                        "#derive_matter_ids": {
+                          "inputs": {
+                            "params": {
+                              "children": {
+                                "type": "array"
+                              },
+                              "continuity_id": {
+                                "type": "string"
+                              },
+                              "parent_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "child_matter_ids": {
+                                "type": "array"
+                              },
+                              "continuity_matter_id": {
+                                "type": "string"
+                              },
+                              "mailbox_matter_id": {
+                                "type": "string"
+                              },
+                              "parent_matter_id": {
+                                "type": "string"
+                              },
+                              "runtime_matter_id": {
+                                "type": "string"
+                              },
+                              "journal_matter_id": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "role": "Derive the physical Matter IDs of the continuity, its parent, and its direct children from the convention continuity_<id> (header), journal_<id>, mailbox_<id>, runtime_<id>.",
+                          "transformation_contract": {
+                            "invariants": [
+                              "Matter IDs follow the convention continuity_<id> (header), journal_<id>, mailbox_<id>, runtime_<id>.",
+                              "parent_matter_id is absent when the continuity is a root.",
+                              "The owned Matter IDs are derived from continuity_id at preparation; parent and child Matter IDs are derived from the recorded relations when used."
+                            ],
+                            "morphing": "Logical continuity identifiers become the physical Matter IDs used by every later deletion step."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "role": "Resolve the target continuity and its relations and prepare the deletion before destructive effects begin.",
+                "transformation_contract": {
+                  "invariants": [
+                    "When the continuity header exists, its children and parent relations are known before destructive deletion starts.",
+                    "When the continuity header exists, preparation verifies its identity and the ownership of any existing mailbox and runtime."
+                  ],
+                  "morphing": "A continuity deletion request becomes a relation-cleanup and owned-state deletion plan."
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/continuity/continuity.unlink",
+                "with": {
+                  "continuity_id": "$input.continuity_id",
+                  "cascade": "$prepare.payload.cascade",
+                  "children": "$prepare.payload.children",
+                  "parent_id": "$prepare.payload.parent_id"
+                },
+                "as": "unlinked"
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/continuity/continuity.remove_owned",
+                "with": {
+                  "continuity_id": "$input.continuity_id"
+                },
+                "as": "removed"
+              }
+            },
+            {
+              "#settle": {
+                "inputs": {
+                  "params": {
+                    "cascade": {
+                      "type": "boolean"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "deleted_children": {
+                      "type": "array"
+                    },
+                    "detached_children": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "cascade": {
+                      "type": "boolean"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "deleted_children": {
+                      "type": "array"
+                    },
+                    "detached_children": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "role": "Return the explicit deletion result without recreating, archiving, or closing the removed continuity.",
+                "transformation_contract": {
+                  "invariants": [
+                    "No closed state is created.",
+                    "No deleted Matter is recreated.",
+                    "Late responses cannot implicitly reverse deletion."
+                  ],
+                  "morphing": "A completed continuity deletion becomes an explicit final deletion result."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

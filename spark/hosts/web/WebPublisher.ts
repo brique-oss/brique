@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, type Dirent } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -12,6 +12,7 @@ import {
   readdir,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -101,6 +102,7 @@ export async function publishSparkWeb(
   }
   const outputParent = path.dirname(output);
   await mkdir(outputParent, { recursive: true });
+  await removeAbandonedPublicationStages(outputParent);
   const stagingParent = await mkdtemp(path.join(outputParent, ".spark-publication-stage-"));
   const publication = path.join(stagingParent, "publication");
 
@@ -417,4 +419,30 @@ function localFile(value: string): string {
   const result = fileURLToPath(value);
   if (!path.isAbsolute(result)) throw new Error("Spark web asset path is not absolute");
   return result;
+}
+
+// A publication stage older than this was left by an interrupted publication (the Launcher's job is bounded at 10 min):
+// it is removed when the next publication starts (review X1-06, H-12). A publication in progress keeps its own.
+export const ABANDONED_PUBLICATION_STAGE_AGE_MS = 60 * 60 * 1000;
+
+export async function removeAbandonedPublicationStages(parent: string, now = Date.now()): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(parent, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(".spark-publication-stage-")) continue;
+    const directory = path.join(parent, entry.name);
+    try {
+      if (now - (await stat(directory)).mtimeMs < ABANDONED_PUBLICATION_STAGE_AGE_MS) continue;
+      await rm(directory, { recursive: true, force: true });
+      removed.push(directory);
+    } catch {
+      // gone meanwhile: left alone
+    }
+  }
+  return removed;
 }

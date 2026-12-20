@@ -58,7 +58,7 @@ class S32CrashWhileWaitingForASubContinuity(Scenario):
             {"when": {"step": "triage"}, "then": {"output": {"order_id": "A300"}}},
             {"when": {"step": "conclude"}, "then": {"output": {"answer": "A300 is held at customs: expect a delay."}}},
             {"when": {"continuity": kid, "stimulus": "none"},
-             "then": {"output": {"intentions": [{"id": "slow_{{call}}", "target_capacity": "/root/agentic/test/test.slow",
+             "then": {"output": {"intentions": [{"id": "slow_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow",
                                                  "parameters": {"gate": f"g_{kid}", "value": 1}, "await_response": True}],
                                  "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "slow_{{call}}"}]}}}},
             {"when": {"continuity": kid, "stimulus": "active_wait_result"},
@@ -76,7 +76,7 @@ class S32CrashWhileWaitingForASubContinuity(Scenario):
         await d.call(AGENTIC, "wrapper.restart", "execution", {"name": wrapper_of()}, timeout=30)
         await asyncio.sleep(4)
         await d.open_gate(f"g_{kid}")
-        out = await d.call(AGENTIC, "pilot.activate", "user", {"continuity_id": cid}, timeout=60)     # takes the orphan over, replays
+        out = await d.call(f"{AGENTIC}/runtime", "pilot.activate", "user", {"continuity_id": cid}, timeout=60)     # takes the orphan over, replays
         self.assertEqual(out["status"], "idle")
         await d.quiet(cid, kid)
         await d.assert_invariants(cid, kid)

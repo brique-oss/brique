@@ -35,6 +35,7 @@ class TinyScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         self.ids = []
 
     async def asyncTearDown(self):

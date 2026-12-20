@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -33,11 +34,15 @@ from .constants import (
     TYPE_MATTER,
     TYPE_USER,
 )
+from . import duration
 from .calls import CapacityCallError
 from .execution import WrapperBindingNotFoundError, current_delegation
 from .transit import TransitError
 from .transport import WRAPPER_FRAME_FORMAT
 from .util import new_id, utc_now_rfc3339
+
+
+_OVER = object()      # the capacity was answered `timeout` at its maximum duration
 
 
 class MessageRouter:
@@ -160,10 +165,44 @@ class MessageRouter:
             return
         await self.reject_unsupported(intention)
 
+    async def _within_max_duration(self, intention: dict[str, Any], target_context: str, cap_name: str) -> Any:
+        """Runs the capacity for at most its maximum duration (Wrapper.md §9.1). Past it the caller is answered ``timeout`` at once,
+        the task is cancelled and awaited through its cleanup, and ``_OVER`` is returned: a result it still returns is dropped."""
+        call = duration.CallState()
+        token = duration.current_call.set(call)
+        try:
+            # the task copies the context now: its heartbeat sees the end of the call
+            task = asyncio.ensure_future(self.runtime.capacity_executor.execute_capacity(target_context, cap_name, intention))
+        finally:
+            duration.current_call.reset(token)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=duration.max_duration_s(target_context, cap_name))
+        except BaseException:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        if done:
+            call.over = True
+            return task.result()
+        call.over = True
+        await self.runtime.transport.send(
+            self.error_response(intention, "timeout", "capacity exceeded its maximum duration", {"reason": "max_duration_exceeded"})
+        )
+        task.cancel()
+        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+        if not isinstance(outcome, BaseException):
+            self._release_payload_references(outcome)
+            log_event = getattr(self.runtime, "log_event", None)
+            if callable(log_event):
+                log_event("late_result_dropped", intention_id=intention.get("intention_id", ""), capacity=cap_name)
+        return _OVER
+
     async def route_capacity(self, intention: dict[str, Any], cap_name: str) -> None:
         target_context = self.runtime.target_context(intention)
         try:
-            payload = await self.runtime.capacity_executor.execute_capacity(target_context, cap_name, intention)
+            payload = await self._within_max_duration(intention, target_context, cap_name)
+            if payload is _OVER:
+                return
             try:
                 await self.runtime.transport.send(self.ok_response(intention, payload))
             except BaseException:

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -188,7 +189,7 @@ func TestSignedExternalResponsePersistsExactEnvelopeBeforeTransport(t *testing.T
 	}
 }
 
-func TestSignedExternalResponseRetainsAmbiguousOutcomeWithoutRewindingOnRejection(t *testing.T) {
+func TestSignedExternalResponseForgetsAmbiguousOutcomeWithoutRewinding(t *testing.T) {
 	fixture, loop, request := newSignedExternalTestLoop(t)
 	markFixtureRequestDispatched(t, loop, request, fixture.now)
 	delivery, _ := beginSignedResponse(t, request, circulation.ValueStatusRunning)
@@ -197,8 +198,8 @@ func TestSignedExternalResponseRetainsAmbiguousOutcomeWithoutRewindingOnRejectio
 	loop.reportSignedExternalEgressOutcome(signedExternalEgressReport{
 		Item: item, Outcome: InterfaceEgressOutcome{Definitive: false, Err: errors.New("network timeout")},
 	})
-	if len(loop.signedExternalPending) != 1 {
-		t.Fatal("ambiguous delivery did not retain exact pending envelope")
+	if len(loop.signedExternalPending) != 0 {
+		t.Fatal("an ambiguous delivery stays pending after it was traced")
 	}
 	_, next := beginSignedResponse(t, request, circulation.ValueStatusRunning)
 	if next.Sequence() != 1 {
@@ -209,7 +210,7 @@ func TestSignedExternalResponseRetainsAmbiguousOutcomeWithoutRewindingOnRejectio
 		Item: item, Outcome: InterfaceEgressOutcome{Definitive: true, StatusCode: 403, Err: errors.New("peer rejected")},
 	})
 	if len(loop.signedExternalPending) != 0 {
-		t.Fatal("definitive rejection remained pending")
+		t.Fatal("a late definitive rejection left something pending")
 	}
 	_, retry := beginSignedResponse(t, request, circulation.ValueStatusRunning)
 	if retry.Sequence() != 1 {
@@ -373,5 +374,43 @@ func TestALocalMessageThatCannotBeForwardedSendsNothingToThePeers(t *testing.T) 
 	case item := <-loop.ifaces["secure-peer"].SignedExternalEgress:
 		t.Fatalf("a local failure must not be signed to a peer: %+v", item)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Ambiguous outcomes do not accumulate: after more of them than the pending bound, a signed send
+// is still accepted (B-01).
+func TestAmbiguousSignedOutcomesDoNotFillThePendingTable(t *testing.T) {
+	_, loop, _ := newSignedExternalTestLoop(t)
+	for index := 0; index < maxSignedExternalPending+1; index++ {
+		item := signedExternalEgressItem{Key: "k" + strconv.Itoa(index), Envelope: []byte{1}}
+		if !loop.rememberSignedExternal(item) {
+			t.Fatalf("signed send %d refused: the pending table is full", index)
+		}
+		loop.reportSignedExternalEgressOutcome(signedExternalEgressReport{
+			Item: item, Outcome: InterfaceEgressOutcome{Definitive: false, Err: errors.New("network timeout")},
+		})
+	}
+}
+
+// A response the cache cannot hold is still sent: the work it reports is done (A2-02).
+func TestSignedExternalResponseIsSentWhenTheCacheIsFull(t *testing.T) {
+	previous := signedExternalTestLimits
+	signedExternalTestLimits = func() replay.Limits {
+		limits := replay.DefaultLimits()
+		limits.MaxCachedResponseBytes = 1
+		return limits
+	}
+	t.Cleanup(func() { signedExternalTestLimits = previous })
+
+	fixture, loop, request := newSignedExternalTestLoop(t)
+	markFixtureRequestDispatched(t, loop, request, fixture.now)
+	delivery, _ := beginSignedResponse(t, request, circulation.ValueStatusRunning)
+	if !loop.routeSignedExternalResponse(delivery) {
+		t.Fatal("a response that does not fit the cache was dropped")
+	}
+	select {
+	case <-loop.ifaces["secure-peer"].SignedExternalEgress:
+	default:
+		t.Fatal("a response that does not fit the cache was not sent")
 	}
 }

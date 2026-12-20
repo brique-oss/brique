@@ -32,7 +32,7 @@ func (ui *WebUI) remoteBackup(r *http.Request, entry remoteDeployment) (any, int
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		raw, err := sshScript(ctx, entry.deploymentTarget, nil, `set -eu; if [ -d "$1/backups" ]; then ls -1 "$1/backups"; fi`)
+		raw, err := sshScript(ctx, entry.target(), nil, `set -eu; if [ -d "$1/backups" ]; then ls -1 "$1/backups"; fi`)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -95,14 +95,7 @@ func (ui *WebUI) remotePublish(r *http.Request, entry remoteDeployment) (any, in
 		// The publication directory as it is, sent with tar (no extended attributes) and renamed into place.
 		pack := exec.CommandContext(ctx, "tar", "--no-xattrs", "-C", instance.PublicationPath, "-cf", "-", ".")
 		pack.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
-		archive, err := pack.StdoutPipe()
-		if err != nil {
-			return "", err
-		}
-		if err := pack.Start(); err != nil {
-			return "", fmt.Errorf("pack the publication: %w", err)
-		}
-		_, sendErr := sshScript(ctx, entry.deploymentTarget, archive, `set -eu
+		sendErr := sshStream(ctx, entry.target(), pack, `set -eu
 cd -- "$1/publication"
 if [ -e "$2" ]; then cat > /dev/null; exit 0; fi
 stage=$(mktemp -d ".incoming.XXXXXX")
@@ -110,7 +103,7 @@ tar -xf - -C "$stage" --no-same-owner
 chmod 700 "$stage"
 mv -- "$stage" "$2"
 `, instance.PublicationID)
-		if err := errors.Join(sendErr, pack.Wait()); err != nil {
+		if err := sendErr; err != nil {
 			return "", fmt.Errorf("send the publication: %w", err)
 		}
 		step("Selecting the publication on the server")

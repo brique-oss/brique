@@ -21,7 +21,7 @@ Condensed operational reference. Full rationale: `ui_block/UIBlock.md`. Ready-to
 ## Core facts
 
 - One React component per context = one Bloc. Lives at `<context_dir>/ui/<root_view>.tsx`, exported (named + default) as `<root_view>`.
-- `root_view` name must exactly match `brique.ui_config.root_view` in that context's `context.json`.
+- `root_view` name must exactly match `brique.ui_config.root_view` in that context's `context.json`, and use only letters, digits, `_` and `-` (Spark refuses any other).
 - Talks to the engine only via `@spark/pulse` (`PulseRuntime` + React hooks). Never hand-rolls transport messages, never reads matter substance outside `pulse.matter`, never implements business logic that belongs in a capacity.
 - Built by the Spark host (esbuild-wasm) into `<context_dir>/.spark/dist/ui/<root_view>.js` — that output dir is disposable, never hand-edit it, never commit it.
 - Component never reads `context.json` at runtime. Spark opens the engine WebSocket in its trusted Node host and injects `pulse`; renderer code must not open a direct WebSocket. `transportUrl` is metadata/standalone support only, and a direct browser fallback requires an explicitly allow-listed development origin.

@@ -10,7 +10,10 @@ CAP = "requirement.resolve"
 INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S = 5.0, 0.02, 0.2   # the bound of requirement.emit
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
 # <brique:capacity name="requirement.resolve">
+# <brique:section id="#root">
 async def requirement_resolve(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="requirement"), await resolve_params(params))
 # </brique:capacity>
@@ -53,15 +56,18 @@ def _operations(status: str, resolution: Dict[str, Any]):
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """Close an open, ready Requirement: its terminal status and its resolution together, only if it is still open."""
     # --- #validate -------------------------------------------------------------------------------------------------
+    # <brique:section id="#validate">
     ref = memory.check_ref(params.get("requirement"), ("document",), "requirement")
     status = params.get("status")
     resolution = requirement.check_resolution(status, params.get("resolution"))
     ctx_id, name = ref["ctx_id"], ref["name"]
 
     # --- #current: a terminal Requirement is answered without any write ---------------------------------------------
+    # <brique:section id="#current">
     resolved = not _settled(await _current(port, ctx_id, name), status, resolution, ctx_id, name)
 
     # --- #patch: status and resolution in one conditional item ----------------------------------------------------------
+    # <brique:section id="#patch">
     if resolved:
         patched = requirement.item(await requirement.reflexive(port, ctx_id, "edit.patch_meaning", {"items": [{
             "type": "document", "name": name, "semantic_patch": {"operations": _operations(status, resolution)}}]}))
@@ -74,7 +80,9 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             resolved = False
 
     # --- #publish ----------------------------------------------------------------------------------------------------
+    # <brique:section id="#publish">
     is_indexed = await requirement.discoverable(port, ctx_id, name, "objective.requirement.status", status, INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S)
 
     # --- #confirm ----------------------------------------------------------------------------------------------------
+    # <brique:section id="#confirm">
     return {"requirement": ref, "status": status, "resolved": resolved, "indexed": is_indexed}

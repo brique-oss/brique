@@ -521,6 +521,7 @@ func TestSignedLeaseBelongsToItsExactRouteGeneration(t *testing.T) {
 	}
 }
 
+//brique:covers MG-3
 func TestLeaseQuotaAlsoCoversLocalUIAndSignedPrincipal(t *testing.T) {
 	t.Run("local ui channel", func(t *testing.T) {
 		w := newLeaseWorld(t)

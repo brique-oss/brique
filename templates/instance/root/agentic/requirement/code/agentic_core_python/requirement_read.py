@@ -10,6 +10,7 @@ CAP = "requirement.read"
 
 
 # <brique:capacity name="requirement.read">
+# <brique:section id="#root">
 async def requirement_read(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="requirement"), await resolve_params(params))
 # </brique:capacity>
@@ -31,6 +32,7 @@ def _full(substance: Dict[str, Any], branch: Dict[str, Any]) -> Dict[str, Any]:
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """Return, for each Requirement reference, the content stored at the requested depth and its status."""
     # --- #validate: references and depth, grouped by Context -----------------------------------------------------
+    # <brique:section id="#validate">
     refs = params.get("requirements")
     depth = params.get("depth")
     if not isinstance(refs, list) or not refs:
@@ -45,10 +47,13 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             names.append(ref["name"])
 
     # --- #resolve: at most two reflexive calls per Context, whatever the number of Requirements in it ----------------
+    # <brique:section id="#resolve">
     resolved: Dict[tuple, Any] = {}
     for ctx_id, names in groups.items():
         try:
+            # <brique:section id="#descriptors">
             objectives = await memory.read_objectives(port, ctx_id, names)       # #descriptors
+            # <brique:section id="#paths">
             targets = await memory.read_targets(port, ctx_id, names)             # #paths
         except AgenticError as exc:                                              # a Context unreachable or not readable: each of its Requirements says so
             for name in names:
@@ -79,6 +84,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         path, branch = target
         if key not in loaded:
             try:
+                # <brique:section id="#load">
                 loaded[key] = requirement.check_substance(memory.read_file(path))
             except FileNotFoundError:
                 loaded[key] = ("not_found", "not_found", "the substance file is missing")
@@ -88,6 +94,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(value, tuple):
             results.append(_error(ref, *value))
             continue
+        # <brique:section id="#extract">
         content = _full(value, branch) if depth == "full" else value[depth]
         results.append({"requirement": ref, "depth": depth, "content": content, "status": branch.get("status"), "ok": True})
     return {"results": results, "total": len(results)}

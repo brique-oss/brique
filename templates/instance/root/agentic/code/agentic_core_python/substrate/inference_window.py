@@ -121,6 +121,16 @@ def closed_for(cid: str) -> bool:
     return window.holder is not None or window.reserved is not None or bool(window.queue)
 
 
+@asynccontextmanager
+async def write_guard(cid: str, yielding=None):
+    """Keep an outside writer's FIFO turn through its journal commit."""
+    if _role(cid) is not None:
+        yield
+    else:
+        async with hold(cid, yielding=yielding):
+            yield
+
+
 async def door(cid: str) -> None:
     """The door of the journal: returns when the current context may write."""
     if not closed_for(cid):

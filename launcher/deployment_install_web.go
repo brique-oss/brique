@@ -51,6 +51,11 @@ func (request deployRequest) validateWeb(instance Instance) error {
 	if _, err := deployment.Caddyfile(request.web()); err != nil {
 		return err
 	}
+	// A private origin (an IP address, served with Caddy's internal CA) listens only on a LAN, VPN or loopback
+	// address (review F-16).
+	if err := request.web().ValidateBindIP(request.BindIP); err != nil {
+		return err
+	}
 	return validateImageReference(request.ProxyImage)
 }
 
@@ -160,11 +165,14 @@ func deployedRootDescriptor(raw []byte) ([]byte, error) {
 			config["path"] = "/brique"
 		}
 		config["ingress_enabled"], config["egress_enabled"] = true, true
+		// Caddy relays every request from 127.0.0.1 and names the client address (B-02).
+		config["trusted_proxy"] = []any{"127.0.0.1"}
 		found = true
 	}
 	if !found {
 		communication["interfaces"] = append(interfaces, map[string]any{"name": "outerCtx", "driver": "https", "type": "outerCtx",
-			"config": map[string]any{"addr": deployment.SignedLoopback, "path": "/brique", "ingress_enabled": true, "egress_enabled": true}})
+			"config": map[string]any{"addr": deployment.SignedLoopback, "path": "/brique", "ingress_enabled": true, "egress_enabled": true,
+				"trusted_proxy": []any{"127.0.0.1"}}})
 	}
 	content, err := json.MarshalIndent(descriptor, "", "  ")
 	if err != nil {

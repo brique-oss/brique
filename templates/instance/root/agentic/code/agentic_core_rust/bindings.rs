@@ -7,13 +7,71 @@
 //! agentic_core_python and agentic_core_rust each serve the capacities given to them, so that the runtime knows which calls stay in
 //! this process and which go to the other wrapper. A change of mapping takes effect when the wrappers restart.
 
-use std::io::Write;
 use std::path::Path;
 
-use brique_wrapper::{json, BindingsFragment, CallError, HandlerResult, Map, Params, Runtime, Value};
+use brique_wrapper::{BindingsFragment, Runtime, Value};
 
-use crate::capacities::{Capacity, CAPACITIES};
-use crate::real::RealPort;
+use crate::capacity_errors::typed;
+
+use brique_wrapper::Map;
+
+use crate::substrate::errors::Res;
+use crate::substrate::port::Port;
+
+pub type Capacity = fn(&dyn Port, &Value) -> Res<Map<String, Value>>;
+
+/// (context relative to /root/agentic, name, run)
+pub const CAPACITIES: &[(&str, &str, Capacity)] = &[
+    ("runtime", crate::pilot_step::CAP, crate::pilot_step::run),
+    ("cognition", crate::vocabulary_collect::CAP, crate::vocabulary_collect::run),
+    ("runtime", crate::pilot_run::CAP, crate::pilot_run::run),
+    ("memory", crate::memory_evocation_record::CAP, crate::memory_evocation_record::run),
+    ("memory", crate::memory_evocation_perceive::CAP, crate::memory_evocation_perceive::run),
+    ("cognition", crate::inference_decide::CAP, crate::inference_decide::run),
+    ("cognition", crate::request_compose::CAP, crate::request_compose::run),
+    ("decision", crate::decision_apply::CAP, crate::decision_apply::run),
+    ("runtime", crate::control_drain::CAP, crate::control_drain::run),
+    ("continuity", crate::continuity_remove_owned::CAP, crate::continuity_remove_owned::run),
+    ("continuity", crate::continuity_unlink::CAP, crate::continuity_unlink::run),
+    ("mailbox", crate::mailbox_wake::CAP, crate::mailbox_wake::run),
+    ("mailbox", crate::mailbox_route::CAP, crate::mailbox_route::run),
+    ("continuity", crate::continuity_materialize::CAP, crate::continuity_materialize::run),
+    ("continuity", crate::projection_select::CAP, crate::projection_select::run),
+    ("requirement", crate::requirement_document_compose::CAP, crate::requirement_document_compose::run),
+    ("requirement", crate::requirement_candidate_validate::CAP, crate::requirement_candidate_validate::run),
+    ("memory", crate::memory_document_compose::CAP, crate::memory_document_compose::run),
+    ("memory", crate::memory_candidate_validate::CAP, crate::memory_candidate_validate::run),
+    ("continuity", crate::continuity_create::CAP, crate::continuity_create::run),
+    ("continuity", crate::continuity_delete::CAP, crate::continuity_delete::run),
+    ("continuity", crate::continuity_project::CAP, crate::continuity_project::run),
+    ("continuity", crate::continuity_stranded::CAP, crate::continuity_stranded::run),
+    ("continuity", crate::continuity_succeed::CAP, crate::continuity_succeed::run),
+    ("input", crate::input_answer::CAP, crate::input_answer::run),
+    ("input", crate::input_request::CAP, crate::input_request::run),
+    // each wrapper answers for its own runs under a name of its own: the other one asks it before taking a continuity over
+    ("runtime", "liveness.agentic_core_python", crate::liveness_answer::run),
+    ("runtime", "liveness.agentic_core_rust", crate::liveness_answer::run),
+    ("mailbox", crate::mailbox_ack::CAP, crate::mailbox_ack::run),
+    ("mailbox", crate::mailbox_read::CAP, crate::mailbox_read::run),
+    ("mailbox", crate::mailbox_release::CAP, crate::mailbox_release::run),
+    ("mailbox", crate::mailbox_send::CAP, crate::mailbox_send::run),
+    ("runtime", crate::pilot_activate::CAP, crate::pilot_activate::run),
+    ("cognition", crate::pilot_infer::CAP, crate::pilot_infer::run),
+    ("runtime", crate::pilot_launch::CAP, crate::pilot_launch::run),
+    ("continuity", crate::reading_mark::CAP, crate::reading_mark::run),
+    ("memory", crate::memory_memorize::CAP, crate::memory_memorize::run),
+    ("memory", crate::memory_perceive::CAP, crate::memory_perceive::run),
+    ("memory", crate::memory_prepare::CAP, crate::memory_prepare::run),
+    ("memory", crate::memory_read::CAP, crate::memory_read::run),
+    ("requirement", crate::requirement_emit::CAP, crate::requirement_emit::run),
+    ("requirement", crate::requirement_perceive::CAP, crate::requirement_perceive::run),
+    ("requirement", crate::requirement_prepare::CAP, crate::requirement_prepare::run),
+    ("requirement", crate::requirement_read::CAP, crate::requirement_read::run),
+    ("requirement", crate::requirement_resolve::CAP, crate::requirement_resolve::run),
+    ("prompt", crate::prompt_compose::CAP, crate::prompt_compose::run),
+    ("decision", crate::decision_normalize::CAP, crate::decision_normalize::run),
+    ("decision", crate::decision_validate::CAP, crate::decision_validate::run),
+];
 
 /// The directory of /root/agentic, where the descriptors of the capacities are: <ctx_dir> when the wrapper runs from its build
 /// directory, else found from this source tree.
@@ -31,49 +89,6 @@ fn served_here(agentic: &Path, context: &str, name: &str, wrapper: &str) -> bool
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let Ok(descriptor) = serde_json::from_str::<Value>(&text) else { return false };
     wrapper.is_empty() || descriptor.get("brique").and_then(|b| b.get("wrapper")).and_then(Value::as_str) == Some(wrapper)
-}
-
-/// The detail of an unexpected failure goes to a file of the wrapper's working directory: the process error stream may be discarded.
-fn record_unexpected(name: &str, kind: &str, text: &str) {
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let at = crate::substrate::ids::iso_millis(seconds * 1000);
-    let at = format!("{}Z", &at[..19]);
-    let line = json!({"at": at, "capacity": name, "type": kind, "error": text, "traceback": ""});
-    let path = Path::new(&std::env::var("BRIQUE_WORKDIR").unwrap_or_else(|_| ".".into())).join("unexpected_errors.jsonl");
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{line}");
-    }
-}
-
-/// The parameters as plain values: the transit references (@file, @object) resolved, once. "@matter" stays as it came.
-fn resolve(params: &Params) -> Result<Value, brique_wrapper::Error> {
-    let mut out = Map::new();
-    for (name, raw) in params.raw() {
-        let value = if name == "@matter" { raw.clone() } else { params.value(name)? };
-        out.insert(name.clone(), value);
-    }
-    Ok(Value::Object(out))
-}
-
-/// Bind a capacity so that its expected errors reach the caller as typed errors: an AgenticError carries its code, its reason and its
-/// details; any other failure stays unexpected (the runtime answers it with a generic failure and an error_id).
-fn typed(context: &'static str, name: &'static str, capacity: Capacity) -> impl Fn(&Params) -> HandlerResult + Send + Sync {
-    move |params: &Params| {
-        let port = RealPort::of_call(params, context, name);
-        let values = resolve(params)?;
-        match capacity(&port, &values) {
-            Ok(payload) => Ok(Value::Object(payload)),
-            Err(fault) if fault.is_agentic() => {
-                let mut details = fault.details.clone();
-                details.insert("reason".into(), json!(fault.reason));
-                Err(Box::new(CallError::new(fault.code().to_string(), fault.message.clone(), details)))
-            }
-            Err(fault) => {
-                record_unexpected(name, &fault.class, &fault.message);
-                Err(fault.text().into())
-            }
-        }
-    }
 }
 
 pub fn build_bindings(runtime: &Runtime) -> BindingsFragment {

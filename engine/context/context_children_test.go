@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -102,6 +103,8 @@ func TestControlOneChild_RejectsInvalidName(t *testing.T) {
 }
 
 // Two concurrent starts of one child must produce exactly one running child.
+//
+//brique:covers context.start | Children are processed sequentially and independently, in request order
 func TestChildOps_ConcurrentStartCreatesOneChild(t *testing.T) {
 	parentDir := t.TempDir()
 	writeChildContextFixture(t, parentDir, "kid")
@@ -145,6 +148,8 @@ func TestChildOps_ConcurrentStartCreatesOneChild(t *testing.T) {
 }
 
 // Concurrent restarts must leave a single live child, stopped with the parent.
+//
+//brique:covers context.restart | Children are processed sequentially and independently, in request order
 func TestChildOps_ConcurrentRestartLeavesOneChild(t *testing.T) {
 	parentDir := t.TempDir()
 	writeChildContextFixture(t, parentDir, "kid")
@@ -181,6 +186,8 @@ func TestChildOps_ConcurrentRestartLeavesOneChild(t *testing.T) {
 }
 
 // A child operation racing with Stop never leaves a running child behind.
+//
+//brique:covers context.stop | Children are processed sequentially and independently, in request order
 func TestChildOps_StopRacingStartLeavesNoRunningChild(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		parentDir := t.TempDir()
@@ -323,4 +330,36 @@ func TestNewContextLoop_BuildsChildrenConcurrentlyAndReportsFailures(t *testing.
 			t.Fatalf("child %s not stopped with parent: %v", name, st)
 		}
 	}
+}
+
+// A restart with an invalid context.json leaves the running child in place (zone C-08).
+//
+//brique:covers context.restart | The new context.json is read before the running child is stopped
+func TestChildOps_RestartWithAnInvalidDescriptorKeepsTheChild(t *testing.T) {
+	parentDir := t.TempDir()
+	writeChildContextFixture(t, parentDir, "kid")
+	parent := newContextLoopHarness(shared.ContextRunning)
+	parent.dir = parentDir
+	parent.frame.CtxId = "/parent"
+	out := make(chan circulation.Message, 16)
+	parent.frame.FamIn = junction.FamiliesInChanRegistry{shared.FamilyComm: contextDeliveryBridge(out, 16)}
+	if ok, reason := parent.controlOneChild(childOpStart, "kid"); !ok {
+		t.Fatalf("initial start: %s", reason)
+	}
+	parent.childMu.RLock()
+	kid := parent.childLoops["kid"]
+	parent.childMu.RUnlock()
+	if err := os.WriteFile(filepath.Join(parentDir, "kid", briqueContextFilename), []byte(`{"brique": {,}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := parent.controlOneChild(childOpRestart, "kid"); ok || !strings.Contains(reason, "keeps running") {
+		t.Fatalf("restart with an invalid descriptor = %v, %q", ok, reason)
+	}
+	parent.childMu.RLock()
+	current := parent.childLoops["kid"]
+	parent.childMu.RUnlock()
+	if current != kid || kid.State() != shared.ContextRunning {
+		t.Fatalf("the child did not keep running: current=%p kid=%p state=%v", current, kid, kid.State())
+	}
+	parent.Stop()
 }

@@ -5,16 +5,24 @@
     "ctx_name": "memory",
     "ctx_version": "1",
     "engine_config": {
-      "communication": {},
+      "communication": {
+        "ingress_buffer": 16,
+        "egress_buffer": 16
+      },
       "execution": {
+        "max_concurrent_jobs": 16,
         "default_invoke_timeout_ms": 0
       },
       "matter": {
+        "max_handlers": 32,
         "inline_max_bytes": 262144,
         "lease_ttl_ms": 30000,
         "max_upload_bytes": 268435456
       },
-      "reflexive": {},
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

@@ -20,7 +20,7 @@ def runtime_with(**capacities):
         ("", name): CapacityBinding("", name, symbol, serial=bool(getattr(symbol, "_brique_serial", False)))
         for name, symbol in capacities.items()
     }
-    return SimpleNamespace(registry=registry, transit=SimpleNamespace(emit_returns=False, release=lambda *_a, **_k: None))
+    return SimpleNamespace(registry=registry, transit=SimpleNamespace(release=lambda *_a, **_k: None))
 
 
 class SchedulerOrderTests(unittest.IsolatedAsyncioTestCase):

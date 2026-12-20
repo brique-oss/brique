@@ -173,14 +173,19 @@ def evaluated(state: Dict[str, Any], output: Any) -> Dict[str, Any]:
 
 
 def advance(event: Any, *, message: Any = None, state: Any = None, output: Any = None, validation: Any = None) -> Dict[str, Any]:
+    # <brique:section id="#begin">
     if event == "begin":
         return begin(message)
     if not isinstance(state, dict) or not isinstance(state.get("task"), dict):
         raise Refusal("state is required: the state returned by the previous step")
+    # <brique:section id="#formalized">
     if event == "formalized":
         return formalized(state, output)
+    # <brique:section id="#validated">
     if event == "validated":
         return validated(state, validation)
+    # <brique:section id="#evaluated">
     if event == "evaluated":
         return evaluated(state, output)
+    # <brique:section id="#refuse">
     raise Refusal(f"unknown event {event!r}: begin, formalized, validated or evaluated")

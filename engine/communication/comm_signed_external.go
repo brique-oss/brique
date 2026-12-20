@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -37,6 +38,14 @@ const (
 )
 
 func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool {
+	return l.routeSignedResponse(delivery, true)
+}
+
+// routeSignedResponse signs and sends a response to an admitted external request. With record
+// false the response is not written to the replay ledger: it answers a request the ledger could
+// not reserve (saturated, unavailable, over the principal quota), so a duplicate of it is a new
+// request again.
+func (l *CommLoop) routeSignedResponse(delivery junction.Delivery, record bool) bool {
 	message, valid := delivery.Message()
 	reservation, externalResponse := delivery.ExternalResponse()
 	if !valid || !externalResponse || message.Kind != circulation.ValueKindResponse {
@@ -90,17 +99,18 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 	item := signedExternalEgressItem{
 		Key: built.SignedEnvelopeHash(), Endpoint: machine.Target, RouteID: reservation.RouteID(),
 		RemoteInstanceID: peer.AudienceInstanceID, RemoteKeyID: signingKeyID,
-		Envelope: built.Bytes(), Message: message, Purpose: wire.PurposeResponse,
+		Envelope: built.Bytes(), Message: message, Purpose: wire.PurposeResponse, Interface: peer.Interface,
 	}
 	replayKey := replay.Key{
 		AudienceInstanceID: securityRuntime.InstanceID(),
 		PrincipalID:        reservation.PrincipalID(),
 		IntentionID:        reservation.IntentionID(),
 	}
-	switch reservation.Phase() {
-	case wire.ResponsePhaseRunning:
+	switch {
+	case !record:
+	case reservation.Phase() == wire.ResponsePhaseRunning:
 		err = securityRuntime.Replay().RecordRunning(replayKey, reservation.RequestHash(), item.Envelope)
-	case wire.ResponsePhaseFinal:
+	case reservation.Phase() == wire.ResponsePhaseFinal:
 		if reservation.Status() == circulation.ValueStatusError {
 			err = securityRuntime.Replay().Reject(replayKey, reservation.RequestHash(), item.Envelope)
 		} else {
@@ -108,6 +118,12 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 		}
 	default:
 		err = fmt.Errorf("invalid response phase")
+	}
+	if errors.Is(err, replay.ErrNotCached) {
+		// Recorded without its envelope (the response cache is full): the answer is sent all the
+		// same, the work it reports is done (A2-02).
+		l.sendToTrace(message, circulation.ValueTraceCommDrop, "response_not_cached", "the response cache is full: sent without a cached copy")
+		err = nil
 	}
 	if err != nil {
 		l.abortSignedExternal(message, reservation, "external response replay persistence failed")
@@ -146,7 +162,7 @@ func (l *CommLoop) routeSignedExternalResponse(delivery junction.Delivery) bool 
 		l.sendToTrace(message, circulation.ValueTraceCommReject, circulation.ValueReasonContextStopped, "communication loop is stopping")
 	default:
 		l.forgetSignedExternal(item.Key, item.Envelope)
-		l.sendToTrace(message, circulation.ValueTraceCommReject, "signed_external_queue_full", "protected external interface queue is full")
+		l.retrySignedResponse(item)
 	}
 	return true
 }
@@ -228,13 +244,20 @@ func (l *CommLoop) reportSignedExternalEgressOutcome(report signedExternalEgress
 		return
 	}
 	if !report.Outcome.Definitive {
-		l.signedExternalMu.Lock()
-		pending, exists := l.signedExternalPending[report.Item.Key]
-		matches := exists && bytes.Equal(pending.Envelope, report.Item.Envelope)
-		l.signedExternalMu.Unlock()
-		if matches {
-			l.sendToTrace(report.Item.Message, circulation.ValueTraceCommDrop, "delivery_outcome_unknown", "signed external delivery outcome is unknown")
+		// The send may or may not have arrived: it is forgotten, and nothing resends it (the replay ledger keeps
+		// what matters), so keeping the envelope would only fill signedExternalPending until every signed send is
+		// refused. A caller waiting for the answer of an intention is told at once that its outcome is unknown,
+		// instead of waiting for the silence of the peer (review X3-04).
+		item, exists := l.forgetSignedExternal(report.Item.Key, report.Item.Envelope)
+		if !exists {
+			return
 		}
+		if item.Purpose == wire.PurposeIntention {
+			l.cancelPendingExternalIntention(item)
+			l.failSignedExternalIntentionWith(item.Message, reasonDeliveryOutcomeUnknown, circulation.ValueOutcomeUnknown, "signed external delivery outcome is unknown")
+			return
+		}
+		l.sendToTrace(item.Message, circulation.ValueTraceCommDrop, reasonDeliveryOutcomeUnknown, "signed external delivery outcome is unknown")
 		return
 	}
 	item, exists := l.forgetSignedExternal(report.Item.Key, report.Item.Envelope)
@@ -242,6 +265,18 @@ func (l *CommLoop) reportSignedExternalEgressOutcome(report signedExternalEgress
 		return
 	}
 	if report.Outcome.Err == nil {
+		return
+	}
+	if errors.Is(report.Outcome.Err, errSignedPeerQueueFull) {
+		// Never sent: too many messages already wait for this peer (interface_https_peers.go). An
+		// intention is refused to its caller at once; a response is offered again, since its caller,
+		// on the peer, has no other way to learn the outcome.
+		if item.Purpose == wire.PurposeIntention {
+			l.cancelPendingExternalIntention(item)
+			l.failSignedExternalIntention(item.Message, "signed_external_queue_full", "protected external queue for this peer is full")
+			return
+		}
+		l.retrySignedResponse(item)
 		return
 	}
 	if item.Purpose == wire.PurposeIntention {

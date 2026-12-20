@@ -25,7 +25,7 @@
         "payload": {
           "updated_nodes": {
             "type": "integer",
-            "_comment": "Number of vocabulary nodes touched in the projection during this patch."
+            "_comment": "Number of new terminal value nodes inserted in the projection during this patch."
           },
           "updated_values": {
             "type": "integer",
@@ -39,26 +39,28 @@
       },
       "effects": {
         "projection_db": "The root vocabulary projection may be updated.",
-        "vocabulary_overlay": "The root vocabulary JSON overlay file may be atomically rewritten.",
+        "vocabulary_overlay": "Explicit enrichment and value removals update the SQLite vocabulary source associations transactionally; merged vocabulary.json and vocabulary.llm.txt are derived from the committed sources.",
         "vocabulary_llm": "The root LLM-readable vocabulary text file may be atomically regenerated from the JSON vocabulary tree."
       },
       "transformation_contract": {
         "morphing": "A root vocabulary patch becomes a new committed JSON overlay, regenerated LLM-readable vocabulary map, and projection state, with explicit patch statistics for the touched vocabulary nodes and values.",
         "invariants": [
-          "vocabulary.patch is root-only and rewrites the vocabulary overlay before updating the projection.",
+          "vocabulary.patch is root-only and commits vocabulary source associations before regenerating the derived overlay files.",
           "Manual additions are subject to the same semantic-path and compact-value filtering policy as observed vocabulary; a patch cannot bypass it.",
           "Short multiword semantic values are retained. Strings longer than 120 Unicode characters, multiline strings, URLs, filesystem paths, UUIDs, and hexadecimal strings of at least 32 characters are filtered out.",
           "The LLM vocabulary file is derived from the JSON vocabulary tree and contains only the hierarchical four-axis category/path map, without values.",
-          "Patch application is a deterministic deep-merge where existing overlay values can override observed defaults.",
-          "Projection insertion is add-only in v1 and does not remove existing projected vocabulary nodes."
+          "Explicit enrichment is retained independently of Context observations, so excluding an observing Context does not erase an explicitly added term.",
+          "New values are additive; explicit value removals and exclusion of a Context source retract the corresponding contributions."
         ],
         "success": [
           "On success, vocabulary.patch returns updated_nodes, updated_values, and duration_ms.",
-          "Successful execution atomically writes vocabulary.json and vocabulary.llm.txt, then applies the patch to the vocabulary projection."
+          "Successful execution updates the SQLite vocabulary associations and writes vocabulary.json and vocabulary.llm.txt by atomic replacement."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails when params.patch is missing, when the vocabulary JSON or LLM artifact cannot be written, or when the projection database cannot apply the add-only patch."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason missing_patch: params.patch is missing.",
+          "code configuration, reason schema_create_failed or vocab_schema_failed; code unavailable, reason db_open_failed or tx_begin_failed; code internal, reason mkdir_failed, vocab_source_failed, scan_failed or meta_failed: the projection cannot be prepared or the patch cannot be staged, and nothing is committed.",
+          "code internal, reason vocab_patch_apply_failed: the projection cannot apply the patch, and nothing is committed; reason write_failed: the associations are committed but vocabulary.json or vocabulary.llm.txt cannot be written. The vocabulary stays marked pending and the next finalizing pass (vocabulary.patch, vocabulary.delete, meaning.update or meaning.rebuild) regenerates both files."
         ],
         "notes": [
           "updated_values is currently fixed to zero in v1 because value-specific accounting is not tracked separately.",

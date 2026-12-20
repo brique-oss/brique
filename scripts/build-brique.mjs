@@ -51,8 +51,10 @@ const browserHostBin = path.join(outputDir, "brique-browser-host" + suffix);
 
 // Release packages do not need DWARF debugger data. Keep the Go symbol and
 // line tables so panic traces and operational diagnostics remain readable.
+// -trimpath keeps the paths of this computer out of the binaries (they are sent to servers) and makes a build the same
+// from any clone; panic traces then name module paths, which stay readable.
 const goBuildArgs = (output, packagePath) => [
-  "build", "-C", rootDir,
+  "build", "-C", rootDir, "-trimpath",
   ...(release ? ["-ldflags=-w"] : []),
   "-o", output, packagePath,
 ];

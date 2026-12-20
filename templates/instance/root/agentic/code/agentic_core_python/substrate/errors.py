@@ -62,7 +62,7 @@ class AlreadyAnswered(Refused):
 
 class ConfigurationError(AgenticError):
     """A pilot definition that cannot be used as it is configured (an explicit prompt composition that is malformed or unreadable): the
-    configuration must change, the continuity is intact (/root/agentic/document/prompt_composition)."""
+    configuration must change, the continuity is intact (/root/agentic/prompt/document/prompt_composition)."""
     code = "configuration"
     reason = "pilot_configuration"
 
@@ -117,7 +117,7 @@ class EngineError(AgenticError):
         super().__init__(message, details=details)
 
 
-BY_REASON = {cls.reason: cls for cls in (InvalidRequest, NotFound, Refused, ConsistencyError, IdentityConflict, ConcurrencyError,
+BY_REASON = {cls.reason: cls for cls in (InvalidRequest, NotFound, Refused, ConfigurationError, ConsistencyError, IdentityConflict, ConcurrencyError,
                                          MessageParked, WaitTimeout, RequestCancelled, RequestClosed, AlreadyAnswered)}
 
 

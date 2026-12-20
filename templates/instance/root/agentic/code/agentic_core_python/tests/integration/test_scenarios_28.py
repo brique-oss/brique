@@ -11,7 +11,7 @@ from .scenarios_base import SKIP, SKIP_REASON, Scenario, awaited, intention, say
 ECHO = {"ctx_id": TEST, "element_kind": "capacity", "name": "test.echo"}
 PILOT_ID = "it_memory_pilot"
 PILOT_DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-                    "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+                    "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
                     "objective": {"name": PILOT_ID, "type": "pilot_definition",
                                   "description": "Scenario-driven pilot of the integration test, with agentic memory: the fake LLM decides."},
                     "subjective": {}}

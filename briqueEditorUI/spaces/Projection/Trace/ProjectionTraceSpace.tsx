@@ -15,12 +15,12 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useBriqueSubstrate } from "../../../React_Substrate_Adapter/context.js";
+import { useBriqueSubstrate, useReconnectEpoch } from "../../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../../Brique_Substrate/capability/index.js";
 import type { CapabilityClient, TraceCapacityStatistics, TraceEvent, TraceFilters, TraceTimeRange } from "../../../Brique_Substrate/capability/typed.js";
 import type { InspectionTarget } from "../../Inspection/contracts.js";
 import { HoverText } from "../../shared/HoverText.js";
-import { buildTraceCausalGraph, deduplicateTraceEvents, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceFlowTimeRange, traceReadIsPartial, traceRouteContexts, traceScrollReachedLoadBoundary, traceSearchTimeRangeBetween, traceWindowRangeBetween, type TraceCausalGraph, type TraceCapacityLayer, type TraceIntentionNode, type TraceLayerSelection, type TraceMatterRef, type TraceWindowUnit } from "./traceExplorerModel.js";
+import { buildTraceCausalGraph, deduplicateTraceEvents, mergeTraceEventPage, parseIntentionContent, traceCapacityContext, traceCapacityLayer, traceCapacityLayers, traceEventIntentionContent, traceEventIsAnomaly, traceEventRelations, traceEventRouteEndpoints, traceEventVisibleInLayers, traceFlowRootMissing, traceFlowTimeRange, traceListFooter, traceReadIsPartial, traceRouteContexts, traceSearchNotice, traceScrollReachedLoadBoundary, traceSearchTimeRangeBetween, traceWindowRangeBetween, type TraceCausalGraph, type TraceCapacityLayer, type TraceIntentionNode, type TraceLayerSelection, type TraceListFooter, type TraceMatterRef, type TraceWindowUnit } from "./traceExplorerModel.js";
 
 type TraceMode = "context" | "flow";
 type MessageFilter = "all" | "intention" | "response" | "anomaly";
@@ -35,7 +35,7 @@ type LocalState =
 type FlowState =
   | { kind: "idle" }
   | { kind: "loading"; rootId: string }
-  | { kind: "ready"; rootId: string; graph: TraceCausalGraph; events: TraceEvent[]; contexts: string[]; failures: string[] }
+  | { kind: "ready"; rootId: string; graph: TraceCausalGraph; events: TraceEvent[]; contexts: string[]; failures: string[]; windowed: boolean }
   | { kind: "error"; rootId: string; message: string };
 
 export type ProjectionTraceSpaceProps = {
@@ -110,7 +110,7 @@ export function ProjectionTraceSpace({ active, context, onSelectedElementChange 
         ...mergeTraceEventPage([], page.events, 0, TRACE_PAGE_SIZE),
         durationMs: page.durationMs,
         loadingMore: false,
-        notice: instanceSearch ? `Entire instance searched${intentionId ? " without time window" : ""}` : undefined,
+        notice: traceSearchNotice(instanceSearch, !!intentionId, page.diagnostics),
         query: { context: queryContext, scope, filters, includePayloads, timeRange },
       });
     } catch (error) {
@@ -133,20 +133,27 @@ export function ProjectionTraceSpace({ active, context, onSelectedElementChange 
     }
   }, [client, localState]);
 
+  const reconnectEpoch = useReconnectEpoch();
   useEffect(() => {
     if (active) void loadLocal();
-  }, [active, inspectedContext, requestVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, inspectedContext, requestVersion, reconnectEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const loadFlow = useCallback(async (rootId: string) => {
+  const loadFlow = useCallback(async (rootId: string, withoutWindow = false) => {
     if (!rootId || !inspectedContext) return;
     const request = ++flowRequestRef.current;
     setFlowState({ kind: "loading", rootId });
     try {
-      const timeRange = traceFlowTimeRange(localEvents(localState), rootId, Date.now() * 1_000_000);
+      const timeRange = withoutWindow ? undefined : traceFlowTimeRange(localEvents(localState), rootId, Date.now() * 1_000_000);
       const flow = await readTraceEvents(client, "/root", { root_intention_id: rootId }, includePayloads, 5_000, "ts_ns ASC", timeRange, "instance");
       if (request !== flowRequestRef.current) return;
-      const failures = [...(flow.limitReached ? ["5,000-event flow limit reached"] : []), ...(flow.partial ? ["trace read budget reached"] : [])];
-      setFlowState({ kind: "ready", rootId, graph: buildTraceCausalGraph(flow.events), events: flow.events, contexts: traceRouteContexts(flow.events), failures });
+      // A root read outside the window (an older flow, or a list that shows only its end) leaves the tree partial (review I-10).
+      const rootMissing = traceFlowRootMissing(flow.events, rootId);
+      const failures = [
+        ...(flow.limitReached ? ["5,000-event flow limit reached"] : []),
+        ...(flow.partial ? ["trace read budget reached"] : []),
+        ...(rootMissing ? [timeRange ? "root intention outside the window read" : "root intention not found in the trace"] : []),
+      ];
+      setFlowState({ kind: "ready", rootId, graph: buildTraceCausalGraph(flow.events), events: flow.events, contexts: traceRouteContexts(flow.events), failures, windowed: !!timeRange });
     } catch (error) {
       if (request === flowRequestRef.current) setFlowState({ kind: "error", rootId, message: errorMessage(error) });
     }
@@ -238,13 +245,13 @@ export function ProjectionTraceSpace({ active, context, onSelectedElementChange 
         </EventViewport>
       </>}
 
-      {mode === "flow" && <FlowView flowState={flowState} onContext={(value) => { setInspectedContext(value); setMode("context"); }} onNode={focusNode} selectedId={selectedIntentionId} />}
+      {mode === "flow" && <FlowView flowState={flowState} onContext={(value) => { setInspectedContext(value); setMode("context"); }} onNode={focusNode} onReadWithoutWindow={(rootId) => void loadFlow(rootId, true)} selectedId={selectedIntentionId} />}
       {selectedEvent && mode !== "flow" && <EventDetail client={client} context={selectedEvent.context_id || inspectedContext} event={selectedEvent} includePayloads={includePayloads} onClose={() => setSelectedEvent(undefined)} timeRange={statisticsTimeRange} />}
     </section>
   );
 }
 
-function FlowView({ flowState, selectedId, onNode, onContext }: { flowState: FlowState; selectedId: string | undefined; onNode: (node: TraceIntentionNode) => void; onContext: (context: string, intentionId: string) => void }) {
+function FlowView({ flowState, selectedId, onNode, onContext, onReadWithoutWindow }: { flowState: FlowState; selectedId: string | undefined; onNode: (node: TraceIntentionNode) => void; onContext: (context: string, intentionId: string) => void; onReadWithoutWindow: (rootId: string) => void }) {
   if (flowState.kind === "idle") return <EmptyState text="Select an intention to build its complete flow." />;
   if (flowState.kind === "loading") return <EmptyState text={`Building flow ${shortId(flowState.rootId)}…`} />;
   if (flowState.kind === "error") return <EmptyState error text={flowState.message} />;
@@ -259,6 +266,7 @@ function FlowView({ flowState, selectedId, onNode, onContext }: { flowState: Flo
         {root && selected?.id !== root.id && <InlineButton onClick={() => onNode(root)}>root {shortId(root.id)}</InlineButton>}
         {parent && <InlineButton onClick={() => onNode(parent)}>parent {shortId(parent.id)}</InlineButton>}
         {flowState.failures.length > 0 && <span style={styles.warning}>{flowState.failures.join(" · ")} · partial tree</span>}
+        {flowState.failures.length > 0 && flowState.windowed && <InlineButton onClick={() => onReadWithoutWindow(flowState.rootId)} title="Read the whole trace of the instance for this flow">read without window</InlineButton>}
       </span>
     </div>
     <div style={styles.flowCanvas}>{roots.length === 0 && <EmptyState text="No correlated intention was found for this root." />}{roots.map((id) => <FlowBranch graph={flowState.graph} id={id} key={id} onContext={onContext} onNode={onNode} selectedId={selectedId} visited={new Set()} />)}</div>
@@ -418,7 +426,17 @@ function EventViewport({ state, context, events, children, onLoadMore, scrollByC
       loadMorePendingRef.current = true;
       onLoadMore();
     }
-  }} ref={viewportRef} style={styles.timeline}>{!context && <EmptyState text="Select a Context to inspect its trace." />}{context && state.kind === "idle" && <EmptyState text="Open Trace to load events." />}{state.kind === "loading" && events.length === 0 && <EmptyState text="Reading trace…" />}{state.kind === "error" && events.length === 0 && <EmptyState error text={state.message} />}{state.kind === "error" && events.length > 0 && <div style={styles.warning}>{state.message} · showing previous result</div>}{state.kind === "ready" && events.length === 0 && !state.hasMore && <EmptyState text="No event matches these filters." />}{children}{state.kind === "ready" && (state.loadingMore || state.loadMoreError || (!state.hasMore && events.length > 0)) && <div style={styles.loadMore}>{state.loadingMore ? "Loading older events…" : state.loadMoreError ? <><span style={styles.warning}>{state.loadMoreError}</span><button onClick={onLoadMore} style={styles.inlineButton} type="button">Retry</button></> : "Beginning of selected window"}</div>}</div>;
+  }} ref={viewportRef} style={styles.timeline}>{!context && <EmptyState text="Select a Context to inspect its trace." />}{context && state.kind === "idle" && <EmptyState text="Open Trace to load events." />}{state.kind === "loading" && events.length === 0 && <EmptyState text="Reading trace…" />}{state.kind === "error" && events.length === 0 && <EmptyState error text={state.message} />}{state.kind === "error" && events.length > 0 && <div style={styles.warning}>{state.message} · showing previous result</div>}{state.kind === "ready" && events.length === 0 && <EmptyState text={state.hasMore ? "No event matches these filters in what was read." : "No event matches these filters."} />}{children}{state.kind === "ready" && <ListFooter footer={traceListFooter(state, events.length)} error={state.loadMoreError} onLoadMore={onLoadMore} />}</div>;
+}
+
+// The foot of the list: while older events remain, a button asks for them, so that a filtered list too short to scroll still
+// reaches them (review I-04).
+function ListFooter({ footer, error, onLoadMore }: { footer: TraceListFooter; error?: string; onLoadMore: () => void }) {
+  if (footer === "none") return null;
+  return <div style={styles.loadMore}>{footer === "loading" ? "Loading older events…"
+    : footer === "error" ? <><span style={styles.warning}>{error}</span><button onClick={onLoadMore} style={styles.inlineButton} type="button">Retry</button></>
+    : footer === "older" ? <button onClick={onLoadMore} style={styles.inlineButton} type="button">Load older events</button>
+    : "Beginning of selected window"}</div>;
 }
 
 function PayloadToggle({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) { return <label style={styles.checkboxLabel}><input checked={checked} onChange={(event) => onChange(event.target.checked)} type="checkbox" />Payloads</label>; }
@@ -483,10 +501,10 @@ async function readTracePage(
   orderBy: "ts_ns ASC" | "ts_ns DESC",
   timeRange?: TraceTimeRange,
   scope: TraceSearchScope = "context",
-): Promise<{ events: TraceEvent[]; durationMs?: number; partial: boolean }> {
+): Promise<{ events: TraceEvent[]; durationMs?: number; partial: boolean; diagnostics?: unknown }> {
   const result = await client.trace.inspect(context, { mode: "events", limit, offset, order_by: orderBy, include_payloads: includePayloads, filters, time_range: timeRange, scope });
   if (!result.ok) throw new Error(result.error?.message ?? `Unable to inspect trace in ${context}`);
-  return { events: result.payload?.events ?? [], durationMs: result.payload?.duration_ms, partial: traceReadIsPartial(result.payload?.diagnostics) };
+  return { events: result.payload?.events ?? [], durationMs: result.payload?.duration_ms, partial: traceReadIsPartial(result.payload?.diagnostics), diagnostics: result.payload?.diagnostics };
 }
 
 async function mapWithConcurrency<T, R>(values: T[], concurrency: number, task: (value: T) => Promise<R>): Promise<R[]> {

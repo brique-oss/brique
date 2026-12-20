@@ -40,11 +40,6 @@ func (d *Dir) SimulateAs(principal, actor, verb, target string) (policysrc.Decis
 	return SimulateSourceAs(src, principal, actor, verb, target)
 }
 
-// SimulateSource is Simulate over an already loaded source.
-func SimulateSource(src *policysrc.Source, principal, verb, target string) (policysrc.Decision, error) {
-	return SimulateSourceAs(src, principal, "", verb, target)
-}
-
 // SimulateSourceAs is SimulateAs over an already loaded source.
 func SimulateSourceAs(src *policysrc.Source, principal, actor, verb, target string) (policysrc.Decision, error) {
 	if _, exists := src.Principals[principal]; !exists {

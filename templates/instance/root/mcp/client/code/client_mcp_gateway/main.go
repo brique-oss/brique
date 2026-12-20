@@ -46,8 +46,7 @@ func main() {
 	}
 	rt := wrapper.NewRuntime()
 	if err := rt.Run(BuildBindings); err != nil {
-		s := err.Error()
-		if strings.Contains(s, "connection refused") {
+		if wrapper.IsConnectionRefused(err) {
 			os.Exit(0)
 		}
 		fmt.Fprintf(os.Stderr, "wrapper fatal error: %v\n", err)

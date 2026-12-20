@@ -37,8 +37,11 @@ enum Target {
     Failed(String, String, String),
 }
 
+// <brique:capacity name="requirement.read">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #validate: references and depth, grouped by Context -----------------------------------------------------
+    // <brique:section id="#validate">
     let refs = match params.get("requirements") {
         Some(Value::Array(list)) if !list.is_empty() => list.clone(),
         _ => return Err(invalid("requirements is required: a non-empty list of element_ref of kind document", Map::new())),
@@ -62,8 +65,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
     }
     // --- #resolve: at most two reflexive calls per Context, whatever the number of Requirements in it ----------------
+    // <brique:section id="#resolve">
     let mut resolved: HashMap<(String, String), Target> = HashMap::new();
     for (ctx_id, names) in &groups {
+        // <brique:section id="#descriptors">
+        // <brique:section id="#paths">
         let both = memory::read_objectives(port, ctx_id, names).and_then(|o| Ok((o, memory::read_targets(port, ctx_id, names)?)));
         let (objectives, targets) = match both {
             Err(f) if f.is_agentic() => {
@@ -103,6 +109,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             Target::Found(p, b) => (p.clone(), b.clone()),
         };
         if !loaded.contains_key(&key) {
+            // <brique:section id="#load">
             let value = match port.file_read(&path).and_then(|text| requirement::check_substance(&text)) {
                 Ok(v) => Ok(v),
                 Err(f) if f.class == "FileNotFoundError" => Err(("not_found".into(), "not_found".into(), "the substance file is missing".into())),
@@ -116,6 +123,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         match &loaded[&key] {
             Err((c, re, m)) => results.push(error(r, c, re, m)),
             Ok(value) => {
+                // <brique:section id="#extract">
                 let content = if depth == "full" { full(value, &branch) } else { value[depth.as_str()].clone() };
                 results.push(json!({"requirement": r, "depth": depth, "content": content, "status": branch.get("status").cloned().unwrap_or(Value::Null), "ok": true}));
             }
@@ -124,3 +132,4 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     let total = results.len();
     Ok(obj(json!({"results": results, "total": total})))
 }
+// </brique:capacity>

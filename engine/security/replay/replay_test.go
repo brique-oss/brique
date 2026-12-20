@@ -71,6 +71,7 @@ func TestReserveDuplicateConflictAndDurableRecovery(t *testing.T) {
 	}
 }
 
+//brique:covers intention.import | The durable anti-replay key is the recipient instance, sender principal and Intention identifier.
 func TestCompletedResponseSurvivesRestartAndDoesNotAlias(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "replay.journal")
 	ledger := openTestLedger(t, path, DefaultLimits())
@@ -271,8 +272,57 @@ func TestLimitsFailClosed(t *testing.T) {
 	if err := ledger.MarkDispatched(testKey(1), testHash(1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.RecordRunning(testKey(1), testHash(1), []byte("12345")); !errors.Is(err, ErrSaturated) {
+	// A response over the cache budget is recorded without its envelope, never refused (A2-02).
+	if err := ledger.RecordRunning(testKey(1), testHash(1), []byte("12345")); !errors.Is(err, ErrNotCached) || errors.Is(err, ErrSaturated) {
 		t.Fatalf("cache saturation error = %v", err)
+	}
+	if entry, _ := ledger.Lookup(testKey(1)); entry.State != StateRunning || entry.LatestRunning != nil {
+		t.Fatalf("running over the budget = %+v", entry)
+	}
+}
+
+// One principal reading large answers fills its own share of the cache, not everyone's: the
+// answers of another principal are still cached, and a final answer over the budget is recorded
+// as outcome_unknown, a stable refusal for its duplicates (A2-02).
+func TestCachedBytesAreBoundedPerPrincipal(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxCachedResponseBytes = 1 << 20
+	limits.MaxCachedBytesPerPrincipal = 100
+	ledger := openTestLedger(t, filepath.Join(t.TempDir(), "replay.journal"), limits)
+	defer ledger.Close()
+	expires := time.Now().UTC().Add(time.Minute)
+	alpha := func(index int) Key {
+		return Key{AudienceInstanceID: "prod-b", PrincipalID: "peer-alpha", IntentionID: fmt.Sprintf("123e4567-e89b-42d3-a456-42661417401%d", index)}
+	}
+	answer := make([]byte, 60)
+	for index := 0; index < 2; index++ {
+		key := alpha(index)
+		if _, err := ledger.Reserve(key, testHash(byte(index)), expires, expires.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.MarkDispatched(key, testHash(byte(index))); err != nil {
+			t.Fatal(err)
+		}
+		err := ledger.Complete(key, testHash(byte(index)), answer)
+		entry, _ := ledger.Lookup(key)
+		switch index {
+		case 0:
+			if err != nil || entry.State != StateCompleted || len(entry.TerminalEnvelope) != 60 {
+				t.Fatalf("first answer = %v, %+v", err, entry)
+			}
+		case 1:
+			if !errors.Is(err, ErrNotCached) || entry.State != StateOutcomeUnknown || entry.TerminalEnvelope != nil {
+				t.Fatalf("answer over the principal budget = %v, %+v", err, entry)
+			}
+		}
+	}
+	beta := Key{AudienceInstanceID: "prod-b", PrincipalID: "peer-beta", IntentionID: "123e4567-e89b-42d3-a456-426614174099"}
+	if _, err := ledger.Reserve(beta, testHash(9), expires, expires.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_ = ledger.MarkDispatched(beta, testHash(9))
+	if err := ledger.Complete(beta, testHash(9), answer); err != nil {
+		t.Fatalf("another principal's answer is not cached: %v", err)
 	}
 }
 

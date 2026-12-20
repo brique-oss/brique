@@ -37,7 +37,7 @@ PILOT = {
     "mcp": {"servers": ["oauthcrm"], "max_calls_per_turn": 2},
 }
 DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-              "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+              "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
               "objective": {"name": PILOT_ID, "type": "pilot_definition",
                             "description": "Pilot of the real OAuth MCP test: reads customer records through an OAuth-protected MCP server."},
               "subjective": {}}

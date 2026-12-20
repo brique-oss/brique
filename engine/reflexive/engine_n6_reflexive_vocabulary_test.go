@@ -74,32 +74,6 @@ func writeVocabularyJSONFixture(t *testing.T, abs string, v any) {
 	}
 }
 
-func hasVocabularySeg(children []any, seg string) bool {
-	for _, raw := range children {
-		child, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if child["kind"] == "seg" && child["seg"] == seg {
-			return true
-		}
-	}
-	return false
-}
-
-func hasVocabularyTextValue(children []any, want string) bool {
-	for _, raw := range children {
-		child, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if child["kind"] == "val" && child["vtype"] == "text" && child["v_text"] == want {
-			return true
-		}
-	}
-	return false
-}
-
 func containsAnyValue(values []any, want any) bool {
 	for _, value := range values {
 		if value == want {
@@ -107,6 +81,114 @@ func containsAnyValue(values []any, want any) bool {
 		}
 	}
 	return false
+}
+
+//brique:covers meaning.rebuild | A Context with brique.projection.enable=false and all its descendants are excluded
+//brique:covers meaning.rebuild | Vocabulary provenance is retained per Context and separately for explicit enrichment
+//brique:covers meaning.update | Context exclusion applies to synchronous scanning and explicitly targeted updates
+//brique:covers meaning.update | Excluding a Context retracts its retained vocabulary observations
+//brique:covers vocabulary.patch | Explicit enrichment is retained independently of Context observations
+//brique:covers vocabulary.delete | Deleting a vocabulary path removes it from every provenance source
+//brique:covers meaning.rebuild | Vocabulary materialization applies one shared filter
+//brique:covers meaning.update | Incremental vocabulary enrichment applies the same semantic filtering policy
+//brique:covers meaning.update | Successful updates refresh participating projection rows
+func TestProjectionParticipationAndVocabularyProvenance(t *testing.T) {
+	h := newEngineN6Harness(t)
+	const hidden = "/root/projection_probe"
+	const descendant = hidden + "/child"
+	contextDescriptor := func(enable bool) map[string]any {
+		return map[string]any{"brique": map[string]any{"ctx_name": "probe", "projection": map[string]any{"enable": enable}},
+			"objective": map[string]any{}, "functional": map[string]any{}, "subjective": map[string]any{}}
+	}
+	setEnabled := func(enable bool) {
+		writeVocabularyJSONFixture(t, filepath.Join(h.rootDir, "projection_probe", "context.json"), contextDescriptor(enable))
+	}
+	writeTerms := func(dir, name string, terms ...string) {
+		writeVocabularyJSONFixture(t, filepath.Join(h.rootDir, dir, "capacity", name+".json"), map[string]any{
+			"brique": map[string]any{"cap_name": name}, "objective": map[string]any{"projection_probe_terms": terms},
+			"functional": map[string]any{}, "subjective": map[string]any{},
+		})
+	}
+	checkOK := func(id, cap string, params map[string]any) {
+		t.Helper()
+		resp := callN6Reflexive(t, h, "/root", id, cap, params)
+		if resp.Status != circulation.ValueStatusOK {
+			t.Fatalf("%s: %v", cap, resp.Error)
+		}
+	}
+	checkProjected := func(id string, want bool) {
+		t.Helper()
+		rows := mustMeaningResultRows(t, queryN6Meaning(t, h, id, map[string]any{"ctx_id": hidden, "ctx_mode": "subtree"}))
+		if (len(rows) != 0) != want {
+			t.Fatalf("projection of %s: %v", hidden, rows)
+		}
+	}
+	checkVocabulary := func(id string, present, absent []string) {
+		t.Helper()
+		jsonVocab := mustVocabularyDocument(t, callN6Vocabulary(t, h, id+"-get", "vocabulary.get", nil))
+		axis := mustVocabularyAxis(t, callN6Vocabulary(t, h, id+"-query", "vocabulary.query", map[string]any{"axis": "objective"}), "objective")
+		for _, values := range [][]any{mustPayloadArray(t, mustPayloadMap(t, jsonVocab["objective"]), "projection_probe_terms"), mustPayloadArray(t, axis, "projection_probe_terms")} {
+			for _, value := range present {
+				if !containsAnyValue(values, value) {
+					t.Fatalf("missing vocabulary term %q in %v", value, values)
+				}
+			}
+			for _, value := range absent {
+				if containsAnyValue(values, value) {
+					t.Fatalf("excluded vocabulary term %q in %v", value, values)
+				}
+			}
+		}
+	}
+
+	setEnabled(false)
+	writeVocabularyJSONFixture(t, filepath.Join(h.rootDir, "projection_probe", "child", "context.json"), contextDescriptor(true))
+	writeTerms("", "projection_probe_visible", "shared-term")
+	writeTerms("projection_probe/child", "projection_probe_hidden", "exclusive-term", "shared-term", "manual-overlap", "historical-term")
+	rebuildN6Meaning(t, h, "projection-excluded-rebuild")
+	checkProjected("projection-excluded-query", false)
+	checkVocabulary("projection-excluded-vocab", []string{"shared-term"}, []string{"exclusive-term", "historical-term", "manual-overlap"})
+
+	setEnabled(true)
+	checkOK("projection-enable-sync", "meaning.update", map[string]any{"sync": true})
+	checkProjected("projection-enabled-query", true)
+	checkVocabulary("projection-enabled-vocab", []string{"shared-term", "exclusive-term", "historical-term", "manual-overlap"}, nil)
+	checkOK("projection-manual-enrichment", "vocabulary.patch", map[string]any{"patch": map[string]any{"objective": map[string]any{
+		"projection_probe_terms": []any{"manual-overlap", "manual-only"},
+	}}})
+	writeTerms("projection_probe/child", "projection_probe_hidden", "exclusive-term", "shared-term", "manual-overlap")
+	checkOK("projection-historical-sync", "meaning.update", map[string]any{"sync": true})
+	checkVocabulary("projection-historical-vocab", []string{"historical-term", "manual-only"}, nil)
+	checkOK("projection-meaning-only-generation", "meaning.rebuild", map[string]any{"mode": "meaning-only"})
+	checkVocabulary("projection-generation-vocab", []string{"historical-term", "manual-only"}, nil)
+
+	setEnabled(false)
+	checkOK("projection-disable-sync", "meaning.update", map[string]any{"sync": true})
+	checkProjected("projection-disabled-query", false)
+	checkVocabulary("projection-disabled-sync-vocab", []string{"shared-term", "manual-overlap", "manual-only"}, []string{"exclusive-term", "historical-term"})
+	setEnabled(true)
+	checkOK("projection-reenable-sync", "meaning.update", map[string]any{"sync": true})
+	checkProjected("projection-reenabled-sync-query", true)
+	checkVocabulary("projection-reenabled-sync-vocab", []string{"exclusive-term", "manual-overlap"}, []string{"historical-term"})
+
+	setEnabled(false)
+	checkOK("projection-excluded-targeted", "meaning.update", map[string]any{"elements": []any{
+		map[string]any{"ctx_id": descendant, "element_kind": "capacity", "name": "projection_probe_hidden"},
+	}})
+	checkProjected("projection-excluded-targeted-query", false)
+	checkVocabulary("projection-excluded-targeted-vocab", []string{"shared-term", "manual-overlap", "manual-only"}, []string{"exclusive-term", "historical-term"})
+
+	setEnabled(true)
+	rebuildN6Meaning(t, h, "projection-reenabled-rebuild")
+	checkProjected("projection-reenabled-query", true)
+	checkVocabulary("projection-reenabled-vocab", []string{"exclusive-term", "manual-overlap"}, []string{"historical-term"})
+	setEnabled(false)
+	checkOK("projection-partial-meaning-only", "meaning.rebuild", map[string]any{"mode": "meaning-only", "context": []any{descendant}})
+	checkProjected("projection-partial-query", false)
+	checkVocabulary("projection-partial-vocab", []string{"shared-term", "manual-overlap", "manual-only"}, []string{"exclusive-term"})
+	checkOK("projection-delete-vocab", "vocabulary.delete", map[string]any{"path": "objective.projection_probe_terms"})
+	rebuildN6Meaning(t, h, "projection-observe-after-delete")
+	checkVocabulary("projection-deleted-provenance", []string{"shared-term"}, []string{"manual-only", "manual-overlap", "historical-term", "exclusive-term"})
 }
 
 func TestEngine_N6_REF_15_VocabularyQuery(t *testing.T) {
@@ -261,6 +343,35 @@ func TestEngine_N6_REF_15_VocabularyQuery(t *testing.T) {
 	}
 }
 
+//brique:covers vocabulary.patch | vocabulary.patch is root-only and commits vocabulary source associations before regenerating the derived overlay files
+func TestVocabularyPatchRecoversInterruptedExport(t *testing.T) {
+	h := newEngineN6Harness(t)
+	rebuildN6Meaning(t, h, "vocabulary-export-baseline")
+	path := filepath.Join(h.rootDir, "projection", "vocabulary.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	response := callN6Vocabulary(t, h, "vocabulary-export-interrupted", "vocabulary.patch", map[string]any{"patch": map[string]any{"objective": map[string]any{"export_probe": []any{"committed-value"}}}})
+	if response.Status != circulation.ValueStatusError || response.Error == nil || response.Error.Details[circulation.KeyReason] != "write_failed" {
+		t.Fatalf("expected export failure, got %#v", response)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	response = callN6Reflexive(t, h, "/root", "vocabulary-export-repair", "meaning.update", map[string]any{"sync": true})
+	if response.Status != circulation.ValueStatusOK {
+		t.Fatalf("export repair failed: %#v", response)
+	}
+	vocabulary := mustVocabularyDocument(t, callN6Vocabulary(t, h, "vocabulary-export-get", "vocabulary.get", nil))
+	if values := mustPayloadArray(t, mustPayloadMap(t, vocabulary["objective"]), "export_probe"); !containsAnyValue(values, "committed-value") {
+		t.Fatalf("committed enrichment is missing after repair: %#v", vocabulary)
+	}
+}
+
+//brique:covers vocabulary.patch | Successful execution updates the SQLite vocabulary associations and writes vocabulary.json and vocabulary.llm.txt by atomic replacement
 func TestEngine_N6_REF_16_VocabularyPatchThenQuery(t *testing.T) {
 	h := newEngineN6Harness(t)
 	rebuildN6Meaning(t, h, "n6-vocabulary-patch-rebuild")

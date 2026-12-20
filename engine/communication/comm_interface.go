@@ -110,10 +110,20 @@ type InterfaceEgressOutcome struct {
 	Err        error
 	// Reason, when set, is the reason the caller's answer carries (default: context_unreachable).
 	Reason string
+	// Outcome is what is known of the effect of a definitive failure (review X3-01): not_run by default, unknown
+	// when the message was written before the failure (a wrapper connection lost after the write).
+	Outcome string
 	// Request, when set, is the external request this message carries to a wrapper. Its caller is on another
 	// instance: it is answered through that request (see failExternalDispatch), not by an ordinary failure
 	// acknowledgement, which the root refuses to send to an @ext_ name.
 	Request *junction.Delivery
+}
+
+func (outcome InterfaceEgressOutcome) outcome() string {
+	if outcome.Outcome != "" {
+		return outcome.Outcome
+	}
+	return circulation.ValueOutcomeNotRun
 }
 
 type interfaceEgressReport struct {
@@ -132,6 +142,12 @@ type signedExternalEgressItem struct {
 	Purpose          string
 	RequestHash      string
 	AwaitResponse    bool
+	// Interface names the HTTPS interface a response leaves through, so a response refused for a
+	// full queue can be offered again (comm_signed_response_retry.go).
+	Interface string
+	// retryUntil and retryAttempt follow the new offers of a response refused for a full queue.
+	retryUntil   time.Time
+	retryAttempt int
 }
 
 type signedExternalEgressReport struct {
@@ -163,7 +179,7 @@ type InterfaceRuntime struct {
 
 	// Ingress is the global ingress channel owned by CommLoop.
 	// ReadLoop must push incoming messages into this channel with Endpoint identifying where it came from (e.g. EndpointUI).
-	Ingress chan<- IngressItem
+	Ingress chan<- *IngressItem
 	// SignedExternalIngress is a root-only raw-byte membrane. It is installed
 	// only when a complete security runtime exists before Comm construction.
 	SignedExternalIngress chan<- signedExternalIngressItem

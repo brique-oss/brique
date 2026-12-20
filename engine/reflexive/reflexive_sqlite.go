@@ -195,10 +195,6 @@ func removeProjectionFile(path string) {
 // Tests shorten it.
 var oldGenerationGrace = 30 * time.Second
 
-func removeProjectionFileLater(path string) {
-	time.AfterFunc(oldGenerationGrace, func() { removeProjectionFile(path) })
-}
-
 var projectionLeftoverRE = regexp.MustCompile(`^meaning(\.[0-9]+)?\.sqlite(-wal|-shm|-journal|\.tmp)?$`)
 
 // cleanProjectionDir removes the projection files that are not the current
@@ -369,6 +365,8 @@ func (l *ReflexiveLoop) capSQLiteRebuild(msg circulation.Message) {
 	start := time.Now()
 	stagedVocabTmp := ""
 	stagedVocabLLMTmp := ""
+	exportPending := ""
+	published := false
 
 	// Params
 	mode := circulation.ValueFull
@@ -420,6 +418,18 @@ func (l *ReflexiveLoop) capSQLiteRebuild(msg circulation.Message) {
 		}
 	}
 
+	sources, repairVocabulary, err := l.vocabularySourcesForRebuild()
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	selection := newProjectionSelection(l.frame.ContextDir)
+	removedSources, err := sources.pruneExcluded(selection)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "scan_failed"}, err.Error()))
+		return
+	}
+	rebuildVocab := mode == circulation.ValueFull || mode == circulation.ValueVocabOnly || removedSources || repairVocabulary
 	finalPath := dbPath(l.frame.ContextDir) // the current generation
 	nextPath := nextDBPath(l.frame.ContextDir)
 	tmpPath := nextPath + tmpSuffix
@@ -477,60 +487,65 @@ func (l *ReflexiveLoop) capSQLiteRebuild(msg circulation.Message) {
 		}
 	}
 
-	// Vocabulary rebuild (from KV + overlay)
-	if mode == circulation.ValueFull || mode == circulation.ValueVocabOnly {
-		if err := createVocabularySchema(db); err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
-				map[string]any{circulation.KeyReason: "vocab_schema_failed"},
-				err.Error(),
-			))
-			return
-		}
-
-		// Rebuild rule:
-		// - observed: derived from projected key paths and their observed scalar values
-		// - current : vocabulary.json (manual additions)
-		// - next    : deepMerge(current, observed) where observed wins
-		//   Observed (filesystem) is authoritative: values present in source files
-		//   always reappear after a full rebuild, even if previously deleted from
-		//   vocabulary.json via vocabulary.delete.
-		observed, obsErr := buildObservedVocabularyJSON(db, nil)
+	// Preserve normalized provenance in every generation, even for a meaning-only
+	// rebuild. Only observe new terms and regenerate the exports when requested.
+	if err := createVocabularyProvenance(db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration, map[string]any{circulation.KeyReason: "vocab_schema_failed"}, err.Error()))
+		return
+	}
+	if mode != circulation.ValueMeaningOnly {
+		observed, obsErr := observeVocabularyContexts(db, selection)
 		if obsErr != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: "vocab_observed_failed"},
-				obsErr.Error(),
-			))
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_observed_failed"}, obsErr.Error()))
 			return
 		}
-		current, _ := loadVocabulary(l.frame.ContextDir) // ok if missing
-		next := normalizeVocabularyLeafLists(deepMergeJSON(current, observed))
-
-		// Stage vocabulary.json update so DB swap stays atomic-ish:
-		// write a tmp file now; after DB AtomicReplace succeeds, swap the json too.
-		// If DB swap fails, we will not replace vocabulary.json.
-		var stageErr error
-		stagedVocabTmp, stagedVocabLLMTmp, stageErr = writeVocabularyFilesStaged(l.frame.ContextDir, next, 0o644, ".rebuild"+tmpSuffix)
-		if stageErr != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: "vocab_stage_failed"},
-				stageErr.Error(),
-			))
-			return
-		}
-
-		// We'll move this staged file into place after DB swap.
-		defer func() { _ = os.Remove(stagedVocabTmp) }()
-		defer func() { _ = os.Remove(stagedVocabLLMTmp) }()
-
-		// Build vocab_nodes from merged vocabulary JSON (projection-only)
-		totalVocab, err = rebuildVocabularyFromJSON(db, next)
+		sources.observe(observed)
+	}
+	vocabTx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_rebuild_failed"}, err.Error()))
+		return
+	}
+	defer vocabTx.Rollback()
+	if _, _, err := replaceVocabularySources(vocabTx, sources); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_rebuild_failed"}, err.Error()))
+		return
+	}
+	if err := verifyVocabularyMigration(vocabTx, sources); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	if err := vocabTx.Commit(); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_rebuild_failed"}, err.Error()))
+		return
+	}
+	if rebuildVocab {
+		normalized, err := normalizedVocabularySources(db)
 		if err != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: "vocab_rebuild_failed"},
-				err.Error(),
-			))
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
 			return
 		}
+		next := normalized.merged()
+		stagedVocabTmp, stagedVocabLLMTmp, err = writeVocabularyFilesStaged(l.frame.ContextDir, next, 0o644, ".rebuild"+tmpSuffix)
+		if err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_stage_failed"}, err.Error()))
+			return
+		}
+		defer func() { _ = os.Remove(stagedVocabTmp); _ = os.Remove(stagedVocabLLMTmp) }()
+		if err := db.QueryRow(`SELECT COUNT(*) FROM vocab_nodes`).Scan(&totalVocab); err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_rebuild_failed"}, err.Error()))
+			return
+		}
+		exportPending = vocabularyExportPendingPath(l.frame.ContextDir, nextPath)
+		if err := atomicWriteText(exportPending, "pending\n", 0o644); err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_stage_failed"}, err.Error()))
+			return
+		}
+		defer func() {
+			if !published {
+				_ = os.Remove(exportPending)
+			}
+		}()
 	}
 
 	// Meta update
@@ -582,13 +597,14 @@ func (l *ReflexiveLoop) capSQLiteRebuild(msg circulation.Message) {
 		))
 		return
 	}
+	published = true
 	l.projectionGen.Add(1)
 	if finalPath != nextPath {
 		l.retireOldGeneration(finalPath)
 	}
 
 	// If we staged vocabulary.json during rebuild, finalize it now (best-effort but should be consistent).
-	if mode == circulation.ValueFull || mode == circulation.ValueVocabOnly {
+	if rebuildVocab {
 		if stagedVocabTmp != "" {
 			if err := filesystem.AtomicReplace(stagedVocabTmp, vocabularyPath(l.frame.ContextDir)); err != nil {
 				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
@@ -602,6 +618,24 @@ func (l *ReflexiveLoop) capSQLiteRebuild(msg circulation.Message) {
 					map[string]any{circulation.KeyReason: "vocab_llm_finalize_failed"},
 					err.Error(),
 				))
+				return
+			}
+		}
+	}
+	if exportPending != "" {
+		if err := os.Remove(exportPending); err != nil && !os.IsNotExist(err) {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_finalize_failed"}, err.Error()))
+			return
+		}
+	}
+	if err := removeLegacyVocabularySources(l.frame.ContextDir); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_finalize_failed"}, err.Error()))
+		return
+	}
+	if finalPath != nextPath {
+		for _, marker := range []string{pendingVocabularySourcesPath(l.frame.ContextDir, finalPath), vocabularyExportPendingPath(l.frame.ContextDir, finalPath)} {
+			if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_finalize_failed"}, err.Error()))
 				return
 			}
 		}
@@ -683,7 +717,7 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 	if len(elements) == 0 && len(contexts) == 0 {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid,
 			map[string]any{circulation.KeyReason: "missing_params"},
-			"params.elements or params.contexts is required",
+			"params.elements or params.context is required",
 		))
 		return
 	}
@@ -699,7 +733,19 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 	}
 
 	// Expand contexts filter into concrete element list (scan)
+	selection := newProjectionSelection(l.frame.ContextDir)
+	excludedContexts := map[string]struct{}{}
 	if len(elements) == 0 && len(contexts) > 0 {
+		for _, ctxID := range contexts {
+			excluded, err := selection.excludedAncestor(ctxID)
+			if err != nil {
+				l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "scan_failed"}, err.Error()))
+				return
+			}
+			if excluded != "" {
+				excludedContexts[excluded] = struct{}{}
+			}
+		}
 		scanned, scanErr := scanAllContextsForElements(l.frame.ContextDir, contexts)
 		if scanErr != nil {
 			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
@@ -720,6 +766,15 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 	// Perform incremental update per element within one transaction.
 	updated := 0
 	affectedVocab := map[string]struct{}{}
+	if err := ensureVocabularySources(l.frame.ContextDir, db); err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
+	repairVocabulary, err := vocabularyNeedsRepair(l.frame.ContextDir, db)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_source_failed"}, err.Error()))
+		return
+	}
 
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{})
 	if err != nil {
@@ -747,9 +802,18 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 			})
 		}
 	}
-	var observedPatch map[string]any
+	rowsByContext := map[string][]int64{}
 
 	for _, er := range elements {
+		excluded, err := selection.excludedAncestor(er.CtxID)
+		if err != nil {
+			fail(er)
+			continue
+		}
+		if excluded != "" {
+			excludedContexts[excluded] = struct{}{}
+			continue
+		}
 		// Resolve descriptor path from ctxDir + ctx_id + type/name (disk authoritative)
 		descAbs, derr := resolveDescriptorAbsFromRoot(l.frame.ContextDir, er.CtxID, er.Type, er.Name)
 		if derr != nil {
@@ -767,6 +831,7 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 			continue
 		}
 
+		var indexedRow int64
 		indexOne := func() ([]PathRow, error) {
 			// Upsert element row (preserve row_id if ctx/type/name unchanged).
 			elRow, err := upsertElement(tx, ElementRow{
@@ -778,6 +843,7 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 			if err != nil {
 				return nil, err
 			}
+			indexedRow = elRow
 			// Delete KV + outgoing links for that element
 			if _, err := tx.Exec(`DELETE FROM kv WHERE element_row=?`, elRow); err != nil {
 				return nil, err
@@ -811,6 +877,7 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 		// Derived links (v1: none)
 		// TODO: derive outgoing links from descriptor fields
 		updated++
+		rowsByContext[er.CtxID] = append(rowsByContext[er.CtxID], indexedRow)
 
 		// vocab paths affected: key paths encountered
 		for _, p := range paths {
@@ -820,26 +887,43 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 		}
 	}
 
-	// Update vocabulary incrementally:
-	// - add-only observed segments (from affected key paths)
-	// - merge these observed paths into vocabulary.json (add-only)
-	// - insert segments into vocab_nodes (insert-only)
-	//
-	// NOTE: deletions are NOT handled here (use a dedicated delete_path capability that
-	// also edits source descriptors, then call sqlite.update).
-	if updated > 0 {
-		// 1) Ensure vocab schema exists
-		_ = createVocabularySchema(tx)
-
-		// 2) Insert-only into vocab_nodes from affected observed subtree
-		addPaths := make([]string, 0, len(affectedVocab))
-		for p := range affectedVocab {
-			addPaths = append(addPaths, p)
+	removedElements := 0
+	excludedIDs := make([]string, 0, len(excludedContexts))
+	for ctxID := range excludedContexts {
+		if err := createMeaningSchema(tx); err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "index_failed"}, err.Error()))
+			return
 		}
-		sort.Strings(addPaths)
-		if patch, err := buildObservedVocabularyJSON(tx, addPaths); err == nil {
-			_, _ = vocabularyApplyAddOnly(tx, patch)
-			observedPatch = patch
+		removed, err := dropProjectionSubtree(tx, ctxID)
+		if err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "index_failed"}, err.Error()))
+			return
+		}
+		removedElements += removed
+		excludedIDs = append(excludedIDs, ctxID)
+	}
+	sort.Strings(excludedIDs)
+
+	observed, err := observeVocabularyRows(tx, rowsByContext)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_observed_failed"}, err.Error()))
+		return
+	}
+	changed, err := addVocabularyObservations(tx, observed)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_rebuild_failed"}, err.Error()))
+		return
+	}
+	removedSources, err := pruneExcludedVocabularySources(tx, selection)
+	if err != nil {
+		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "scan_failed"}, err.Error()))
+		return
+	}
+	refreshVocabulary := changed || removedSources || repairVocabulary
+	if refreshVocabulary {
+		if err := markVocabularyPending(tx, true); err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "meta_failed"}, err.Error()))
+			return
 		}
 	}
 
@@ -856,13 +940,11 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 		return
 	}
 
-	// 3) Merge add-only observed into vocabulary.json, only once the transaction
-	// is committed: the files must never describe rows that were rolled back.
-	// (this keeps the file a complete merged view over time; removals are handled elsewhere)
-	if observedPatch != nil {
-		cur, _ := loadVocabulary(l.frame.ContextDir)
-		next := normalizeVocabularyLeafLists(deepMergeJSON(cur, observedPatch))
-		_ = writeVocabularyFiles(l.frame.ContextDir, next, 0o644)
+	if refreshVocabulary {
+		if err := finalizeVocabularyState(l.frame.ContextDir, db); err != nil {
+			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal, map[string]any{circulation.KeyReason: "vocab_finalize_failed"}, err.Error()))
+			return
+		}
 	}
 
 	// affected vocab paths (bounded)
@@ -877,6 +959,8 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 
 	l.emitResponseOK(in, map[string]any{
 		"updated_elements_count": updated,
+		"removed_elements_count": removedElements,
+		"excluded_contexts":      excludedIDs,
 		"failed_count":           failedCount,
 		"failed_elements":        failed,
 		"affected_vocab_paths":   paths,
@@ -884,24 +968,25 @@ func (l *ReflexiveLoop) capSQLiteUpdate(msg circulation.Message) {
 	})
 }
 
-// rebuildVocabularyTx rebuilds vocab_nodes in the transaction from what the
-// projection observed merged over the current vocabulary, and returns that
-// vocabulary for the caller to write once the transaction is committed.
-func (l *ReflexiveLoop) rebuildVocabularyTx(tx *sql.Tx) (next map[string]any, total int, reason string, err error) {
-	if err := createVocabularySchema(tx); err != nil {
-		return nil, 0, "vocab_schema_failed", err
+// rebuildVocabularyTx refreshes retained observations against the current
+// projection. Existing terms and their source links remain stable.
+func (l *ReflexiveLoop) rebuildVocabularyTx(tx *sql.Tx, selection *projectionSelection, observe bool) (total int, reason string, err error) {
+	if observe {
+		observed, err := observeVocabularyContexts(tx, selection)
+		if err != nil {
+			return 0, "vocab_observed_failed", err
+		}
+		if _, err := addVocabularyObservations(tx, observed); err != nil {
+			return 0, "vocab_rebuild_failed", err
+		}
 	}
-	observed, err := buildObservedVocabularyJSON(tx, nil)
-	if err != nil {
-		return nil, 0, "vocab_observed_failed", err
+	if _, err := pruneExcludedVocabularySources(tx, selection); err != nil {
+		return 0, "scan_failed", err
 	}
-	current, _ := loadVocabulary(l.frame.ContextDir) // ok if missing
-	next = normalizeVocabularyLeafLists(deepMergeJSON(current, observed))
-	total, err = rebuildVocabularyFromJSON(tx, next)
-	if err != nil {
-		return nil, 0, "vocab_rebuild_failed", err
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM vocab_nodes`).Scan(&total); err != nil {
+		return 0, "vocab_rebuild_failed", err
 	}
-	return next, total, "", nil
+	return total, "", nil
 }
 
 // rebuildContextsInPlace re-indexes only the listed contexts of the existing
@@ -921,6 +1006,16 @@ func (l *ReflexiveLoop) rebuildContextsInPlace(in circulation.Intention, start t
 		fail(circulation.ValueCodeConfiguration, "schema_create_failed", err)
 		return
 	}
+	if err := ensureVocabularySources(l.frame.ContextDir, db); err != nil {
+		fail(circulation.ValueCodeInternal, "vocab_source_failed", err)
+		return
+	}
+	selection := newProjectionSelection(l.frame.ContextDir)
+	repairVocabulary, err := vocabularyNeedsRepair(l.frame.ContextDir, db)
+	if err != nil {
+		fail(circulation.ValueCodeInternal, "vocab_source_failed", err)
+		return
+	}
 	elems, err := scanAllContextsForElements(l.frame.ContextDir, contexts)
 	if err != nil {
 		fail(circulation.ValueCodeInternal, "scan_failed", err)
@@ -937,6 +1032,18 @@ func (l *ReflexiveLoop) rebuildContextsInPlace(in circulation.Intention, start t
 		return
 	}
 	for _, c := range contexts {
+		excluded, err := selection.excludedAncestor(c)
+		if err != nil {
+			fail(circulation.ValueCodeInternal, "scan_failed", err)
+			return
+		}
+		if excluded != "" {
+			if _, err := dropProjectionSubtree(tx, excluded); err != nil {
+				fail(circulation.ValueCodeInternal, "index_failed", err)
+				return
+			}
+			continue
+		}
 		// kv and links follow by cascade
 		if _, err := tx.Exec(`DELETE FROM elements WHERE ctx_id=?`, c); err != nil {
 			fail(circulation.ValueCodeInternal, "index_failed", err)
@@ -944,12 +1051,21 @@ func (l *ReflexiveLoop) rebuildContextsInPlace(in circulation.Intention, start t
 		}
 	}
 	totalElements, totalKV := indexElementsTx(tx, elems)
-	var next map[string]any
+	removedSources, err := pruneExcludedVocabularySources(tx, selection)
+	if err != nil {
+		fail(circulation.ValueCodeInternal, "scan_failed", err)
+		return
+	}
 	totalVocab := 0
-	if mode == circulation.ValueFull {
+	refreshVocabulary := mode == circulation.ValueFull || removedSources || repairVocabulary
+	if refreshVocabulary {
 		var reason string
-		if next, totalVocab, reason, err = l.rebuildVocabularyTx(tx); err != nil {
+		if totalVocab, reason, err = l.rebuildVocabularyTx(tx, selection, mode == circulation.ValueFull); err != nil {
 			fail(circulation.ValueCodeInternal, reason, err)
+			return
+		}
+		if err := markVocabularyPending(tx, true); err != nil {
+			fail(circulation.ValueCodeInternal, "meta_failed", err)
 			return
 		}
 	}
@@ -963,8 +1079,8 @@ func (l *ReflexiveLoop) rebuildContextsInPlace(in circulation.Intention, start t
 		fail(circulation.ValueCodeUnavailable, "tx_commit_failed", err)
 		return
 	}
-	if next != nil {
-		if err := writeVocabularyFiles(l.frame.ContextDir, next, 0o644); err != nil {
+	if refreshVocabulary {
+		if err := finalizeVocabularyState(l.frame.ContextDir, db); err != nil {
 			fail(circulation.ValueCodeInternal, "vocab_finalize_failed", err)
 			return
 		}
@@ -991,6 +1107,14 @@ func (l *ReflexiveLoop) rebuildVocabularyInPlace(in circulation.Intention, start
 		fail(circulation.ValueCodeUnavailable, "db_open_failed", err)
 		return
 	}
+	if err := createMeaningSchema(db); err != nil {
+		fail(circulation.ValueCodeConfiguration, "schema_create_failed", err)
+		return
+	}
+	if err := ensureVocabularySources(l.frame.ContextDir, db); err != nil {
+		fail(circulation.ValueCodeInternal, "vocab_source_failed", err)
+		return
+	}
 
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{})
 	if err != nil {
@@ -1007,9 +1131,13 @@ func (l *ReflexiveLoop) rebuildVocabularyInPlace(in circulation.Intention, start
 		fail(circulation.ValueCodeConfiguration, "vocab_schema_failed", err)
 		return
 	}
-	next, totalVocab, reason, err := l.rebuildVocabularyTx(tx)
+	totalVocab, reason, err := l.rebuildVocabularyTx(tx, newProjectionSelection(l.frame.ContextDir), true)
 	if err != nil {
 		fail(circulation.ValueCodeInternal, reason, err)
+		return
+	}
+	if err := markVocabularyPending(tx, true); err != nil {
+		fail(circulation.ValueCodeInternal, "meta_failed", err)
 		return
 	}
 	if err := setIndexMeta(tx, map[string]string{
@@ -1023,7 +1151,7 @@ func (l *ReflexiveLoop) rebuildVocabularyInPlace(in circulation.Intention, start
 		return
 	}
 	// Files last: they must never describe rows that were rolled back.
-	if err := writeVocabularyFiles(l.frame.ContextDir, next, 0o644); err != nil {
+	if err := finalizeVocabularyState(l.frame.ContextDir, db); err != nil {
 		fail(circulation.ValueCodeInternal, "vocab_finalize_failed", err)
 		return
 	}
@@ -1152,61 +1280,8 @@ func openSQLiteDSN(dsn string) (*sql.DB, error) {
 	return db, nil
 }
 
-// applySQLitePragmas
-//
-// Functional role (Brique DSL):
-// - apply best-effort SQLite runtime pragmas for projection workloads.
-//
-//
-// Expected Message Fields:
-// - none.
-//
-// Expected Params Keys/values:
-// - none.
-//
-// Produced Response Fields:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Response Payload Keys/values:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Trace:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// Produced Outbound Message:
-// - Valid:
-//   - none.
-// - On error:
-//   - none.
-//
-// State/Storage Effects:
-// - sends best-effort PRAGMA statements to the provided SQLite executor.
-//
-// Inputs:
-// - exec sqlExec.
-//
-//
-// Outputs:
-// - returns error.
-//
-//
-// Contract:
-// - Reports failure via returned `error`; callers convert it to the appropriate circulation response semantics.
-
-func applySQLitePragmas(exec sqlExec) error {
-	return applyPragmas(exec, "WAL", []string{fmt.Sprintf(`PRAGMA journal_size_limit = %d;`, walSizeLimitBytes)})
-}
-
-// applyBuildPragmas is applySQLitePragmas for a database being built: plain journal.
+// applyBuildPragmas sets the pragmas of a database being built: plain journal (the live database
+// takes WAL from its DSN, sqliteDSN).
 func applyBuildPragmas(exec sqlExec) error {
 	return applyPragmas(exec, "DELETE", nil)
 }

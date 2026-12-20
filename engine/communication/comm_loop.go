@@ -48,6 +48,7 @@ import (
 
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/junction"
+	"brique_engine/engine/security/audit"
 	"brique_engine/engine/security/limits"
 	"brique_engine/engine/security/refusal"
 	"brique_engine/engine/shared"
@@ -74,7 +75,7 @@ type CommLoop struct {
 	ctxIn chan junction.Delivery
 
 	// ingress is the global ingress channel fed by interface ReadLoop.
-	ingress               chan IngressItem
+	ingress               chan *IngressItem
 	signedExternalIngress chan signedExternalIngressItem
 	signedTransportEgress chan signedExternalEgressItem
 	signedTransportBound  bool
@@ -191,24 +192,20 @@ func NewCommLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Com
 		frame: frame,
 		cfg:   cfg,
 		// Runtime-owned channels (created by Comm):
-		in:                     make(chan junction.Delivery, 16),
-		ctxIn:                  make(chan junction.Delivery, 16),
-		ingress:                make(chan IngressItem, ingressBufferOf(cfg)),
-		signedExternalIngress:  signedExternalIngress,
-		signedTransportEgress:  signedTransportEgress,
-		interfaceOutcomes:      make(chan interfaceEgressReport, 16),
-		signedExternalOutcomes: make(chan signedExternalEgressReport, 16),
-		signedExternalPending:  make(map[string]signedExternalEgressItem),
-		browserUI:              make(map[string]func(circulation.Message) error),
-		browserLocalUI:         make(map[string]browserLocalUIRoute),
-		browserPublicUI:        make(map[string]browserPublicUIRoute),
-		pendingSweepInterval:   time.Second,
+		in:                    make(chan junction.Delivery, 16),
+		ctxIn:                 make(chan junction.Delivery, 16),
+		signedExternalIngress: signedExternalIngress,
+		signedTransportEgress: signedTransportEgress,
+		pendingSweepInterval:  time.Second,
 
 		ifaces:           make(map[string]*InterfaceRuntime),
 		externalReplyNow: time.Now,
 
 		state: shared.FamilyInitializing,
 		done:  make(chan struct{}),
+	}
+	if signedTransportEgress != nil {
+		l.signedExternalOutcomes = make(chan signedExternalEgressReport, 16)
 	}
 
 	l.warnAboutInterfaces()
@@ -227,7 +224,7 @@ func NewCommLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Com
 			continue
 		}
 		rt, err := f(frame, ic)
-		if err != nil || rt == nil {
+		if err != nil || rt == nil || rt.Impl == nil {
 			continue
 		}
 		if !allowedDeploymentListener(frame, rt.Impl) {
@@ -248,17 +245,28 @@ func NewCommLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Com
 		}
 
 		// Inject wiring owned by CommLoop.
-		rt.Ingress = l.ingress
 		if l.signedExternalIngress != nil && rt.Driver == "https" && rt.Type == EndpointOuterCtx {
 			rt.SignedExternalIngress = l.signedExternalIngress
 			rt.SignedExternalNow = l.externalReplyTime
 			rt.ReportSignedExternalPreAdmission = l.auditUnauthenticated
 		}
+		directions := rt.Impl.Directions()
+		// WS receives through the shared listener, outside the driver ReadLoop.
+		// An HTTPS server with signed ingress bypasses this unsigned queue.
+		if rt.Driver == "ws" || (directions.ReadLoop && rt.SignedExternalIngress == nil) {
+			if l.ingress == nil {
+				l.ingress = make(chan *IngressItem, ingressBufferOf(cfg))
+			}
+			rt.Ingress = l.ingress
+		}
 		egressPlaces, egressWait := egressSettings(cfg, rt.Cfg)
 		rt.egressWait = egressWait
 		rt.Egress = make(chan circulation.Message, egressPlaces)
-		if rt.Driver == "https" && rt.Impl != nil && rt.Impl.Directions().WriteLoop {
+		if rt.Driver == "https" && directions.WriteLoop {
 			rt.SignedExternalEgress = make(chan signedExternalEgressItem, egressPlaces)
+			if l.signedExternalOutcomes == nil {
+				l.signedExternalOutcomes = make(chan signedExternalEgressReport, 16)
+			}
 		}
 		if rt.Type == EndpointWrapper {
 			rt.WrapperEgress = make(chan wrapperInterfaceEgressItem, egressPlaces)
@@ -266,11 +274,39 @@ func NewCommLoop(frame *junction.ContextRegistry, engineCfg map[string]any) *Com
 		rt.PrepareEgress = l.prepareInterfaceEgress
 		rt.ReportEgressOutcome = l.enqueueInterfaceEgressOutcome
 		rt.ReportSignedExternalOutcome = l.enqueueSignedExternalEgressOutcome
+		if directions.WriteLoop && l.interfaceOutcomes == nil {
+			l.interfaceOutcomes = make(chan interfaceEgressReport, 16)
+		}
 
 		l.ifaces[name] = rt
 	}
 
 	return l
+}
+
+// Bridges are installed outside the Context constructor and can appear after
+// Start. Publish the channel to the bridge only once its consumer can start.
+func (l *CommLoop) bridgeIngress() chan<- *IngressItem {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	if l.state == shared.FamilyStopped {
+		return nil
+	}
+	if l.ingress == nil {
+		l.ingress = make(chan *IngressItem, ingressBufferOf(l.cfg))
+		if l.state == shared.FamilyRunning {
+			l.startInterfaceIngress()
+		}
+	}
+	return l.ingress
+}
+
+func (l *CommLoop) startInterfaceIngress() {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		l.loopInterfaceIngress()
+	}()
 }
 
 // InChan
@@ -477,11 +513,9 @@ func (l *CommLoop) Start() {
 		l.loopInterContextIngress()
 	}()
 
-	l.wg.Add(1)
-	go func() {
-		defer l.wg.Done()
-		l.loopInterfaceIngress()
-	}()
+	if l.ingress != nil {
+		l.startInterfaceIngress()
+	}
 
 	if l.interfaceOutcomes != nil {
 		l.wg.Add(1)
@@ -568,7 +602,6 @@ func (l *CommLoop) Start() {
 	}
 
 	l.state = shared.FamilyRunning
-	l.stateMu.Unlock()
 
 	// Register ctxIn in the global registry so other contexts can address this context.
 	if l.frame != nil && l.frame.CtxCommReg != nil {
@@ -586,6 +619,7 @@ func (l *CommLoop) Start() {
 		}
 		l.registerDiagnosers()
 	}
+	l.stateMu.Unlock()
 }
 
 func (l *CommLoop) startInterfaceLoop(rt *InterfaceRuntime, direction string, run func() error) {
@@ -679,6 +713,9 @@ func (l *CommLoop) startInterfaceLoop(rt *InterfaceRuntime, direction string, ru
 
 func (l *CommLoop) Stop() {
 	l.once.Do(func() {
+		l.stateMu.Lock()
+		l.state = shared.FamilyStopped
+		l.stateMu.Unlock()
 		if l.signedTransportBound {
 			if hub := l.signedTransportHub(); hub != nil {
 				_ = hub.SetIngress(nil)
@@ -720,9 +757,6 @@ func (l *CommLoop) Stop() {
 	case <-time.After(5 * time.Second):
 		// safety: avoid deadlock if an interface loop does not exit after Close().
 	}
-	l.stateMu.Lock()
-	l.state = shared.FamilyStopped
-	l.stateMu.Unlock()
 }
 
 // Suspend
@@ -1004,7 +1038,7 @@ func (l *CommLoop) loopInterfaceIngress() {
 			if !ok {
 				return
 			}
-			l.handleInterfaceIngressSafely(it)
+			l.handleInterfaceIngressSafely(*it)
 		}
 	}
 }
@@ -1027,26 +1061,34 @@ func (l *CommLoop) handleInterfaceIngress(it IngressItem) {
 			if err != nil {
 				detail += ": " + err.Error()
 			}
-			l.sendToTrace(it.Msg, circulation.ValueTraceCommReject, circulation.ValueReasonInvalidCrypto,
-				detail)
-			if errors.Is(err, junction.ErrDerivedCapabilityDenied) {
+			// The trace says what failed; the wrapper, which waits on a delegation it holds, is always answered, with
+			// a reason, nothing of its call having run (review X3-05).
+			l.sendToTrace(it.Msg, circulation.ValueTraceCommReject, "wrapper_delegation_refused", detail)
+			switch {
+			case errors.Is(err, junction.ErrDerivedCapabilityDenied):
 				l.refuseDelegatedWrapperCall(it, refusal.CapabilityDenied(circulation.ValueOriginCommunication))
-			}
-			if errors.Is(err, junction.ErrWrapperDelegationExpired) || errors.Is(err, junction.ErrWrapperDelegationExhausted) ||
-				errors.Is(err, junction.ErrWrapperDelegationInvalid) {
+			case errors.Is(err, junction.ErrWrapperDelegationExpired) || errors.Is(err, junction.ErrWrapperDelegationExhausted) ||
+				errors.Is(err, junction.ErrWrapperDelegationInvalid):
 				// The handle the call came in on is no longer usable (its request was answered, it expired or it was used up).
 				// Without an answer the wrapper would wait for its whole timeout for a response that never comes.
 				l.refuseDelegatedWrapperCall(it, &circulation.ResponseProblem{
 					Origin: circulation.ValueOriginCommunication, Code: circulation.ValueCodeUnavailable,
 					Message: "wrapper delegation is no longer valid: it expired, was used up, or its request was answered",
+					Details: circulation.ReasonDetails("delegation_ended", circulation.ValueOutcomeNotRun),
 				})
-			}
-			if errors.Is(err, junction.ErrChainBudget) {
+			case errors.Is(err, junction.ErrChainBudget):
 				// Not the canonical refusal: the wrapper is looping or fanning out, and it is told
 				// so, since nothing about the capacity is being hidden from it.
 				l.refuseDelegatedWrapperCall(it, &circulation.ResponseProblem{
 					Origin: circulation.ValueOriginCommunication, Code: circulation.ValueCodeUnavailable,
 					Message: "call chain budget exceeded",
+					Details: circulation.ReasonDetails(audit.ReasonChainBudget, circulation.ValueOutcomeNotRun),
+				})
+			default:
+				l.refuseDelegatedWrapperCall(it, &circulation.ResponseProblem{
+					Origin: circulation.ValueOriginCommunication, Code: circulation.ValueCodeInternal,
+					Message: "the delegated call could not be admitted",
+					Details: circulation.ReasonDetails("internal", circulation.ValueOutcomeNotRun),
 				})
 			}
 		}

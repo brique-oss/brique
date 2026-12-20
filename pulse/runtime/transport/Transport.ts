@@ -17,11 +17,18 @@
 import type { CirculationMessage } from "../circulation/index.js";
 
 export type Unsubscribe = () => void;
-export type TransportConnectionState = "connected" | "disconnected";
+/**
+ * "replaced": the engine gave this route to a newer client (close code 4001,
+ * one client per route). The transport stays down until reconnect() is called
+ * — the user taking back control — so two windows never fight over the route.
+ */
+export type TransportConnectionState = "connected" | "disconnected" | "replaced";
 
 export interface Transport {
   send(message: CirculationMessage): Promise<void>;
   subscribe(callback: (message: CirculationMessage) => void): Unsubscribe;
   subscribeToConnectionState?(callback: (state: TransportConnectionState) => void): Unsubscribe;
+  /** Opens the connection again now, the retry delay reset; this takes the route back after "replaced". */
+  reconnect?(): void;
   close(): void;
 }

@@ -31,18 +31,26 @@
       "transformation_contract": {
         "morphing": "An encrypted file becomes an authenticated external Intention eligible for dispatch in the recipient instance.",
         "invariants": [
-          "An authorized local UI invokes the Capacity at the instance root when a file is dropped. An admitted local.ui principal needs root control.",
-          "Both the import call and the embedded Intention use await_response=false. A local true acknowledges the trigger only.",
+          "Only a trusted local UI may call it: a UI block of the instance through the UI or inner-context endpoint, or, through the browser bridge, an admitted local.ui principal whose channel is active and who holds root control. Any other caller is not answered: the call is dropped and traced CommReject with reason file_local_ui_required.",
+          "The call uses await_response=false. A call with await_response=true is answered with code invalid, reason file_response_not_allowed, and nothing else is done. An embedded Intention with await_response=true is refused with reason file_response_not_allowed.",
+          "Every call that passes the two checks above ends with exactly one intention.file.result Intention to the calling UI block, correlated by parent_intention_id, with action, ok and, on refusal, reason. Every refusal, whatever step refused it (including security_runtime_unavailable, file_action_queue_full and file_action_failed), is traced CommReject once with the same reason.",
           "The file opens with the recipient's active or retained message key. The signed file profile has no expiry. Earlier files carrying the signed envelope directly remain importable.",
-          "Admission checks current trust, the recipient instance, inner content protection and the sender's rights using the external admission path.",
-          "The durable anti-replay key is the recipient instance, sender principal and Intention identifier. A recorded admission by file or HTTP prevents dispatch again. Admission records survive restarts and are included in backups. Replay comparison uses the inner signed envelope hash."
+          "Admission is the external admission of a network Intention: current trust, recipient instance, inner content protection, sender rate and the sender's rights.",
+          "The durable anti-replay key is the recipient instance, sender principal and Intention identifier. A recorded admission by file or HTTP prevents dispatch again. Admission records survive restarts and are included in backups. Replay comparison uses the inner signed envelope hash.",
+          "An Intention refused for rate or rights is not recorded in the anti-replay ledger: a file never waits for an answer, so the refusal is returned and traced and nothing is reserved. The same file is refused again while the refusal holds, and may be admitted once the rate or the grant allows it."
         ],
         "success": [
-          "A newly admitted Intention is dispatched under the authenticated external principal."
+          "A newly admitted Intention is dispatched once under the authenticated external principal, traced CommIngress, and the calling UI block receives intention.file.result with action=intention.import and ok=true."
         ],
         "failure": [
-          "An invalid, unauthorized, duplicate or conflicting envelope causes no dispatch.",
-          "If the anti-replay record cannot be reserved durably, the Intention is not dispatched."
+          "Nothing is dispatched on any refusal; the UI block receives ok=false with the reason.",
+          "reason=invalid_file_envelope: params.envelope is neither a string nor an object.",
+          "reason=authentication_failed: the file cannot be opened or its signature, recipient or sender trust does not verify (journaled as an unauthenticated denial).",
+          "reason=invalid_authenticated_intention or file_response_not_allowed: the embedded message is not a valid external Intention.",
+          "reason=rate_limited or external_capability_forbidden: the sender is over its rate or is not granted the capacity.",
+          "reason=replay_duplicate: the same Intention was already admitted and is not dispatched again; reason=replay_conflict: its identifier was already used with other content.",
+          "reason=replay_quota or replay_unavailable: the anti-replay record cannot be reserved durably; reason=context_unreachable: the destination cannot take it.",
+          "reason=security_runtime_unavailable, file_action_queue_full or file_action_failed: as for intention.export."
         ]
       }
     }

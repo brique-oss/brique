@@ -21,7 +21,7 @@ const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { scheme, installIPC, openSparkWindow, focusEditorWindow } = require("./window.cjs");
-const { editorPath, contextDescriptor, clearEditorTraces } = require("./editorPaths.cjs");
+const { editorPath, contextDescriptor, clearEditorTraces, assertOpenableWithOS } = require("./editorPaths.cjs");
 
 protocol.registerSchemesAsPrivileged([{
   scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -91,10 +91,7 @@ async function startEditor(assets) {
   const editor = {
     "open-path": async (input) => {
       const file = await editorPath(root, input?.path);
-      if (/(?:\.app|\.exe|\.com|\.bat|\.cmd|\.command|\.desktop|\.lnk|\.msi|\.scr|\.url)$/i.test(file.real) ||
-          (file.info.isFile() && path.extname(file.real) === "" && (file.info.mode & 0o111) !== 0)) {
-        throw new Error("Select a document or folder to open with the operating system.");
-      }
+      assertOpenableWithOS(file);
       const error = await shell.openPath(file.real);
       if (error) throw new Error(error);
     },

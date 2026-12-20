@@ -1,0 +1,6 @@
+{
+  "prepare": {
+    "type": "python-venv",
+    "requirements": "requirements.txt"
+  }
+}

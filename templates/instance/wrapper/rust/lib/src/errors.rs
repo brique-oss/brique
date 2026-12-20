@@ -8,6 +8,12 @@ use std::fmt;
 /// The error a handler or an outbound call returns. Any error converts into it with `?`.
 pub type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
 
+/// Whether an error is a refused connection to the engine: the wrapper was started while its context was not
+/// listening, and exits quietly. The kind of the error is read, never its words (review X3-10).
+pub fn is_connection_refused(err: &Error) -> bool {
+    err.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
 /// What a capacity handler returns: the payload of the response, or an error.
 pub type HandlerResult = Result<serde_json::Value, Error>;
 

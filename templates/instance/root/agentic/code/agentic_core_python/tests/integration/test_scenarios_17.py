@@ -29,7 +29,7 @@ class S46ExplicitRecovery(PartsScenario):
         await d.write(AGENTIC, f"runtime_{work}", dict(runtime, status="idle", run_id=None))
         self.assertEqual([e["status"] for e in await d.mailbox(work)], ["pending"])
 
-        out = await d.call(AGENTIC, "pilot.recover", "user", {"continuity_ids": [orphan, calm, work]}, timeout=40)
+        out = await d.call(f"{AGENTIC}/runtime", "pilot.recover", "user", {"continuity_ids": [orphan, calm, work]}, timeout=40)
         self.assertEqual((out["examined"], out["woken"], out["skipped"]), (3, [orphan, work], []))       # the calm one is left alone
 
         await d.quiet(orphan, work, timeout=40)
@@ -38,5 +38,5 @@ class S46ExplicitRecovery(PartsScenario):
         self.assertEqual((rt["status"], rt["run_id"]), ("idle", None))              # taken over, and nothing to replay
         self.assertEqual([m["content"]["content"] for m in await d.journal(work) if m["kind"] == "pilot"], ["done"])    # the waiting message was answered
 
-        again = await d.call(AGENTIC, "pilot.recover", "user", {"continuity_ids": [orphan, calm, work]}, timeout=40)
+        again = await d.call(f"{AGENTIC}/runtime", "pilot.recover", "user", {"continuity_ids": [orphan, calm, work]}, timeout=40)
         self.assertEqual((again["woken"], again["examined"]), ([], 3))              # nothing left to start

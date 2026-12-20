@@ -197,6 +197,34 @@ func TestSignedExternalDefinitiveRejectionCancelsWaitAndReturnsFailure(t *testin
 	}
 }
 
+// A signed intention whose send failed without saying whether it arrived is answered at once with an unknown outcome,
+// and its wait is withdrawn, instead of leaving its caller to the silence of the peer (review X3-04).
+func TestSignedExternalAmbiguousSendAnswersAtOnceWithAnUnknownOutcome(t *testing.T) {
+	fixture, loop, _ := newSignedExternalTestLoop(t)
+	target := make(chan junction.Delivery, 2)
+	fixture.registry.Register("/root/client", target, "client")
+	message := outboundSignedMessage(true)
+	loop.routeSignedExternalIntention(message, "ext_partner-a")
+	item := <-loop.ifaces["secure-peer"].SignedExternalEgress
+
+	loop.reportSignedExternalEgressOutcome(signedExternalEgressReport{Item: item, Outcome: InterfaceEgressOutcome{
+		Definitive: false, Err: errors.New("network timeout"),
+	}})
+	if _, found := loop.securityRuntime().Pending().Lookup(message.Intention.IntentionID); found {
+		t.Fatal("an ambiguous send kept its response wait")
+	}
+	select {
+	case delivery := <-target:
+		response, valid := delivery.Message()
+		if !valid || response.Response.Error == nil || response.Response.Error.Details[circulation.KeyReason] != "delivery_outcome_unknown" ||
+			circulation.OutcomeOf(response.Response) != circulation.ValueOutcomeUnknown {
+			t.Fatalf("the caller of an ambiguous send got %+v", response.Response.Error)
+		}
+	default:
+		t.Fatal("the caller of an ambiguous send was not answered")
+	}
+}
+
 func TestSignedExternalResponseCannotRedirectAndCommitsRunningThenFinal(t *testing.T) {
 	fixture, loop, _ := newSignedExternalTestLoop(t)
 	target := make(chan junction.Delivery, 4)

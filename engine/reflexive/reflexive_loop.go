@@ -287,6 +287,10 @@ type capHandler func(*ReflexiveLoop, circulation.Message)
 // - Emits no response, trace, or outbound message.
 // - Returns the static dispatch table binding read, edit, sqlite, and trace capability names to handlers.
 
+// canonicalCapTable is read-only after construction. Method expressions bind
+// each call to the receiving Loop rather than storing Context state here.
+var canonicalCapTable = buildCapTable()
+
 func buildCapTable() map[string]capHandler {
 
 	return map[string]capHandler{
@@ -334,6 +338,9 @@ func buildCapTable() map[string]capHandler {
 type ReflexiveLoop struct {
 	frame      *junction.ContextRegistry
 	deliveryIn chan junction.Delivery
+
+	// heartbeats holds the running heartbeat of each long operation, by intention id (reflexive_heartbeat.go).
+	heartbeats sync.Map
 
 	// static dispatch
 	caps            map[string]capHandler
@@ -462,8 +469,8 @@ func NewReflexiveLoop(frame *junction.ContextRegistry, engineCfg map[string]any,
 		deliveryIn: make(chan junction.Delivery, inboxCapacityOf(cfg)),
 		cfg:        cfg,
 
-		caps:            buildCapTable(),
-		accessRegistry:  mustBuildReflexiveAccessRegistry(),
+		caps:            canonicalCapTable,
+		accessRegistry:  AccessRegistry(),
 		capacitySources: slices.Concat(engineCapFSList, additionalCapacitySources),
 
 		handlerSlots: make(chan struct{}, maxHandlersOf(cfg)),
@@ -663,6 +670,11 @@ func (l *ReflexiveLoop) Start() {
 		return
 	}
 
+	if l.frame != nil && l.frame.ContextDir != "" {
+		// The temporary database of a trace.inspect "facets" request an interrupted engine left (X1-06): only this
+		// context's reflexive family creates it, in its own trace folder, and none runs before Start.
+		cleanTraceProjectionTemporaries(filepath.Join(l.frame.ContextDir, traceDirName))
+	}
 	if l.frame != nil && l.frame.CtxId == shared.RootContextID && l.frame.ContextDir != "" {
 		cleanProjectionDir(l.frame.ContextDir) // leftovers of an older generation or a crash
 		// A projection written before the write-ahead log is converted now, before
@@ -990,6 +1002,8 @@ func (l *ReflexiveLoop) handleInboxMessageWithCompletion(msg circulation.Message
 						l.traceResponseError(m.Intention.IntentionID, circulation.ValueCodeInternal, fmt.Sprintf("handler panic: %v", r))
 						l.emitResponseError(errorResp(m.Intention, circulation.ValueCodeInternal,
 							map[string]any{circulation.KeyReason: "handler_panic"}, "internal error"))
+						// The job still ends with FamilyExit (EC-7).
+						l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyExit, m.Intention.To.Cap)
 					}
 				}()
 				l.sendToTrace(circulation.ValueKindIntention, m.Intention.IntentionID, circulation.ValueTraceFamilyEnter, m.Intention.To.Cap)
@@ -1000,15 +1014,12 @@ func (l *ReflexiveLoop) handleInboxMessageWithCompletion(msg circulation.Message
 			// Saturated: emit a saturation trace then fail-close with a busy error.
 			in := msg.Intention
 			l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, circulation.ValueTraceFamilySaturated, in.To.Cap)
-			l.emitResponseError(errorResp(
+			l.answerBusy(errorResp(
 				in,
 				circulation.ValueCodeUnavailable,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonBusy},
+				circulation.BusyDetails(),
 				"reflexive loop busy",
-			))
-			if completion != nil {
-				completion()
-			}
+			), completion)
 		}
 
 	case circulation.ValueKindResponse:
@@ -1128,7 +1139,7 @@ func (l *ReflexiveLoop) runJob(msg circulation.Message) {
 
 	h, ok := l.caps[cap]
 	if !ok || h == nil {
-		l.emitResponseError(errorResp(in, circulation.ValueCodeInvalid, map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap}, "capacity is unknown"))
+		l.emitResponseError(errorResp(in, circulation.ValueCodeNotFound, map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap}, "capacity is unknown"))
 		return
 	}
 
@@ -1137,7 +1148,7 @@ func (l *ReflexiveLoop) runJob(msg circulation.Message) {
 		return
 	}
 
-	// execute handler (currently placeholder)
+	defer l.startHeartbeat(in)()
 	h(l, msg)
 }
 
@@ -1333,6 +1344,9 @@ func (l *ReflexiveLoop) mustContextDirOrErr(in circulation.Intention) (string, b
 // - Does not emit fallback traces when forwarding to Comm is unavailable.
 
 func (l *ReflexiveLoop) emitToComm(msg circulation.Message) {
+	if msg.Kind == circulation.ValueKindResponse {
+		l.endHeartbeat(msg.Response)
+	}
 	if msg.Kind == circulation.ValueKindIntention {
 		if _, bound := l.externalRequest(msg.Intention.IntentionID); bound {
 			l.sendToTrace(circulation.ValueKindIntention, msg.Intention.IntentionID, circulation.ValueTraceFamilyError)
@@ -1556,6 +1570,21 @@ func (l *ReflexiveLoop) sendToTrace(msgKind string, intentionId string, traceKin
 // - Returns immediately when `msg.Kind != circulation.ValueKindResponse`.
 // - Emits exactly one error trace via `traceResponseError`, then forwards the response to Comm via `emitToComm`.
 // - When `msg.Response.Error` is nil, uses `circulation.ValueCodeInternal` and `response error is nil` for trace reporting.
+
+// answerBusy sends the busy answer of a saturated loop apart from the dispatch loop, which goes on
+// reading its inbox while Comm takes the answer: a saturated family must not hold the loop that
+// feeds it. Comm never waits without an end on a context (contextOfferWait), so the send ends.
+// completion runs after the send, so the answer leaves while the request is still bound.
+func (l *ReflexiveLoop) answerBusy(resp circulation.Message, completion func()) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		if completion != nil {
+			defer completion()
+		}
+		l.emitResponseError(resp)
+	}()
+}
 
 func (l *ReflexiveLoop) emitResponseError(msg circulation.Message) {
 	if msg.Kind != circulation.ValueKindResponse {

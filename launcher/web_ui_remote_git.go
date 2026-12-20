@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,12 +23,15 @@ import (
 // Publish, Pull and Push, run through its ./admin.
 
 type remoteGitState struct {
-	Enabled    bool            `json:"enabled"`
-	URL        string          `json:"url,omitempty"`
-	Branch     string          `json:"branch,omitempty"`
-	Transport  string          `json:"transport,omitempty"`
-	Connected  bool            `json:"connected"`
-	PublicKey  string          `json:"public_key,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	URL       string `json:"url,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Transport string `json:"transport,omitempty"`
+	Connected bool   `json:"connected"`
+	PublicKey string `json:"public_key,omitempty"`
+	// HostKeys are the SHA-256 fingerprints of the Git host's SSH keys, waiting for the person to confirm them
+	// before the first connection records them (review F-08).
+	HostKeys   []string        `json:"host_keys,omitempty"`
 	Status     json.RawMessage `json:"status,omitempty"`
 	StatusText string          `json:"status_error,omitempty"`
 }
@@ -54,6 +57,7 @@ func (ui *WebUI) remoteGit(r *http.Request) (any, int, error) {
 		Username string `json:"username,omitempty"`
 		Token    string `json:"token,omitempty"`
 		Message  string `json:"message,omitempty"`
+		HostKeys string `json:"host_keys,omitempty"`
 	}
 	if err := decodeWebUIBody(r, &request); err != nil {
 		return nil, http.StatusBadRequest, err
@@ -62,7 +66,7 @@ func (ui *WebUI) remoteGit(r *http.Request) (any, int, error) {
 	case "connect":
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
-		state, err := connectRemoteGit(ctx, entry, request.Username, request.Token)
+		state, err := connectRemoteGit(ctx, entry, request.Username, request.Token, request.HostKeys)
 		return state, 0, err
 	case "publish":
 		return ui.remoteJob(entry, "Publishing the branch", func(ctx context.Context, _ func(string)) (string, error) {
@@ -77,7 +81,7 @@ func (ui *WebUI) remoteGit(r *http.Request) (any, int, error) {
 			if err != nil {
 				return "", err
 			}
-			if strings.Contains(out, "already matches") {
+			if remotePullIsCurrent(out) {
 				return "Already up to date with the branch", nil
 			}
 			return "Pulled", nil
@@ -108,7 +112,7 @@ func (ui *WebUI) startRemoteJob(entry remoteDeployment, first, sourceAlias strin
 	key := updateJobPrefix + entry.ID
 	for _, current := range ui.deployments {
 		if current.Running {
-			return nil, http.StatusConflict, errors.New("a deployment or an operation on a deployment is already running")
+			return nil, http.StatusConflict, inProgress("a deployment or an operation on a deployment is already running")
 		}
 	}
 	job := deployJob{Target: &entry.deploymentTarget, Step: first, Running: true, sourceAlias: sourceAlias}
@@ -134,7 +138,7 @@ func (ui *WebUI) startRemoteJob(entry remoteDeployment, first, sourceAlias strin
 }
 
 func readRemoteManifest(ctx context.Context, entry remoteDeployment) (deployment.Manifest, error) {
-	raw, err := sshScript(ctx, entry.deploymentTarget, nil, `set -eu; cat -- "$1/deployment.json"`)
+	raw, err := sshScript(ctx, entry.target(), nil, `set -eu; cat -- "$1/deployment.json"`)
 	if err != nil {
 		return deployment.Manifest{}, fmt.Errorf("read the installed deployment: %w", err)
 	}
@@ -152,7 +156,7 @@ func readRemoteGit(ctx context.Context, entry remoteDeployment) (remoteGitState,
 	}
 	transport, _ := manifest.Git.Transport()
 	state := remoteGitState{Enabled: true, URL: manifest.Git.URL, Branch: manifest.Git.Branch, Transport: transport}
-	raw, err := sshScript(ctx, entry.deploymentTarget, nil, `set -eu
+	raw, err := sshScript(ctx, entry.target(), nil, `set -eu
 cd -- "$1/git-credential"
 if [ -s token ] || [ -s known_hosts ]; then echo connected; fi
 if [ -s deploy_key.pub ]; then cat deploy_key.pub; fi`)
@@ -177,8 +181,9 @@ if [ -s deploy_key.pub ]; then cat deploy_key.pub; fi`)
 
 // connectRemoteGit gives the server write access to the repository: an HTTPS account name and token, written with
 // mode 0600 and never shown again, or for SSH a deploy key generated on the server (its public key is returned to
-// add to the Git host) and the host key recorded on first connection.
-func connectRemoteGit(ctx context.Context, entry remoteDeployment, username, token string) (remoteGitState, error) {
+// add to the Git host) and the host key recorded on first connection, once the person confirmed its fingerprints
+// (hostKeys, comma-separated): a recorded host key is kept, and a host whose key changed is refused (review F-08).
+func connectRemoteGit(ctx context.Context, entry remoteDeployment, username, token, hostKeys string) (remoteGitState, error) {
 	manifest, err := readRemoteManifest(ctx, entry)
 	if err != nil {
 		return remoteGitState{}, err
@@ -197,7 +202,7 @@ func connectRemoteGit(ctx context.Context, entry remoteDeployment, username, tok
 		}
 		input := []byte(username + "\n" + token + "\n")
 		defer clear(input)
-		if _, err := sshScript(ctx, entry.deploymentTarget, bytes.NewReader(input), `set -eu
+		if _, err := sshScript(ctx, entry.target(), bytes.NewReader(input), `set -eu
 cd -- "$1/git-credential"
 umask 077
 IFS= read -r username
@@ -208,24 +213,21 @@ printf '%s' "$token" > token.new && mv -f token.new token
 			return remoteGitState{}, fmt.Errorf("store the Git credential: %w", err)
 		}
 	case "ssh":
-		host, port, err := gitSSHHost(manifest.Git.URL)
+		host, port, err := manifest.Git.SSHHost()
 		if err != nil {
 			return remoteGitState{}, err
 		}
-		if _, err := sshScript(ctx, entry.deploymentTarget, nil, `set -eu
-cd -- "$1/git-credential"
-umask 077
-image=$(sed -n "s/^export BRIQUE_GIT_IMAGE='\(.*\)'$/\1/p" ../admin)
-test -n "$image"
-if [ ! -s deploy_key ]; then
-  docker run --rm --user "$(id -u):$(id -g)" --network none --mount "type=bind,src=$1/git-credential,dst=/credential" \
-    --entrypoint ssh-keygen "$image" -q -t ed25519 -N '' -C "brique-deployment" -f /credential/deploy_key
-fi
-docker run --rm --user "$(id -u):$(id -g)" --entrypoint ssh-keyscan "$image" -T 10 -p "$3" "$2" > known_hosts.new 2>/dev/null
-test -s known_hosts.new
-mv -f known_hosts.new known_hosts
-`, host, port); err != nil {
+		if hostKeys != "" && !hostKeyList.MatchString(hostKeys) {
+			return remoteGitState{}, errors.New("invalid host key fingerprints")
+		}
+		output, err := sshScript(ctx, entry.target(), nil, connectGitSSH, host, port, hostKeys)
+		if err != nil {
 			return remoteGitState{}, fmt.Errorf("prepare the SSH deploy key: %w", err)
+		}
+		if pending, found := strings.CutPrefix(strings.TrimSpace(string(output)), "confirm "); found {
+			state, err := readRemoteGit(ctx, entry)
+			state.HostKeys = strings.Split(pending, ",")
+			return state, err
 		}
 	default:
 		return remoteGitState{}, fmt.Errorf("the %s transport needs no connection", transport)
@@ -233,29 +235,61 @@ mv -f known_hosts.new known_hosts
 	return readRemoteGit(ctx, entry)
 }
 
-// gitSSHHost is the host and port of an SSH Git URL: ssh://[user@]host[:port]/path or [user@]host:path.
-func gitSSHHost(raw string) (string, string, error) {
-	if strings.HasPrefix(raw, "ssh://") {
-		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Hostname() == "" {
-			return "", "", errors.New("the Git URL has no host")
-		}
-		port := parsed.Port()
-		if port == "" {
-			port = "22"
-		}
-		return parsed.Hostname(), port, nil
+// hostKeyList is a comma-separated list of OpenSSH SHA-256 fingerprints.
+var hostKeyList = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}(,SHA256:[A-Za-z0-9+/]{43})*$`)
+
+// connectGitSSH prepares the deploy key of a deployment, and records the Git host's key only once the person
+// confirmed it: $2 host, $3 port, $4 the confirmed fingerprints. A first connection without them prints
+// "confirm <fingerprints>" and records nothing. A recorded key is kept; a host that no longer offers it is refused.
+const connectGitSSH = `set -eu
+dir=$1
+cd -- "$dir/git-credential"
+umask 077
+image=$(sed -n "s/^export BRIQUE_GIT_IMAGE='\(.*\)'$/\1/p" ../admin)
+test -n "$image"
+if [ ! -s deploy_key ]; then
+  docker run --rm --user "$(id -u):$(id -g)" --network none --mount "type=bind,src=$dir/git-credential,dst=/credential" \
+    --entrypoint ssh-keygen "$image" -q -t ed25519 -N '' -C "brique-deployment" -f /credential/deploy_key
+fi
+trap 'rm -f -- known_hosts.new' EXIT
+docker run --rm --user "$(id -u):$(id -g)" --entrypoint ssh-keyscan "$image" -T 10 -p "$3" "$2" > known_hosts.new 2>/dev/null || true
+if [ ! -s known_hosts.new ]; then
+  echo "the Git host $2 did not answer with an SSH host key" >&2
+  exit 1
+fi
+fingerprints() {
+  docker run --rm --user "$(id -u):$(id -g)" --network none --mount "type=bind,src=$dir/git-credential,dst=/credential,readonly" \
+    --entrypoint ssh-keygen "$image" -l -E sha256 -f "/credential/$1" | awk '{print $2}' | sort -u | paste -sd, -
+}
+scanned=$(fingerprints known_hosts.new)
+if [ -s known_hosts ]; then
+  for recorded in $(fingerprints known_hosts | tr , ' '); do
+    case ",$scanned," in
+      *",$recorded,"*) ;;
+      *) echo "the SSH host key of $2 changed: it offers $scanned, this deployment recorded $recorded. If the Git host really changed its key, check the new one with it, remove git-credential/known_hosts on the server, then Connect again." >&2
+         exit 1 ;;
+    esac
+  done
+  exit 0
+fi
+if [ "${4:-}" != "$scanned" ]; then
+  printf 'confirm %s\n' "$scanned"
+  exit 0
+fi
+mv -f known_hosts.new known_hosts
+`
+
+// remotePullIsCurrent reads the result line brique-git ends a pull with: {"kind":"pull","result":"current"}
+// when the checkout already matched the branch, the plan it applied otherwise. The words around it are for
+// people and are not read.
+func remotePullIsCurrent(out string) bool {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var result struct {
+		Kind   string `json:"kind"`
+		Result string `json:"result"`
 	}
-	if strings.Contains(raw, "://") {
-		return "", "", errors.New("the Git URL is not an SSH URL")
+	if json.Unmarshal([]byte(strings.TrimSpace(lines[len(lines)-1])), &result) != nil {
+		return false
 	}
-	rest := raw
-	if at := strings.LastIndex(rest, "@"); at >= 0 {
-		rest = rest[at+1:]
-	}
-	host, _, found := strings.Cut(rest, ":")
-	if !found || host == "" || strings.ContainsAny(host, "/ ") {
-		return "", "", errors.New("the Git URL has no host")
-	}
-	return host, "22", nil
+	return result.Kind == "pull" && result.Result == "current"
 }

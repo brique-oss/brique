@@ -10,7 +10,7 @@ def wait_one_rules(cid, gate="gS"):
         {"when": {"continuity": cid, "stimulus": "active_wait_result"}, "then": {"output": say("resumed")}},
         {"when": {"continuity": cid, "stimulus": "none"},
          "then": {"output": {"wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "s_{{call}}"}]},
-                             "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/agentic/test/test.slow",
+                             "intentions": [{"id": "s_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow",
                                              "parameters": {"gate": gate, "value": "x"}, "await_response": True}]}}},
     ]
 

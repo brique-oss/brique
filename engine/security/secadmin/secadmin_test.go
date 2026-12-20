@@ -17,8 +17,10 @@
 package secadmin
 
 import (
+	"context"
 	"crypto/ed25519"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -458,28 +460,40 @@ func TestDoctorFindsUnsafeFilesAndMissingTargets(t *testing.T) {
 
 func TestDoctorFindsABrokenGenerationChain(t *testing.T) {
 	d := initSolo(t)
-	public, _ := newPublicKey(t)
-	_ = d.PrincipalAdd("p", "instance", public)
-	if _, err := d.Apply(ApplyOptions{}); err != nil {
+	for _, id := range []string{"p", "q", "r"} {
+		public, _ := newPublicKey(t)
+		_ = d.PrincipalAdd(id, "instance", public)
+		if _, err := d.Apply(ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pruned beginning is not a fault: the chain may start after revision 1.
+	if err := os.RemoveAll(d.abs("generations/g000001")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(d.abs("generations/g000001")); err != nil {
+	for _, f := range d.Doctor("") {
+		if strings.Contains(f.Message, "hole") || strings.Contains(f.Message, "does not follow") {
+			t.Fatalf("doctor refuses a pruned chain: %v", f)
+		}
+	}
+	// A hole inside it is.
+	if err := os.RemoveAll(d.abs("generations/g000003")); err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, f := range d.Doctor("") {
-		found = found || strings.Contains(f.Message, "contiguous from 1")
+		found = found || (f.Severity == SeverityError && strings.Contains(f.Message, "the chain has a hole"))
 	}
 	if !found {
-		t.Fatal("doctor did not notice the missing first generation")
+		t.Fatal("doctor did not notice the missing middle generation")
 	}
 }
 
-func TestApplyWarnsWhenSeveralGenerationsWaitForTheEngine(t *testing.T) {
+// Generations installed while the engine did not reload are all adopted by the next reload.
+func TestOneReloadAdoptsEveryWaitingGeneration(t *testing.T) {
 	d := initSolo(t)
 	m := startEngine(t, d, "g000001")
-	_ = m
-	for _, id := range []string{"a", "b"} {
+	for _, id := range []string{"a", "b", "c"} {
 		public, _ := newPublicKey(t)
 		if err := d.PrincipalAdd(id, "service", public); err != nil {
 			t.Fatal(err)
@@ -488,22 +502,16 @@ func TestApplyWarnsWhenSeveralGenerationsWaitForTheEngine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if id == "a" && len(applied.Warnings) != 0 {
-			t.Fatalf("one pending generation must not warn: %v", applied.Warnings)
-		}
-		if id == "b" && !hasWarning(applied.Warnings, "2 generations are waiting") {
-			t.Fatalf("two pending generations: warnings = %v", applied.Warnings)
+		if len(applied.Warnings) != 0 {
+			t.Fatalf("pending generations must not warn: %v", applied.Warnings)
 		}
 	}
-}
-
-func hasWarning(list []string, fragment string) bool {
-	for _, w := range list {
-		if strings.Contains(w, fragment) {
-			return true
-		}
+	if err := m.Reload(offlineCatalog()); err != nil {
+		t.Fatal(err)
 	}
-	return false
+	if got := m.Runtime().Trust().Active().Revision(); got != "4" {
+		t.Fatalf("one reload reached revision %s, want 4", got)
+	}
 }
 
 // A restricted local component is created without a key, adopted by the engine,
@@ -687,23 +695,125 @@ func TestPeersAreCarriedByTheNextGeneration(t *testing.T) {
 	}
 }
 
-// An engine keeps each reloaded runtime for the admissions it still serves, so the
-// number of reloads between two restarts is bounded; at the bound the refusal says so.
-func TestReloadBoundAsksForARestart(t *testing.T) {
+// A long-lived engine reloads without bound, and the installed generations stay few: apply keeps
+// the latest KeptGenerations (and the active one). A restart then runs the head.
+func TestManyReloadsPruneGenerationsAndKeepWorking(t *testing.T) {
 	d := initSolo(t)
 	m := startEngine(t, d, "g000001")
-	var refused error
-	for i := 0; i < 40 && refused == nil; i++ {
+	for i := 0; i < 40; i++ {
 		public, _ := newPublicKey(t)
 		if err := d.PrincipalAdd("p"+strconv.Itoa(i), "instance", public); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.Apply(ApplyOptions{}); err != nil {
+			t.Fatalf("apply %d: %v", i, err)
+		}
+		if err := m.Reload(offlineCatalog()); err != nil {
+			t.Fatalf("reload %d: %v", i, err)
+		}
+	}
+	entries, err := os.ReadDir(d.abs(GenerationsDir))
+	if err != nil || len(entries) > KeptGenerations {
+		t.Fatalf("%d generations remain after pruning (%v)", len(entries), err)
+	}
+	if _, err := os.Stat(d.abs("generations/g000041")); err != nil {
+		t.Fatalf("the head was pruned: %v", err)
+	}
+	for _, f := range d.Doctor("") {
+		if f.Severity == SeverityError && !strings.Contains(f.Message, "context") {
+			t.Fatalf("doctor after pruning: %v", f)
+		}
+	}
+	_ = m.Close()
+	restarted := startEngine(t, d, "")
+	if got := restarted.Runtime().Trust().Active().Revision(); got != "41" {
+		t.Fatalf("after a restart the engine runs revision %s, want 41", got)
+	}
+}
+
+// Pruning never removes what the engine runs nor what waits for it, even far behind the head.
+func TestPruneKeepsTheActiveAndTheWaitingGenerations(t *testing.T) {
+	d := initSolo(t)
+	m := startEngine(t, d, "g000001")
+	_ = m
+	for i := 0; i < 15; i++ {
+		public, _ := newPublicKey(t)
+		if err := d.PrincipalAdd("w"+strconv.Itoa(i), "instance", public); err != nil {
 			t.Fatal(err)
 		}
-		refused = m.Reload(offlineCatalog())
+		if _, err := d.Apply(ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if refused == nil || !strings.Contains(refused.Error(), "restart the engine") {
-		t.Fatalf("the reload bound was not reached or does not explain itself: %v", refused)
+	for revision := 1; revision <= 16; revision++ {
+		if _, err := os.Stat(d.abs(path.Join(GenerationsDir, generationName(uint64(revision))))); err != nil {
+			t.Fatalf("generation %d was pruned while the engine runs revision 1: %v", revision, err)
+		}
+	}
+	if err := m.Reload(offlineCatalog()); err != nil {
+		t.Fatal(err)
+	}
+	public, _ := newPublicKey(t)
+	_ = d.PrincipalAdd("last", "instance", public)
+	applied, err := d.Apply(ApplyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied.Pruned) != 17-KeptGenerations {
+		t.Fatalf("pruned %v, want the %d oldest", applied.Pruned, 17-KeptGenerations)
+	}
+}
+
+// Runtimes left behind by reloads are released: beyond the few the engine keeps for admissions
+// still in flight, their signers are closed.
+func TestReloadReleasesOldRuntimes(t *testing.T) {
+	d := initSolo(t)
+	m := startEngine(t, d, "g000001")
+	first := m.Runtime()
+	for i := 0; i < 5; i++ {
+		public, _ := newPublicKey(t)
+		_ = d.PrincipalAdd("r"+strconv.Itoa(i), "instance", public)
+		if _, err := d.Apply(ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Reload(offlineCatalog()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for first.Signers().Active().Health(ctx) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the first runtime's signer is still open after five reloads")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := m.Runtime().Signers().Active().Health(ctx); err != nil {
+		t.Fatalf("the active signer is closed: %v", err)
+	}
+}
+
+// A generation installed while the engine was stopped is adopted when it starts.
+func TestStartAdoptsGenerationsInstalledMeanwhile(t *testing.T) {
+	d := initSolo(t)
+	m := startEngine(t, d, "g000001")
+	_ = m.Close()
+	for _, id := range []string{"s1", "s2"} {
+		public, _ := newPublicKey(t)
+		_ = d.PrincipalAdd(id, "instance", public)
+		if _, err := d.Apply(ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarted := startEngine(t, d, "")
+	if err := restarted.AdoptInstalled(offlineCatalog()); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.Runtime().Trust().Active().Revision(); got != "3" {
+		t.Fatalf("after start the engine runs revision %s, want 3", got)
+	}
+	if err := restarted.AdoptInstalled(offlineCatalog()); err != nil {
+		t.Fatalf("nothing to adopt must not fail: %v", err)
 	}
 }

@@ -45,7 +45,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -125,6 +124,7 @@ const (
 	opStamp                        // content unchanged: refresh size/mtime only
 	opDelete                       // drop one element row
 	opDropCtx                      // drop a vanished context subtree
+	opExcludeCtx                   // retract a deliberately excluded subtree
 	opDropDir                      // forget a vanished directory (rows of one type)
 	opMarkDir                      // record a fully examined directory
 	opMarkDirDel                   // forget a scan_dirs entry
@@ -182,10 +182,12 @@ type projectionSyncer struct {
 	ops    []syncOp
 	res    syncResult
 
-	// batchRows are the rows (re)indexed by the batch being applied; vocab
-	// accumulates what they observed until the final vocabulary update.
-	batchRows []int64
-	vocab     map[string]any
+	// The indexed rows and their vocabulary associations commit together.
+	// Only the derived files need finalization after the batches.
+	selection         *projectionSelection
+	batchRows         map[string][]int64
+	repairVocabulary  bool
+	vocabularyPending bool
 }
 
 // syncProjection brings the projection in line with the files on disk. It
@@ -199,23 +201,31 @@ func (l *ReflexiveLoop) syncProjection(verify bool) (syncResult, error) {
 	if err := ensureProjectionDir(l.frame.ContextDir); err != nil {
 		return res, err
 	}
+	unlock := l.lockProjection()
 	db, err := l.projection()
 	if err != nil {
+		unlock()
 		return res, err
 	}
-
-	unlock := l.lockProjection()
 	gen := l.projectionGen.Load()
 	err = createMeaningSchema(db)
 	if err == nil {
 		err = ensureSyncColumns(db)
+	}
+	if err == nil {
+		err = ensureVocabularySources(l.frame.ContextDir, db)
+	}
+	var repair bool
+	if err == nil {
+		repair, err = vocabularyNeedsRepair(l.frame.ContextDir, db)
 	}
 	unlock()
 	if err != nil {
 		return res, err
 	}
 
-	s := &projectionSyncer{l: l, db: db, root: l.frame.ContextDir, verify: verify, gen: gen, res: res, vocab: map[string]any{}}
+	s := &projectionSyncer{l: l, db: db, root: l.frame.ContextDir, verify: verify, gen: gen, res: res,
+		selection: newProjectionSelection(l.frame.ContextDir), batchRows: map[string][]int64{}, repairVocabulary: repair}
 	s.res.AffectedKeys = res.AffectedKeys
 	if _, err := os.Stat(filepath.Join(s.root, ContextDescriptorFilename)); err != nil {
 		return s.res, fmt.Errorf("root context descriptor not found: %w", err)
@@ -275,12 +285,21 @@ func (s *projectionSyncer) flush() error {
 		}
 	}
 	if len(s.batchRows) > 0 {
-		patch, err := buildObservedVocabularyForRows(tx, s.batchRows)
+		observed, err := observeVocabularyRows(tx, s.batchRows)
 		if err != nil {
 			return err
 		}
-		s.vocab = deepMergeJSON(s.vocab, patch)
-		s.batchRows = s.batchRows[:0]
+		changed, err := addVocabularyObservations(tx, observed)
+		if err != nil {
+			return err
+		}
+		clear(s.batchRows)
+		s.vocabularyPending = s.vocabularyPending || changed
+	}
+	if s.vocabularyPending {
+		if err := markVocabularyPending(tx, true); err != nil {
+			return err
+		}
 	}
 	if err := setIndexMeta(tx, map[string]string{
 		"last_update_ms": fmt.Sprintf("%d", time.Now().UTC().UnixMilli()),
@@ -328,7 +347,7 @@ func (s *projectionSyncer) applyOp(tx *sql.Tx, op *syncOp) error {
 				s.res.AffectedKeys[p.Text] = struct{}{}
 			}
 		}
-		s.batchRows = append(s.batchRows, rowID)
+		s.batchRows[op.ctxID] = append(s.batchRows[op.ctxID], rowID)
 		if op.isNew {
 			s.res.Added++
 		} else {
@@ -351,18 +370,20 @@ func (s *projectionSyncer) applyOp(tx *sql.Tx, op *syncOp) error {
 		}
 		_, err = tx.Exec(`DELETE FROM scan_dirs WHERE dir_path=?`, op.dirPath)
 		return err
-	case opDropCtx:
-		// '/' + 1 == '0': the range covers exactly the ctx and its descendants.
-		lo, hi := op.ctxID+"/", op.ctxID+"0"
-		r, err := tx.Exec(`DELETE FROM elements WHERE ctx_id=? OR (ctx_id>=? AND ctx_id<?)`, op.ctxID, lo, hi)
+	case opDropCtx, opExcludeCtx:
+		removed, err := dropProjectionSubtree(tx, op.ctxID)
 		if err != nil {
 			return err
 		}
-		if n, _ := r.RowsAffected(); n > 0 {
-			s.res.Removed += int(n)
+		s.res.Removed += removed
+		if op.kind == opExcludeCtx {
+			changed, err := pruneVocabularySubtree(tx, op.ctxID)
+			if err != nil {
+				return err
+			}
+			s.vocabularyPending = s.vocabularyPending || changed
 		}
-		_, err = tx.Exec(`DELETE FROM scan_dirs WHERE ctx_id=? OR (ctx_id>=? AND ctx_id<?)`, op.ctxID, lo, hi)
-		return err
+		return nil
 	case opMarkDir:
 		_, err := tx.Exec(`INSERT INTO scan_dirs(dir_path, kind, ctx_id, parent_ctx, mtime_ns) VALUES(?,?,?,?,?)
 			ON CONFLICT(dir_path) DO UPDATE SET kind=excluded.kind, ctx_id=excluded.ctx_id,
@@ -391,12 +412,49 @@ func parentCtxOf(ctxID string) string {
 	return ""
 }
 
+func (s *projectionSyncer) dropExcluded(ctxID string) error {
+	lo, hi := ctxID+"/", ctxID+"0"
+	var known bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM elements WHERE ctx_id=? OR (ctx_id>=? AND ctx_id<?))
+		OR EXISTS(SELECT 1 FROM scan_dirs WHERE ctx_id=? OR (ctx_id>=? AND ctx_id<?))
+		OR EXISTS(SELECT 1 FROM vocab_sources WHERE name=? OR (name>=? AND name<?))`, ctxID, lo, hi, ctxID, lo, hi, ctxID, lo, hi).Scan(&known); err != nil {
+		return err
+	}
+	if known {
+		return s.queue(syncOp{kind: opExcludeCtx, ctxID: ctxID})
+	}
+	return nil
+}
+
 // walkContext examines one context and recurses into its child contexts.
 func (s *projectionSyncer) walkContext(dir, ctxID, name string) error {
 	if s.stopped() {
 		return errSyncStopped
 	}
+	excluded, err := s.selection.excludedAncestor(ctxID)
+	if err != nil {
+		return err
+	}
+	if excluded != "" {
+		return s.dropExcluded(excluded)
+	}
 	s.res.Contexts++
+
+	// A Context is an element too. Its descriptor is in the Context directory
+	// itself, so it is examined separately from the other element directories.
+	path := filepath.Join(dir, ContextDescriptorFilename)
+	var known knownElement
+	err = s.db.QueryRow(`SELECT row_id,src_size,src_mtime_ns,src_ctime_ns,src_ino,src_racy,fingerprint FROM elements WHERE ctx_id=? AND element_type=? AND name=?`,
+		ctxID, circulation.ValueContext, name).Scan(&known.rowID, &known.size, &known.mtimeNS, &known.ctimeNS, &known.ino, &known.racy, &known.fingerprint)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	isKnown := err == nil
+	if stamp, statErr := statStamp(path); statErr == nil {
+		if err := s.examineFile(ctxID, circulation.ValueContext, name, path, stamp, known, isKnown); err != nil {
+			return err
+		}
+	}
 
 	for _, td := range elementTypeDirs {
 		abs := filepath.Join(dir, td.sub)
@@ -583,26 +641,50 @@ func (l *ReflexiveLoop) syncHints(hints []junction.ProjectionHint) (res syncResu
 	if err := ensureProjectionDir(l.frame.ContextDir); err != nil {
 		return res, false, err
 	}
+	unlock := l.lockProjection()
 	db, err := l.projection()
 	if err != nil {
+		unlock()
 		return res, false, err
 	}
-	unlock := l.lockProjection()
 	gen := l.projectionGen.Load()
 	err = createMeaningSchema(db)
 	if err == nil {
 		err = ensureSyncColumns(db)
 	}
+	if err == nil {
+		err = ensureVocabularySources(l.frame.ContextDir, db)
+	}
+	var repair bool
+	if err == nil {
+		repair, err = vocabularyNeedsRepair(l.frame.ContextDir, db)
+	}
 	unlock()
 	if err != nil {
 		return res, false, err
 	}
-	s := &projectionSyncer{l: l, db: db, root: l.frame.ContextDir, gen: gen, res: res, vocab: map[string]any{}}
+	s := &projectionSyncer{l: l, db: db, root: l.frame.ContextDir, gen: gen, res: res,
+		selection: newProjectionSelection(l.frame.ContextDir), batchRows: map[string][]int64{}, repairVocabulary: repair}
 	s.res.AffectedKeys = res.AffectedKeys
 	for _, h := range hints {
+		if h.ElementType == circulation.ValueContext {
+			// Changing participation may affect an entire subtree, so let the
+			// regular pass examine the Context and all its descendants.
+			return s.res, false, nil
+		}
 		path, rerr := resolveDescriptorAbsFromRoot(s.root, h.CtxID, h.ElementType, h.Name)
 		if rerr != nil {
 			return s.res, false, nil
+		}
+		excluded, err := s.selection.excludedAncestor(h.CtxID)
+		if err != nil {
+			return s.res, false, err
+		}
+		if excluded != "" {
+			if err := s.dropExcluded(excluded); err != nil {
+				return s.res, false, err
+			}
+			continue
 		}
 		var k knownElement
 		isKnown := true
@@ -636,11 +718,10 @@ func (l *ReflexiveLoop) syncHints(hints []junction.ProjectionHint) (res syncResu
 	return s.res, true, nil
 }
 
-// applyVocabulary merges what the reindexed elements observed into the
-// vocabulary, add-only like meaning.update, and writes the vocabulary files
-// only when something is actually new.
+// applyVocabulary retains observations by Context and retracts contributions
+// from excluded branches. Ordinary descriptor changes remain additive.
 func (s *projectionSyncer) applyVocabulary() error {
-	if len(s.vocab) == 0 {
+	if !s.repairVocabulary && !s.vocabularyPending {
 		return nil
 	}
 	unlock := s.l.lockProjection()
@@ -648,27 +729,14 @@ func (s *projectionSyncer) applyVocabulary() error {
 	if s.l.projectionGen.Load() != s.gen {
 		return errSyncReplaced
 	}
-	cur, _ := loadVocabulary(s.root)
-	curNorm := normalizeVocabularyLeafLists(cur)
-	next := normalizeVocabularyLeafLists(deepMergeJSON(cur, s.vocab))
-	if len(cur) > 0 && reflect.DeepEqual(curNorm, next) {
-		return nil // every observed path and value is already known
-	}
-	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{})
+	pending, err := vocabularyNeedsRepair(s.root, s.db)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	if err := createVocabularySchema(tx); err != nil {
-		return err
+	if pending {
+		return finalizeVocabularyState(s.root, s.db)
 	}
-	if _, err := vocabularyApplyAddOnly(tx, s.vocab); err != nil {
-		return err
-	}
-	if err := writeVocabularyFiles(s.root, next, 0o644); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 // syncRequested reports whether a meaning.update asks for change discovery

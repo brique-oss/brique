@@ -12,9 +12,12 @@ from .validate import validate
 
 async def check(problem: Any) -> Dict[str, Any]:
     """{valid, errors}: shape, formal invariants and compilability, without executing the query."""
+    # <brique:section id="#structure">
+    # <brique:section id="#invariants">
     report = validate(problem)                                       # #structure, #invariants
     if not report["valid"]:
         return report
+    # <brique:section id="#construct">
     failure = await prolog.construct(*compiler.compile_problem(problem)[:3])          # #construct
     if failure is not None:
         return {"valid": False, "errors": [{"code": "compilation_failed", "path": "", "message": f"Compilation failed: {failure}"}]}

@@ -28,7 +28,7 @@ import (
 	"brique_engine/engine/shared"
 )
 
-func ingressWaitTestRoute(t *testing.T, wait time.Duration, places int) (string, chan InterfaceIngressItem) {
+func ingressWaitTestRoute(t *testing.T, wait time.Duration, places int) (string, chan *InterfaceIngressItem) {
 	t.Helper()
 	listener := newWebSocketSharedListener()
 	if err := listener.Configure(WebSocketListenerConfig{
@@ -38,7 +38,7 @@ func ingressWaitTestRoute(t *testing.T, wait time.Duration, places int) (string,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	ingress := make(chan InterfaceIngressItem, places)
+	ingress := make(chan *InterfaceIngressItem, places)
 	if _, err := listener.Register(WebSocketRoute{
 		Path: "/ui", Owner: "/root/ui", IfaceName: "ui", Endpoint: "ui", Ingress: ingress,
 		Decode: func(data []byte) (circulation.Message, bool) {

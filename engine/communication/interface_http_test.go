@@ -155,7 +155,7 @@ func TestHTTPInterface_N1_HTTP_04_StartServerHandlerIngress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("constructor error: %v", err)
 	}
-	ing := make(chan IngressItem, 1)
+	ing := make(chan *IngressItem, 1)
 	rt.Ingress = ing
 	h := rt.Impl.(*HttpInterface)
 

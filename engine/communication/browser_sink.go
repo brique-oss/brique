@@ -71,6 +71,7 @@ type browserLocalUIRoute struct {
 
 type BrowserSink struct {
 	options  BrowserSinkOptions
+	ingress  chan<- *IngressItem
 	mu       sync.Mutex
 	channels map[string]browserSinkChannel
 }
@@ -89,6 +90,10 @@ func NewBrowserSink(options BrowserSinkOptions) (*BrowserSink, error) {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
+	ingress := options.Loop.bridgeIngress()
+	if ingress == nil {
+		return nil, ErrBrowserSink
+	}
 	options.Loop.browserUIMu.Lock()
 	if options.Loop.browserUI == nil {
 		options.Loop.browserUI = make(map[string]func(circulation.Message) error)
@@ -97,7 +102,7 @@ func NewBrowserSink(options BrowserSinkOptions) (*BrowserSink, error) {
 		options.Loop.browserLocalUI = make(map[string]browserLocalUIRoute)
 	}
 	options.Loop.browserUIMu.Unlock()
-	return &BrowserSink{options: options, channels: make(map[string]browserSinkChannel)}, nil
+	return &BrowserSink{options: options, ingress: ingress, channels: make(map[string]browserSinkChannel)}, nil
 }
 
 func (sink *BrowserSink) Open(binding browserbridge.Binding) error {
@@ -203,7 +208,7 @@ func (sink *BrowserSink) Message(binding browserbridge.Binding, payload []byte) 
 		}
 		item := IngressItem{Endpoint: EndpointUI, IfaceName: channel.interfaceName, Msg: projected, Delivery: delivery}
 		select {
-		case sink.options.Loop.ingress <- item:
+		case sink.ingress <- &item:
 			return nil
 		case <-sink.options.Loop.done:
 			return ErrBrowserSink
@@ -223,7 +228,7 @@ func (sink *BrowserSink) Message(binding browserbridge.Binding, payload []byte) 
 	message.Intention.Identity = circulation.Identity{ID: trust.ReservedUIActorID, Kind: "ui"}
 	item := IngressItem{Endpoint: EndpointUI, IfaceName: channel.interfaceName, Msg: message}
 	select {
-	case sink.options.Loop.ingress <- item:
+	case sink.ingress <- &item:
 		return nil
 	case <-sink.options.Loop.done:
 		return ErrBrowserSink

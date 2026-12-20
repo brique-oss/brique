@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from . import duration
 from .busy import busy_attempts as default_busy_attempts, busy_pause_s, is_busy
 from .constants import KIND_INTENTION, TYPE_EXECUTION
 from .execution import current_delegation, current_intention
@@ -182,6 +183,8 @@ class OutboundIntentionAPI:
                 "correlation": correlation,
             },
         }
+        if timeout_s is None:
+            timeout_s = duration.call_silence_s()      # a silent call is given up (Wrapper.md §9.1)
         try:
             await self.runtime.send_message(message)
             scheduler = getattr(self.runtime, "scheduler", None)

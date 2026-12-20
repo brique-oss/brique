@@ -25,7 +25,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +305,10 @@ func copyDirRecursiveExecution(src, dst string) error {
 		srcPath := filepath.Join(src, entry.Name())
 		dstPath := filepath.Join(dst, entry.Name())
 		if entry.IsDir() {
+			// Rust build artifacts are linked from the warmed test target after copying the template.
+			if entry.Name() == "target" && filepath.Base(filepath.Dir(src)) == "build" {
+				continue
+			}
 			if err := copyDirRecursiveExecution(srcPath, dstPath); err != nil {
 				return err
 			}
@@ -369,22 +372,6 @@ func recvEngineN6ExecutionMsgTimeout(t *testing.T, ch <-chan circulation.Message
 		t.Fatalf("timeout waiting for %s", label)
 		return circulation.Message{}
 	}
-}
-
-func recvEngineN6ExecutionMsgByID(t *testing.T, ch <-chan circulation.Message, intentionID, label string) circulation.Message {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case msg := <-ch:
-			if msg.Kind == circulation.ValueKindResponse && msg.Response.IntentionID == intentionID {
-				return msg
-			}
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-	t.Fatalf("timeout waiting for response %s (%s)", intentionID, label)
-	return circulation.Message{}
 }
 
 // newDedicatedSink registers a fresh sink channel on the registry and returns
@@ -599,22 +586,6 @@ func mutateWrapperSourceFile(t *testing.T, h *engineN6ExecutionHarness, wrapperN
 		t.Fatalf("touch wrapper source %s: %v", fullPath, err)
 	}
 	return fullPath
-}
-
-func sortedWrapperNames(payload map[string]any) []string {
-	items, _ := payload[circulation.KeyWrappers].([]any)
-	names := make([]string, 0, len(items))
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		if item == nil {
-			continue
-		}
-		if name, _ := item[circulation.KeyName].(string); name != "" {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
 }
 
 func canonicalPath(path string) string {

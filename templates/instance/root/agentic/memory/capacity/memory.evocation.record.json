@@ -1,0 +1,50 @@
+{
+  "brique": {
+    "cap_name": "memory.evocation.record",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "memory",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "memory.evocation.record",
+    "description": "Write one memory_evocation line (a memory_perception) when memories were evoked, else a memory_perceived event; on a failed perception, a memory_perception_failed event and no marker."
+  },
+  "functional": {
+    "#root": {
+      "role": "Write one memory_evocation line (a memory_perception) when memories were evoked, else a memory_perceived event; on a failed perception, a memory_perception_failed event and no marker.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "perceived": {
+            "type": "any"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {}
+      },
+      "transformation_contract": {
+        "morphing": "A perception becomes its trace in the journal: a perception lived by the pilot, or the point reached.",
+        "invariants": [
+          "The line is written only when at least one memory is evoked; it carries through_seq, the last journal line taken into account. When nothing is evoked, an event memory_perceived records through_seq outside the thread of the model.",
+          "through_seq never goes past a line whose encounters were not perceived: a perception interrupted or failed leaves its encounters for the next one; a reproduced evocation is preferred to a lost one, and the exclusion of the memories present in the view limits it (section 35).",
+          "A perception that fails is recorded as an event memory_perception_failed and the inference goes on without evocation; it is attempted at most once per inference (section 37).",
+          "Only a run owned by pilot.activate may record its perception."
+        ],
+        "failure": [
+          "An invocation from outside pilot.activate or without the current run ownership is refused."
+        ]
+      },
+      "effects": {
+        "journal": "Appends the memory evocation or a perception outcome event."
+      }
+    }
+  },
+  "subjective": {}
+}

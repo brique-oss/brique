@@ -4,6 +4,7 @@
   "brique": {
     "_comment": "Required section. Read by the engine at startup via LoadContextDescriptor. A missing 'brique' key aborts context startup immediately.",
 
+    "_resource_profiles_note": "Discover resource_profiles with edit.get_element_template for item_type=context. Select resource_profile when creating a Context to materialize its limits. Trace and resource policy settings are independent.",
     "ctx_name": "my-context",
     "_ctx_name_note": "Required. Logical name of this context, used for identity and logging.",
 
@@ -17,7 +18,12 @@
     "_ctx_ext_name_note": "Optional. Public alias for this context, used as an alternate name in external routing. Leave empty if this context is only ever addressed by its path.",
 
     "children_list": [],
-    "_children_list_note": "Optional. List of child context directory name segments expected under this context (e.g. ['workspace', 'services']). Informational only — the engine does not enforce their presence at startup, and a child not listed here can still be created later and brought up with context.start.",
+    "_children_list_note": "Optional. List of child context directory names to start recursively at Context startup. An unlisted child can be started explicitly using context.start. This list does not govern semantic projection membership.",
+
+    "projection": {
+      "enable": true,
+      "_enable_note": "Optional boolean, default true. When false, the Context and all its descendants are excluded from the semantic projection and their vocabulary observations are removed. A descendant cannot override an excluded ancestor. Runtime activation and direct access to descriptors are independent of this setting."
+    },
 
     "engine_config": {
       "_comment": "Family-specific configuration, one key per engine family loop. The key itself (communication, execution, trace, reflexive) MUST be present and be a JSON object for the context to start — an empty {} is a valid, complete answer for a family this context does not use. matter is the only family with no presence requirement: it may be omitted entirely. Only the family whose loop is running reads its own sub-object; the four checked families never read each other's config.",
@@ -62,7 +68,8 @@
         },
 
         "_interfaces_drivers_note": "driver ws is the entry shown below. driver http and https read addr (the listening address), path, ingress_enabled, egress_enabled, read_limit, request_timeout_ms, read_timeout_ms, write_timeout_ms, idle_timeout_ms and targets: an object { <public key>: <base URL> } that tells where an @ext_<public key>:/... address is sent; https also reads tls_cert_file, tls_key_file, tls_ca_file, tls_insecure_skip_verify, tls_server_name, address_rate and browser_wss, as for ws.",
-        "interfaces": [
+        "interfaces": [],
+        "_interfaces_example": [
           {
             "_comment": "This whole array is optional and only needed if a wrapper process or a UI must connect to this context over WebSocket/HTTP. A context with no wrapper and no UI omits 'interfaces' entirely, or leaves it []. One entry = one named route this context can be reached on.",
 
@@ -112,7 +119,8 @@
           }
         ],
 
-        "wrapper_boundary": ["my_wrapper"],
+        "wrapper_boundary": [],
+        "_wrapper_boundary_example": ["my_wrapper"],
         "_wrapper_boundary_note": "Optional. Only needed if this context owns wrappers declared under engine_config.execution.wrappers below — list the same wrapper_name(s) here so this context is recognized as their communication boundary and receives intentions routed to them. Omit entirely (or leave []) if this context has no wrapper. Listing a wrapper_name here only enables routing — it does NOT by itself open the channel the wrapper process connects through. Each wrapper_name here also needs its own 'interfaces' entry above with type='wrapper' and the same name (see interfaces[]._type_note); without it, wrapper.start fails silently with a generic readiness timeout instead of naming the missing interface.",
 
         "scattered": {
@@ -130,12 +138,13 @@
         "_comment": "Read by ExecutionLoop. Key presence required (empty {} is enough to start a context that runs no wrapper process — capacities that don't invoke a wrapper still work normally). 'wrappers' below is optional and only needed if this context launches its own process (Python/Node/compiled binary, etc.) to act as an effector.",
 
         "default_invoke_timeout_ms": 0,
-        "_timeout_note": "Optional. Default timeout in ms applied to DSL invoke nodes that don't declare their own timeout. 0 means the built-in default of 30000 (30 s).",
+        "_timeout_note": "Optional. Silence budget in ms of a DSL invoke node that declares no timeout of its own: the step gives up when its callee sends neither an answer nor a running for that long; each running renews it. 0 means the built-in default of 10000 (10 s, three heartbeats missed).",
 
         "max_concurrent_jobs": 0,
         "_max_concurrent_jobs_note": "Optional. How many user capacity jobs this context runs at once. 0 (or absent) means the engine default of 1024; a negative number means no limit.",
 
-        "wrappers": [
+        "wrappers": [],
+        "_wrappers_example": [
           {
             "_comment": "This whole array is optional. Only needed if this context manages a wrapper process. Omit entirely (or leave []) if this context has no wrapper. If present, engine_config.communication.wrapper_boundary above must list this same wrapper_name, AND engine_config.communication.interfaces above must contain a matching entry with type='wrapper' and the same name (see interfaces[]._type_note) — all three declarations are required together, or wrapper.start times out with a generic 'wrapper readiness timeout' instead of naming the missing piece.",
 
@@ -149,7 +158,7 @@
             "_ready_timeout_note": "Optional. Max ms to wait for the wrapper to signal readiness after process start. 0 or absent: wait without limit (the start only ends when the wrapper is ready or the context stops).",
 
             "stop_timeout_ms": 1000,
-            "_stop_timeout_note": "Optional. Ms to wait for graceful stop before force-killing the process. 0 or absent: no force-kill timer, the engine waits for the process to exit by itself.",
+            "_stop_timeout_note": "Optional. Ms to wait for graceful stop after wrapper_stop before force-killing the process, at most 3000: the engine stops within 10 s in all. 0 or absent: 3000.",
 
             "source_check_interval_ms": 0,
             "_source_check_interval_note": "Optional. Turns on source-change detection and sets its pace. 0 or absent (the default): the wrapper is built or started once, and an edit is only noticed after it is stopped and started again. A positive value: the source folder (code/<wrapper_name>, plus 'watch') is scanned at most once per interval, and a newer source makes the engine rebuild a compiled wrapper or restart an interpreted one.",
@@ -177,7 +186,7 @@
               "_cmd_note": "For mode 'compiled', write cmd[0] as the macOS/Linux binary path (no '.exe') — the engine appends the platform's executable suffix to cmd[0] itself, the same way and using the same path it corrected in build.cmd (see build.cmd._cmd_note), so the same config launches the file the build step actually produced on every OS. Not applied to mode 'interpreted' (e.g. the python3/python rewrite below).",
               "_working_directory_note": "The engine always starts an 'interpreted' wrapper in its source folder (<context>/code/<wrapper_name>) and a 'compiled' one in its build folder (<context>/build/<wrapper_name>), and runs the build command in the source folder. This is not configurable. The wrapper also gets BRIQUE_CTX_DIR, BRIQUE_WRAPPER_SRC_DIR, BRIQUE_WRAPPER_BUILD_DIR and BRIQUE_WORKDIR in its environment.",
               "env_name": "",
-              "_env_name_note": "Optional. Name of a shared Python virtualenv to run this wrapper under, hand-maintained (pip install -r requirements.txt) outside the engine. When cmd[0] is 'python3' or 'python', the engine rewrites it to that venv's interpreter. Empty => <instance_root_parent>/venv/<bin-dir>/<python-exe> (single default env, if it exists). Non-empty (e.g. 'data_science') => <instance_root_parent>/envs/data_science/venv/<bin-dir>/<python-exe> (named env, for wrappers whose dependencies conflict with the default env). <bin-dir> is 'Scripts' and <python-exe> is 'python.exe' on Windows; <bin-dir> is 'bin' and <python-exe> is 'python3' on macOS/Linux. instance_root_parent is the directory sibling to the context whose brique.ctx_type == \"root\", found by walking up from this context. If the resolved venv bin directory does not exist, the engine falls back to the system interpreter unchanged.",
+              "_env_name_note": "Optional. Name of an environment declared at envs/<name>/environment.json, prepared outside the engine by the Launcher. For a Python virtualenv, the engine selects its interpreter. When cmd[0] is 'python3' or 'python', the engine rewrites it to that venv's interpreter. Empty => <instance_root_parent>/venv/<bin-dir>/<python-exe> (single default env, if it exists). Non-empty (e.g. 'data_science') => <instance_root_parent>/envs/data_science/venv/<bin-dir>/<python-exe> (named env, for wrappers whose dependencies conflict with the default env). <bin-dir> is 'Scripts' and <python-exe> is 'python.exe' on Windows; <bin-dir> is 'bin' and <python-exe> is 'python3' on macOS/Linux. instance_root_parent is the directory sibling to the context whose brique.ctx_type == \"root\", found by walking up from this context. If the resolved venv bin directory does not exist, the engine falls back to the system interpreter unchanged.",
               "log": {
                 "enabled": false,
                 "max_bytes": 1048576,
@@ -191,6 +200,8 @@
               "secret_prefix": "",
               "_secret_prefix_note": "Optional namespace for individually granted secrets, such as llm-. At launch the engine passes the matching values authorized for this wrapper in BRIQUE_WRAPPER_SECRETS, a JSON object keyed by secret name.",
               "_secrets_note": "Optional. The secrets this wrapper needs, one entry each, {\"name\": \"<secret>\", \"env\": \"<VARIABLE>\", \"optional\": false}: name is the secret kept on this machine (brique-sec secret add <name>), env the environment variable the wrapper reads it from (not BRIQUE_*, not a key of run.env). A secret is given only if the access source also grants it to this wrapper (\"secrets\" in security/access.json); otherwise the wrapper does not start and the error names the secret. \"optional\": true (default false) changes that for one entry: when the policy does not grant it or the machine holds no value for it, the wrapper starts without that variable. Use it for what a wrapper can run without, for example one entry for each model provider it supports, so that each owner sets up only the providers they use; a value that exists but is unsafe to read (wrong mode, too large) and a malformed entry are still refused. Leave the list empty when the wrapper needs none. Never write a value here.",
+              "inherit_env": [],
+              "_inherit_env_note": "Optional, default empty. The wrapper starts from a minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR/TEMP/TMP, LANG, LANGUAGE, LC_*, TZ, XDG_*, the Windows system variables, the engine's BRIQUE_* settings, the variables the engine sets, run.env and its granted secrets. Anything else of the engine's environment reaches it only if listed here: a variable name (case ignored, so HTTPS_PROXY also brings https_proxy), a prefix ending with '*', or '*' alone for the whole environment. For a proxy: [\"HTTPS_PROXY\", \"HTTP_PROXY\", \"NO_PROXY\"]; for a certificate bundle: [\"SSL_CERT_FILE\", \"SSL_CERT_DIR\"]. Never list a variable that holds a key: declare it in secrets instead (SECURITY.md section 8.6).",
               "store": false,
               "_store_note": "Optional, default false. true: at each launch the wrapper gets a private directory of its own, outside the instance, under the protected machine directory (<machine>/wrappers/<wrapper_name>, owner-only), and its path in BRIQUE_WRAPPER_STORE; for state that changes while it runs and must not live in the instance or in a Matter (tokens it refreshes, files the operator installs for it). Without a machine directory the launch is refused (SECURITY.md section 1.4)."
             }
@@ -228,7 +239,9 @@
         "min_free_disk_mib": 256,
         "_min_free_disk_note": "Optional, any context. Free space in MiB under which the instance refuses every Matter write, whoever asks: a net against a runaway loop, not a defence against an attacker. Default: 256. 0 turns the guard off. When the free space cannot be measured the guard refuses.",
         "outbox_ttl_hours": 168,
-        "_outbox_ttl_note": "Optional, any context. How long, in hours, a durable event may wait for a subscriber that never acknowledges it before it is dropped and traced. Default: 168 (7 days). 0 keeps the events for ever."
+        "_outbox_ttl_note": "Optional, any context. How long, in hours, a durable event may wait for a subscriber that never acknowledges it before it is dropped and traced. Default: 168 (7 days). 0 keeps the events for ever.",
+        "durable_writes": false,
+        "_durable_writes_note": "Root only, whole instance. Every Matter write is atomic and survives the process stopping, even killed: it is staged, renamed, and a multi-file commit is journaled and rolled forward at start. By default nothing is flushed to the disk, so a power cut or a kernel crash can lose the last writes or bring a Matter back to its previous content. true flushes every staged file before its rename and its folder after: a write that answered ok then survives a power cut, at the price of a few disk flushes per write. Default: false. Security states (activation, replay journal, generations, clock floor) are always flushed, whatever this says."
       },
       "_matter_note": "Optional Matter data-plane limits. Omit the block or individual fields to retain their defaults. Unless a field says otherwise, a value that is not a positive integer is ignored. Fields marked 'Root only' are read from the root context only.",
 
@@ -241,7 +254,7 @@
         "payloads": false,
         "_payloads_note": "Whether communication traces may persist full intention/response content and free-form trace text. Default: false. This is independent from level and must be enabled explicitly.",
         "inchan_capacity": 1024,
-        "_inchan_note": "Number of places of the channel through which the other families hand their events to the trace loop. Default: 1024. A value that is not a positive integer is ignored.",
+        "_inchan_note": "Ingress capacity when recording is enabled. Default: 1024. Disabled Trace keeps a small inbox for its own Capacity requests.",
         "ring_capacity": 8192,
         "_ring_note": "In-memory ring buffer size (number of trace events kept before older ones are evicted). Default: 8192.",
         "flush_every_n": 256,
@@ -251,7 +264,7 @@
         "segment_max_bytes": 16777216,
         "_segment_note": "Max size in bytes of one JSONL trace segment file before rotation. Default: 16777216 (16 MiB).",
         "max_segments": 0,
-        "_max_segments_note": "Retention: the most trace segment files kept; the oldest are removed when a new segment starts. 0 or absent: no limit on the number of segments.",
+        "_max_segments_note": "Retention by number, kept for compatibility: prefer max_total_bytes. The most non-empty trace segment files kept; the oldest are removed when a new segment starts (an empty segment left by a failed write is removed and never counted). 0 or absent: no limit on the number of segments.",
         "max_total_bytes": 0,
         "_max_total_bytes_note": "Retention: the most bytes the segments may take together; the oldest are removed when a new segment starts. The segment being written is never removed, even if it alone exceeds the limit. 0 or absent: no limit. When both retention fields are 0 nothing is ever removed."
       },

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"brique_engine/engine/circulation"
+	"brique_engine/engine/configuration"
 	"brique_engine/engine/junction"
 	"brique_engine/engine/shared"
 )
@@ -237,7 +238,7 @@ func newCommLoopHarness(ctxID string, reg junction.ContextCommInRegistry) *CommL
 		},
 		in:      make(chan junction.Delivery, 8),
 		ctxIn:   make(chan junction.Delivery, 8),
-		ingress: make(chan IngressItem, 8),
+		ingress: make(chan *IngressItem, 8),
 		ifaces:  map[string]*InterfaceRuntime{},
 		done:    make(chan struct{}),
 		state:   shared.FamilyInitializing,
@@ -253,14 +254,37 @@ func TestCommLoop_N1_CML_01_NewCommLoopInitializes(t *testing.T) {
 	if l == nil || l.frame != frame {
 		t.Fatalf("loop/frame init failed")
 	}
-	if l.in == nil || l.ctxIn == nil || l.ingress == nil || l.interfaceOutcomes == nil || l.done == nil {
-		t.Fatalf("expected initialized runtime channels")
+	if l.in == nil || l.ctxIn == nil || l.done == nil {
+		t.Fatal("expected internal runtime channels")
+	}
+	if l.ingress != nil || l.interfaceOutcomes != nil || l.signedExternalOutcomes != nil {
+		t.Fatal("Context without interfaces allocated transport channels")
 	}
 	if l.State() != shared.FamilyInitializing {
 		t.Fatalf("state = %v, want initializing", l.State())
 	}
 	if l.ifaces == nil {
 		t.Fatalf("ifaces map should be initialized")
+	}
+}
+
+func TestCommLoopStartsIngressForLateBridge(t *testing.T) {
+	frame := &junction.ContextRegistry{CtxId: "/ctx/local", CtxCommReg: newTrackingCommReg()}
+	l := NewCommLoop(frame, map[string]any{configuration.KeyIngressBuffer: float64(8)})
+	l.Start()
+	t.Cleanup(l.Stop)
+	if l.ingress != nil {
+		t.Fatal("starting the Context allocated an external inbox")
+	}
+	first := l.bridgeIngress()
+	if first == nil || cap(first) != 8 || first != l.bridgeIngress() {
+		t.Fatal("bridges must receive the same configured inbox")
+	}
+	first <- &IngressItem{}
+	waitPred(t, time.Second, func() bool { return len(first) == 0 }, "late bridge ingress consumed")
+	l.Stop()
+	if l.bridgeIngress() != nil {
+		t.Fatal("stopped Context published an ingress channel")
 	}
 }
 
@@ -536,7 +560,7 @@ func TestCommLoop_N1_CML_09_LoopInterfaceIngressRoutesIngress(t *testing.T) {
 	exit := make(chan struct{})
 	go func() { defer close(exit); l.loopInterfaceIngress() }()
 
-	l.ingress <- IngressItem{
+	l.ingress <- &IngressItem{
 		Endpoint:  EndpointUI,
 		IfaceName: "ui1",
 		Msg:       mkIntentionMsg("/ctx/local", circulation.ValueTypeControl, ""),

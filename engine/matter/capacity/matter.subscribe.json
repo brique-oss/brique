@@ -71,9 +71,12 @@
           "If sub_id is omitted for a brique-mode subscription, the engine mints one before storing the local subscription."
         ],
         "failure": [
-          "The capacity fails when matter_id is missing.",
-          "The capacity refuses subscription when the matter is absent from the runtime catalog.",
-          "The capacity refuses subscription when the matter substance mode is neither brique nor wrapper, or when wrapper delegation cannot reach a running wrapper."
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code invalid or refused, reason \"request invalid\": a subscription parameter is malformed (target, durability, filters).",
+          "code refused, reason \"matter id is not in the catalogue\": the Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"mode invalid\": the substance mode is neither brique nor wrapper.",
+          "code refused, reason \"wrapper is not running\": wrapper mode and the owning wrapper is not running.",
+          "code internal, reason \"failure during IO operation\": a durable subscription cannot be recorded."
         ],
         "notes": [
           "Wrapper-mode subscribe requests pass through the current intention to the wrapper after context rewrite.",

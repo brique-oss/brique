@@ -40,6 +40,16 @@ md.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
 };
 
 const body = md.render(read("guide.md"))
+  // Reserve the space of lazy-loaded SVGs before following a deep link.
+  .replace(/<img\b[^>]*\bsrc="(assets\/[^"\n]+\.svg)"[^>]*>/g, (tag, path) => {
+    const root = read(path).match(/<svg\b[^>]*>/)?.[0] ?? "";
+    const width = root.match(/\bwidth="(\d+)"/)?.[1];
+    const height = root.match(/\bheight="(\d+)"/)?.[1];
+    if (!width || !height) return tag;
+    const widthAttr = /\bwidth=/.test(tag) ? "" : ` width="${width}"`;
+    const heightAttr = /\bheight=/.test(tag) ? "" : ` height="${height}"`;
+    return tag.replace("<img", `<img${widthAttr}${heightAttr}`);
+  })
   .replace(/(srcset|src)="(assets\/[^"]+\.svg)"/g, (_, attr, path) => {
     const encoded = Buffer.from(read(path)).toString("base64");
     return attr + '="data:image/svg+xml;base64,' + encoded + '"';

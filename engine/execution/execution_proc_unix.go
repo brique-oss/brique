@@ -26,7 +26,14 @@ import (
 // setWrapperProcGroup starts the command in its own process group so the whole
 // tree (for example a shell and its children) can be killed at once.
 func setWrapperProcGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	wrapperProcAttr(cmd).Setpgid = true
+}
+
+func wrapperProcAttr(cmd *exec.Cmd) *syscall.SysProcAttr {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	return cmd.SysProcAttr
 }
 
 // killWrapperGroup kills the process group led by pid (pgid == pid, as set by

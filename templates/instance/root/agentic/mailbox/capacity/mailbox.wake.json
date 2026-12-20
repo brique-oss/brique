@@ -1,0 +1,88 @@
+{
+  "brique": {
+    "cap_name": "mailbox.wake",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "mailbox",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "mailbox.wake",
+    "description": "Notify a live run or request nonblocking activation when a continuity has pending or orphaned work."
+  },
+  "functional": {
+    "#root": {
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "expected_run_id": {
+            "type": "any",
+            "_comment": "Optional. Recover only this still-current running/waiting owner, after wait-group satisfaction."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "wake": {
+            "type": "boolean"
+          }
+        }
+      },
+      "resolution": {
+        "#activate_if_idle": {
+          "inputs": {
+            "params": {
+              "continuity_id": {
+                "type": "string"
+              }
+            }
+          },
+          "outputs": {
+            "payload": {
+              "status": {
+                "type": "string"
+              }
+            }
+          },
+          "resolution": {
+            "invoke": {
+              "@capacity": "/root/agentic/runtime/pilot.activate",
+              "with": {
+                "continuity_id": "$input.continuity_id",
+                "wake": true
+              },
+              "await_response": false
+            }
+          },
+          "role": "Delegate cognition to pilot.activate when runtime is idle with work or the runtime owner is an orphan.",
+          "transformation_contract": {
+            "invariants": [
+              "Activation is delegated to pilot.activate."
+            ],
+            "morphing": "An idle continuity with pending work becomes an activated cognitive run."
+          }
+        }
+      },
+      "role": "Notify a live run or request nonblocking activation when a continuity has pending or orphaned work.",
+      "transformation_contract": {
+        "invariants": [
+          "An idle continuity is woken only if it has pending work or a resumable runtime.",
+          "A live running or waiting continuity is notified without competing activation; an orphaned run may be woken for recovery.",
+          "A suspended continuity is never automatically activated.",
+          "Activation through pilot.activate is non-blocking (await_response false): mailbox.wake never waits for a cognitive run.",
+          "A wake that is refused because the callee is busy is asked again, a bounded number of times; if it is still refused, the refusal is written in the journal of the continuity as a wake_refused error line, never lost in silence.",
+          "A wake transport failure is reconciled with durable state and, if work is still idle and pending, is written as a wake_failed error with outcome unknown; it is never replayed blindly.",
+          "When expected_run_id is supplied, recovery is attempted only for that still-current running or waiting owner."
+        ],
+        "morphing": "A normal pending mailbox event becomes either queued work or an activated cognitive run."
+      },
+      "effects": {
+        "runtime": "May request continuation through pilot.activate.",
+        "journal": "Records a terminal wake refusal or reconciled transport failure."
+      }
+    }
+  },
+  "subjective": {}
+}

@@ -17,7 +17,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"brique_engine/contracts/deployment"
 	"brique_engine/engine/execution"
@@ -94,19 +93,6 @@ func collectDeploymentWrappers(root string, copySources func(context string) err
 	return ordered, nil
 }
 
-func (build *deploymentBuild) prepareWrappers(ctx context.Context, instance Instance, platform, work string) error {
-	if err := validateImageReference(build.BuilderImage); err != nil {
-		return fmt.Errorf("Linux build image: %w", err)
-	}
-	plan, artifacts, err := PrepareDeploymentWrappers(ctx, instance.RootPath, platform, work,
-		&dockerWrapperEnvironment{image: build.BuilderImage, platform: platform})
-	if err != nil {
-		return err
-	}
-	build.Plan, build.Artifacts = plan, artifacts
-	return nil
-}
-
 // wrapperEnvironment is where the Wrappers are compiled and their Python dependencies installed: a container this
 // computer drives through Docker, or, inside the builder image on a deployment server, the process itself.
 type wrapperEnvironment interface {
@@ -121,55 +107,11 @@ type wrapperEnvironment interface {
 	close()
 }
 
-type dockerWrapperEnvironment struct {
-	image, platform, container string
-}
-
-func (env *dockerWrapperEnvironment) docker(ctx context.Context, args ...string) ([]byte, error) {
-	return commandOutput(exec.CommandContext(ctx, "docker", args...))
-}
-
-func (env *dockerWrapperEnvironment) open(ctx context.Context, source string) (string, string, error) {
-	raw, err := env.docker(ctx, "create", "--platform", env.platform, "--user", "0:0", "--entrypoint", "/bin/sh", env.image, "-ec", "exec sleep 3600")
-	if err != nil {
-		return "", "", err
-	}
-	env.container = strings.TrimSpace(string(raw))
-	if _, err := env.docker(ctx, "start", env.container); err != nil {
-		return "", "", err
-	}
-	if _, err := env.docker(ctx, "exec", env.container, "mkdir", "-p", "/source", "/artifacts"); err != nil {
-		return "", "", err
-	}
-	if _, err := env.docker(ctx, "cp", source+string(os.PathSeparator)+".", env.container+":/source/"); err != nil {
-		return "", "", err
-	}
-	return "/source", "/artifacts", nil
-}
-
-func (env *dockerWrapperEnvironment) run(ctx context.Context, cwd, script string, args ...string) error {
-	_, err := env.docker(ctx, append([]string{"exec", "--workdir", cwd, env.container, "/bin/sh", "-eu", "-c", script, "wrapper-build"}, args...)...)
-	return err
-}
-
-func (env *dockerWrapperEnvironment) stage(ctx context.Context, local, target string) error {
-	_, err := env.docker(ctx, "cp", local, env.container+":"+target)
-	return err
-}
-
-func (env *dockerWrapperEnvironment) collect(ctx context.Context, artifacts string) error {
-	_, err := env.docker(ctx, "cp", env.container+":/artifacts/.", artifacts)
-	return err
-}
-
-func (env *dockerWrapperEnvironment) close() {
-	if env.container == "" {
-		return
-	}
-	cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = exec.CommandContext(cleanup, "docker", "rm", "-f", env.container).Run()
-}
+// pythonEnvironmentInstall installs the requirements $2 of a Python environment into $1. A package compiled from
+// its sources takes Python's own CFLAGS, with -g: the debug information records pip's random build directory, and
+// two builds of the same sources gave two Wrapper inventories. -g0 after them keeps the optimization and drops it.
+const pythonEnvironmentInstall = `CFLAGS="$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("CFLAGS") or "")') -g0" \
+python3 -m pip install --no-cache-dir --no-compile --disable-pip-version-check --target "$1" -r "$2"`
 
 // localWrapperEnvironment prepares in the current process: the builder image of a deployment runs the Linux
 // brique-launcher in it (deployment prepare-wrappers), with the toolchains its deploy/Dockerfile.builder provides.
@@ -304,15 +246,22 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 				if !fs.ValidPath(envName) || path.Base(envName) != envName || envName == "." {
 					return "", "", fmt.Errorf("invalid Python environment %q", envName)
 				}
-				requirements := filepath.Join("envs", envName, "requirements.txt")
 				if !environments[envName] {
+					preparation, err := readEnvironmentPreparation(filepath.Join(instanceDirectory, "envs", envName))
+					if err != nil {
+						return "", "", fmt.Errorf("environment %s: %w", envName, err)
+					}
+					if preparation.Type != "python-venv" {
+						return "", "", fmt.Errorf("environment %s: deployment of a Python wrapper requires python-venv preparation", envName)
+					}
+					requirements := filepath.Join("envs", envName, preparation.Requirements)
 					sourcePath := filepath.Join(instanceDirectory, requirements)
 					if actual, err := filepath.EvalSymlinks(sourcePath); err == nil && actual != sourcePath {
-						return "", "", fmt.Errorf("Python environment %s uses a symbolic link for requirements.txt", envName)
+						return "", "", fmt.Errorf("Python environment %s uses a symbolic link for %s", envName, preparation.Requirements)
 					}
 					raw, err := readColdFile(sourcePath, 1<<20)
 					if err != nil {
-						return "", "", fmt.Errorf("Python environment %s needs requirements.txt: %w", envName, err)
+						return "", "", fmt.Errorf("Python environment %s needs %s: %w", envName, preparation.Requirements, err)
 					}
 					staged := filepath.Join(source, requirements)
 					if err := os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
@@ -324,7 +273,7 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 					if err := env.stage(ctx, staged, path.Join(sourceRoot, "requirements.txt")); err != nil {
 						return "", "", err
 					}
-					if err := run(sourceRoot, `python3 -m pip install --no-cache-dir --no-compile --disable-pip-version-check --target "$1" -r "$2"`,
+					if err := run(sourceRoot, pythonEnvironmentInstall,
 						path.Join(artifactRoot, "envs", envName), path.Join(sourceRoot, "requirements.txt")); err != nil {
 						return "", "", err
 					}

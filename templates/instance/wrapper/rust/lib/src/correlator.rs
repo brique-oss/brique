@@ -15,6 +15,9 @@ use crate::{Response, ResponseError, STATUS_ERROR, STATUS_RUNNING};
 #[derive(Default)]
 pub(crate) struct Correlator {
     pending: Mutex<HashMap<String, Sender<Response>>>,
+    /// The reason of `cancel_all`, set under the `pending` lock: once the waits were cancelled, a new wait could never
+    /// be answered and fails at once (as in the Python, Go and C++ libraries).
+    closed: std::sync::OnceLock<String>,
 }
 
 impl Correlator {
@@ -22,8 +25,16 @@ impl Correlator {
         self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The reason the waits were cancelled, once they were.
+    pub fn closed(&self) -> Option<&str> {
+        self.closed.get().map(String::as_str)
+    }
+
     pub fn register(&self, intention_id: &str) -> Result<Receiver<Response>, String> {
         let mut pending = self.lock();
+        if let Some(reason) = self.closed.get() {
+            return Err(format!("wrapper shutdown: {reason}"));
+        }
         if pending.contains_key(intention_id) {
             return Err(format!("duplicate pending intention id {intention_id:?}"));
         }
@@ -57,19 +68,28 @@ impl Correlator {
 
     /// Fails every pending wait: called when the wrapper stops.
     pub fn cancel_all(&self, reason: &str) {
-        let pending = std::mem::take(&mut *self.lock());
+        let pending = {
+            let mut guard = self.lock();
+            let _ = self.closed.set(reason.to_string());
+            std::mem::take(&mut *guard)
+        };
         for (intention_id, sender) in pending {
-            let _ = sender.send(Response {
-                intention_id,
-                status: STATUS_ERROR.into(),
-                error: Some(ResponseError {
-                    code: "cancelled".into(),
-                    message: format!("wrapper shutdown: {reason}"),
-                    ..ResponseError::default()
-                }),
-                ..Response::default()
-            });
+            let _ = sender.send(cancelled(intention_id, reason));
         }
+    }
+}
+
+/// The response a cancelled wait receives.
+pub(crate) fn cancelled(intention_id: String, reason: &str) -> Response {
+    Response {
+        intention_id,
+        status: STATUS_ERROR.into(),
+        error: Some(ResponseError {
+            code: "cancelled".into(),
+            message: format!("wrapper shutdown: {reason}"),
+            ..ResponseError::default()
+        }),
+        ..Response::default()
     }
 }
 
@@ -97,5 +117,21 @@ pub(crate) fn await_final(
             Ok(response) => return Some(response),
             Err(_) => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_registered_after_cancel_all_fails_at_once() {
+        let correlator = Correlator::default();
+        let pending = correlator.register("first").unwrap();
+        correlator.cancel_all("stopped");
+        let response = pending.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(response.error.unwrap().code, "cancelled");
+        assert_eq!(correlator.closed(), Some("stopped"));
+        assert!(correlator.register("late").is_err());
     }
 }

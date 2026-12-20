@@ -13,6 +13,7 @@ use ed25519_dalek::Signer;
 
 use super::py;
 
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub const GATEWAY: &str = "/root/mcp/client";
 pub const CALL_CAPACITY: &str = "/root/mcp/client/call";
 pub const TOOLS_CAPACITY: &str = "/root/mcp/client/tools";

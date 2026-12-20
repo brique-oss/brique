@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "edit.create",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_edit.go",
+    "file": "engine/reflexive/reflexive_edit_create.go",
     "function": "capEditCreate"
   },
   "objective": {
@@ -17,7 +17,7 @@
         "params": {
           "items": {
             "type": "array",
-            "_comment": "Required non-empty creation batch. Each item: { type (string: context|capacity|schema|document), name (string), content_json (optional string — JSON object seed for the descriptor), destination_ctx_id (optional string — absolute context path, defaults to addressed context) }."
+            "_comment": "Required non-empty creation batch. Each item: { type (context|capacity|schema|document), name, content_json (optional JSON object seed), destination_ctx_id (optional absolute context path), resource_profile (optional, context only: light|standard|intensive) }."
           }
         }
       },
@@ -35,23 +35,30 @@
       "transformation_contract": {
         "morphing": "A batch of local element creation requests becomes a per-item creation result set, with successful items materializing new local Brique elements in the current context tree.",
         "invariants": [
-          "edit.create is batch-oriented and returns one result entry per parsed item.",
+          "Once params.items is valid the response is ok and result holds one entry per object item, in order (an entry that is not an object is skipped): { ok, type, name, and error { code, message, details.reason } when ok is false }. A batch can succeed partially; callers read each entry.",
+          "Supported types are context, capacity, schema and document. matter and structure are refused (code refused, reason unsupported_type) because MatterLoop owns them; any other type is invalid (reason unsupported_type).",
+          "Structural edits (edit.create, edit.delete, edit.duplicate) of one Context never overlap; edit.patch_meaning waits for them and serializes edits of the same descriptor.",
+          "Every successful item notifies the Context's projection (meaning index and editors) once the batch is done.",
           "Context creation materializes the child context directory tree plus required subdirectories and updates the parent child list.",
+          "A new context name (created, or the target_name of a context duplicate) must start with a lowercase letter and use at most 64 lowercase letters, digits, '.', '_' or '-' (the identifier the security layer accepts for a context segment); otherwise the item fails with reason invalid_name. Existing contexts are not re-checked.",
           "Non-context creation writes a meaning descriptor from either provided content or the embedded template for the requested type.",
-          "Embedded template order is preserved, and content_json is authoritative when supplied so caller-defined key order is preserved."
+          "Embedded template order is preserved, and content_json is authoritative when supplied so caller-defined key order is preserved.",
+          "resource_profile (light, standard or intensive) applies only to context creation; otherwise the item fails with reason invalid_resource_profile."
         ],
         "success": [
           "On success, each result item reports ok=true with the normalized type and name of the created element.",
           "Document creation can also create an empty local content file when the created document resolves to a local file target."
         ],
         "failure": [
-          "The capacity fails when params.items is missing or cannot be parsed into a valid edit batch.",
-          "Individual items return errors when the target type is unsupported, the name is invalid or already exists, the target escapes scope, or the descriptor/template cannot be written."
+          "code invalid, reason \"missing params\": params is missing.",
+          "code invalid, reason \"invalid params\": params.items is missing, not an array or empty.",
+          "Item errors: missing_name, invalid_name, invalid_resource_profile, invalid_payload, invalid_doc_path, resolve_failed (invalid); scope_violation (refused: the target escapes the Context; a defence in depth, names are validated before); exists or doc_exists (conflict: the element or its document file already exists); template_load_failed or template_invalid (configuration: the embedded template is broken, a build defect); mkdir_failed, write_failed, doc_write_failed or parent_update_failed (internal; after parent_update_failed the new child directory stays on disk outside the parent list, and edit.delete removes it)."
         ],
         "notes": [
           "Matter and structure creates are refused here because those element kinds are owned by MatterLoop.",
           "Structured content objects remain supported for compatibility but cannot preserve caller key order after map decoding; use content_json when descriptor order matters.",
-          "Templates are loaded from the embedded engine template set when item content is not supplied."
+          "A Context made from the embedded template defaults to light. Explicit descriptor content keeps its own settings unless resource_profile is supplied.",
+          "A selected profile writes six resource limits into brique.engine_config. Trace, security and durability settings are independent. Changing a profile template affects future creations only."
         ]
       }
     }

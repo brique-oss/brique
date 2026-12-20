@@ -1,4 +1,4 @@
-"""A conversation must stay deletable in every state (document/capacity_mailbox_send.md, S85): suspended, waiting for a tool with a live run, and waiting for
+"""A conversation must stay deletable in every state (/root/agentic/mailbox/document/capacity_mailbox_send, S85): suspended, waiting for a tool with a live run, and waiting for
 a tool under a run that died with its wrapper. Each used to leave the delete pending for ever or until a wait timed out."""
 import asyncio
 import unittest

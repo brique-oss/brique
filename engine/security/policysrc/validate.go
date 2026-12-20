@@ -61,10 +61,6 @@ func IsUnsupported(err error) bool {
 	return errors.As(err, &u)
 }
 
-func unsupported(where, feature string, phase int) error {
-	return &UnsupportedError{Feature: feature, Phase: phase, Where: where}
-}
-
 // verbGenres lists the genres a verb may name explicitly (model §5.3).
 var verbGenres = map[string]map[string]bool{
 	VerbRead:   {"capacity": true, "schema": true, "document": true, "matter": true, "structure": true},

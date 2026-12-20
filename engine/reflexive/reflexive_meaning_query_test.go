@@ -29,6 +29,12 @@ import (
 	"brique_engine/engine/circulation"
 )
 
+//brique:covers meaning.query | Text and presence filters resolve index paths through arrays.
+//brique:covers meaning.query | EXISTS checks indexed presence
+//brique:covers meaning.query | Numeric filters and ordering apply to supported numeric scalars
+//brique:covers meaning.query | Negation inverts the entire filter.
+//brique:covers meaning.query | External read rights are checked per element before counting the offset or page limit.
+//brique:covers meaning.query | code invalid, reason invalid_filters
 func TestMeaningQueryTypedSelection(t *testing.T) {
 	f := newScopeFixture(t)
 	const (

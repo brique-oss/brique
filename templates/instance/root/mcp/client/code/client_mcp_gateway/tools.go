@@ -9,6 +9,7 @@ import (
 )
 
 // <brique:capacity name="tools">
+// <brique:section id="#root">
 // Contract: /root/mcp/client/capacity/tools.json.
 func tools(gw *gateway.Gateway) func(*wrapper.Params) (any, error) {
 	return func(p *wrapper.Params) (any, error) {

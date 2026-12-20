@@ -92,7 +92,7 @@ This is the only entry point for the engine.
 
 All wrapper traffic goes through this context.
 
-`execution.wrappers` resolution is strictly local to the `ExecutionLoop` of the context that declares it — each context resolves wrapper names only against its own local execution config, with no inheritance from a parent context, however architecturally close. A wrapper declared in a parent is never invocable by name from a capacity living in a child context — declaring `execution.wrappers` in `parent` does not make that wrapper reachable by a capacity declared under `parent/child`. This is a hard, non-negotiable constraint of the engine, not a configuration gap to work around: a capacity that must run inside a shared wrapper process has to be declared in the same context that owns the wrapper (see §11.1 for the actual pattern — an aggregator module in the owning context loading code contributed by other contexts, not a wrapper reference crossing context boundaries).
+The engine resolves an explicitly named wrapper through the local execution configuration or the instance-wide wrapper-boundary registry. A Capacity declared in a descendant Context can reference a wrapper registered by an ancestor boundary Context. The boundary owns the process and its communication interface; the declaring Context retains the Capacity descriptor, its meaning and contract. The descriptor's `brique.wrapper` selects the named process, and `brique.rel_ctx` matches the declaring Context relative to that boundary. The runtime binding must use that relative Context and the Capacity name. See §11.1 for the shared-wrapper layout.
 
 ---
 
@@ -237,11 +237,20 @@ A capacity whose work takes long enough that the caller might otherwise time out
 
 `notify_running` sends an intermediate response with `status: "running"` for the capacity call currently executing, correlated by the same `intention_id` as the eventual final response. It answers the intention being served: addressed to the caller, from the capacity, with no payload; its identity is the wrapper's, except in a delegated call where the engine stamps it. It is a no-op when called outside of a capacity execution, so it is always safe to call. It does not replace the final response — the hosted function still returns its result at the end exactly as any other capacity does, and that return value becomes the final `ok`/`error` response as usual. The message is the same in every runtime (`vectors/running_response.json`).
 
-The keepalive sends a `running` at once, then one every `BRIQUE_HEARTBEAT_MS` (10 s by default), until its block ends. **The heartbeat is never automatic**: it is sent from a task of its own, so a runtime that sent it for every capacity would go on saying "running" for a handler that is stuck, and the budget would no longer protect the caller. The author of a capacity asks for it where the work may last.
+The keepalive sends a `running` at once, then one every `BRIQUE_HEARTBEAT_MS` (3 s by default), until its block ends. **The heartbeat is never automatic**: it is sent from a task of its own, so a runtime that sent it for every capacity would go on saying "running" for a handler that is stuck, and the budget would no longer protect the caller. The author of a capacity asks for it where the work may last.
 
-On the receiving side, both the engine's DSL-internal invoke mechanism and the Pulse client runtime treat `status: "running"` as "still waiting, not done" — they keep listening for the eventual final response instead of settling on the intermediate one, and they push their timeout budget back out on each `running` received, so a capacity that keeps checking in can run arbitrarily long; only silence beyond the timeout is fatal.
+On the receiving side, the engine's DSL-internal invoke mechanism, the wrapper runtimes and the Pulse client runtime treat `status: "running"` as "still waiting, not done": they keep listening for the eventual final response instead of settling on the intermediate one, and each `running` received renews their **silence budget**. A caller gives up on a call that stays silent (no answer and no `running`) for 10 s by default (`BRIQUE_CALL_SILENCE_MS` in a wrapper, `default_invoke_timeout_ms` for a DSL step): three heartbeats missed. An awaited call that times out is never asked again: it may have run.
 
-There is no separate mechanism to declare a capacity as "long-running" in its contract — any `interpreted`/`compiled` capacity may say `running` from inside its hosted code when its own execution time warrants it. It is purely a runtime behavior of the hosted function, not a descriptor-level property.
+#### Maximum duration of a capacity
+
+Silence protects the caller from a capacity that stopped answering; it does not stop one that keeps saying `running`. The **capacity itself** bounds its own run, so the bound holds for every caller, a remote peer included:
+
+* A capacity runs for at most **2 min** by default (`BRIQUE_MAX_DURATION_MS`). A capacity that is known to work longer (inference, build, solver, agentic pilot) declares its own bound in its descriptor: `brique.max_duration_s`, an integer from 1 to 172800 (48 h). A value outside it is not a bound: the capacity keeps the default.
+* When the engine starts a wrapper, it passes the bounds that the capacities it serves declare in `BRIQUE_CAPACITY_MAX_DURATION_MS`: a JSON object whose key is the capacity name, prefixed by its `rel_ctx` and a `/` when it has one (`"constraint.solve"`, `"finance/invoice.check"`), and whose value is in milliseconds. A capacity absent from it runs with `BRIQUE_MAX_DURATION_MS`.
+* When the bound is reached, the runtime answers the caller at once with the error `timeout` (reason `max_duration_exceeded`). From then on, a `running` of that call is not sent any more, and the result the hosted code returns later is dropped and written to the log (`event=late_result_dropped`). The runtime cannot stop hosted code that does not return: the execution slot stays taken until it does. Python cancels the task of the capacity; Go, C++ and Rust let the code run to its end.
+* Matter operations and the engine's own work are not capacities of the wrapper and are not bounded by it.
+
+The engine applies the same rule to a DSL capacity: it sends its caller a `running` every 3 s while it works, and it answers `timeout` (`max_duration_exceeded`) once its `brique.max_duration_s` (2 min by default) is reached.
 
 ---
 
@@ -354,7 +363,7 @@ The engine reconstructs the full context path.
 
 A wrapper root may be shared by capacities declared across several contexts, not only by the boundary context itself (§5, Subcontexts). This is the normal pattern for consolidating several sibling contexts onto one process instead of duplicating a runtime per context: the wrapper root lives in a parent context (the boundary context), while some of the capacities it executes are declared under a subcontext, e.g. `parent/child`, that owns no wrapper of its own.
 
-The natural first instinct — declare the wrapper in the parent's `execution.wrappers` and leave the contributing capacities declared independently under the child, each child managing its own `execution`/`communication` config — does not work and is not what this pattern means (see §4: wrapper resolution is strictly local per context, with no parent inheritance). What actually makes sharing work is that every capacity meant to run inside the shared process is declared *within the owning context's own tree* (its `capacity/` files reference the wrapper by name, same as any single-owner wrapper), while the underlying implementation code for what conceptually belongs to `child` lives in `child`'s own directory tree and is imported directly by the owning context's `bindings.py` — see §15.3 for the concrete, mandatory file layout.
+Declare the wrapper, its communication interface and its `wrapper_boundary` entry in the boundary Context. Each contributing child keeps its own Capacity descriptors in its `capacity/` directory, with `brique.wrapper` set to the registered wrapper name and `brique.rel_ctx` set to its path relative to the boundary. The child needs no separate runtime entry for that wrapper. Its implementation code lives under the child Context and the boundary's binding table imports it directly (see §15.3). Agentic uses this layout with the named Rust and Python wrappers registered at `/root/agentic`, while Capacities are declared in responsibility Contexts such as `/root/agentic/runtime`. Multiple wrapper identities may share implementation code; each retains its own process and bindings. The Capacity descriptor selects a single wrapper, and any distribution across additional identities needs explicit routing.
 
 For this to work, every outbound intention issued by hosted code — `emit_intention` / `emit_and_wait` in the Python runtime — must pass two fields explicitly, matching the calling capacity exactly:
 
@@ -494,7 +503,7 @@ The following apply regardless of host language.
 
 **Error model** — errors are mapped to Brique responses by wrapper code. No universal mapping is enforced for what a capacity raises. What a caller receives is the same in every runtime: the error object of the response, classified by what the caller reacts to (§14.1.2).
 
-**Timeout** — defined by the wrapper implementation. Not fixed by this specification. Whatever the timeout, an expired call is never asked again by the runtime: it may have run.
+**Timeout** — a silence budget: `BRIQUE_CALL_SILENCE_MS` (10 s) without an answer or a `running` (§9.1). Whatever the timeout, an expired call is never asked again by the runtime: it may have run.
 
 **Cancellation** — no standard cancellation model is defined.
 
@@ -515,9 +524,23 @@ preserves the opaque delegation frame and never interprets or widens it.
 
 **Lifecycle** — the wrapper must support `wrapper_ready` and `wrapper_stop`.
 
+**Stop order** — the same in every runtime (Rust is the reference), on `wrapper_stop` as on a lost connection:
+
+1. stop receiving; run the cancellation hooks and mark the work cancelled (the Go work context, Rust
+   `is_cancelled()`, Python task cancellation);
+2. **cancel every pending awaited call** with an error `cancelled` (`wrapper shutdown: <reason>`); an awaited call
+   made afterwards fails at once with the same error. A handler waiting for a response that can no longer come
+   would otherwise hold the process for its whole silence budget;
+3. cancel and await any Python startup tasks, then wait for the handlers in flight (the scheduler is closed);
+4. run the shutdown hooks; the process exits.
+
+A write to the closed connection fails as an error and never kills the process: the C++ runtime ignores `SIGPIPE`,
+as the Go, Rust and Python runtimes do. The engine kills a wrapper that has not exited `stop_timeout_ms` after
+`wrapper_stop`.
+
 **Filesystem model** — canonical layout is `code/<wrapper_name>/`, `build/<wrapper_name>/`, `tmp/wrapper_<wrapper_name>/`.
 
-**Wrapper log** — the output of a wrapper process is discarded unless its entry asks for a log: `"run": { "log": { "enabled": true, "max_bytes": 1048576 } }` (per wrapper; `enabled` defaults to `false`, `max_bytes` to 1 MiB). The engine then writes the stdout and stderr of the process to `tmp/wrapper_<wrapper_name>/wrapper.log`, with a marker line at each launch and exit. The live file never exceeds `max_bytes`: it is renamed `wrapper.log.1` (one previous file kept) and restarted. The per-launch secret (`/k/<secret>`) is replaced by `/k/<redacted>`. When the wrapper exits before it is ready, `ready_error` (and `last_error`) carry the exit status and the last lines of that launch, so the editor shows the cause instead of `process exited before ready`. With the option off, these messages are unchanged.
+**Wrapper log** — the output of a wrapper process is discarded unless its entry asks for a log: `"run": { "log": { "enabled": true, "max_bytes": 1048576 } }` (per wrapper; `enabled` defaults to `false`, `max_bytes` to 1 MiB). The engine then writes the stdout and stderr of the process to `tmp/wrapper_<wrapper_name>/wrapper.log`, with a marker line at each launch and exit. The live file never exceeds `max_bytes`: it is renamed `wrapper.log.1` (one previous file kept) and restarted. The per-launch secret (`/k/<secret>`) is replaced by `/k/<redacted>`, and the value of every secret given to that launch (engine/SECURITY.md §8.6, at least 8 characters) by `<redacted>`: a wrapper that prints its configuration or a key in a URL never has it written, so neither the file nor the lines that reach a caller in `ready_error` carry it (review C-07). The runtimes do not count on it: an error of connection (refused, handshake refused, a URL without port or not `ws://`) keeps its cause and never the URL, so no line a wrapper writes carries `/k/` or the secret (vector V12: `test_log_redaction.py`, `transport_redaction_test.go`, `redaction_test.cpp`, `tests/redaction.rs`). When the wrapper exits before it is ready, `ready_error` (and `last_error`) carry the exit status and the last lines of that launch, so the editor shows the cause instead of `process exited before ready`. With the option off, these messages are unchanged.
 
 **Parameter forms** — a parameter reaches a capacity as a value, `@matter`, `@file` or `@object`. The runtime resolves it when hosted code asks for it, so hosted code never depends on the form (see §17.3).
 
@@ -531,7 +554,7 @@ preserves the opaque delegation frame and never interprets or widens it.
 
 **Answers** — every capacity and Matter call the engine delivers is answered: its result, its error, or the `busy` refusal of a full queue. This holds even when the intention carries `await_response: false`: the engine correlates the answer of a call it delivered. Every runtime behaves so, and none decides on its own that a caller does not need its answer.
 
-**Failures** — every runtime answers a failure the same way. An unknown capacity is `not_found` with `details.reason: "unknown_cap"` and the message `unknown wrapper capacity <name>`; an unknown Matter is `not_found`, `unknown_matter`, `unknown wrapper matter <name>`; an intention the wrapper does not route (another type, an execution intention other than `wrapper.stop`) is `invalid`, `unsupported_type`, `unsupported wrapper intention`, and an unknown Matter operation `invalid`, `unsupported_matter_cap`, `unsupported wrapper matter operation`. A guarded update that lost every race (`BRIQUE_CAS_ATTEMPTS`) is the typed `conflict` `concurrency_failure`, `revision conflicts on <id> exhausted <n> attempts`, with `details.what` and `details.attempts`. A typed call error (Python `CapacityCallError`, Go `*CallError`, C++ and Rust `CallError`), whether a call the capacity made failed with it or the capacity raised it on purpose, travels up unchanged: same code, message and details. A transit error gives `not_found` when its reason is `not_found`, `invalid` otherwise, with its reason. Any other failure is `internal` with `wrapper capacity failed` and `wrapper_capacity_failed` (`wrapper matter operation failed` and `wrapper_matter_failed` for a Matter operation) and an `error_id`; its text stays in the wrapper log.
+**Failures** — every runtime answers a failure the same way. An unknown capacity is `not_found` with `details.reason: "unknown_cap"` and the message `unknown wrapper capacity <name>`; an unknown Matter is `not_found`, `unknown_matter`, `unknown wrapper matter <name>`; an intention the wrapper does not route (another type, an execution intention other than `wrapper.stop`) is `invalid`, `unsupported_type`, `unsupported wrapper intention`, and an unknown Matter operation `invalid`, `unsupported_matter_cap`, `unsupported wrapper matter operation`. A guarded update that lost every race (`BRIQUE_CAS_ATTEMPTS`) is the typed `conflict` `concurrency_failure`, `revision conflicts on <id> exhausted <n> attempts`, with `details.what` and `details.attempts`. A typed call error (Python `CapacityCallError`, Go `*CallError`, C++ and Rust `CallError`), whether a call the capacity made failed with it or the capacity raised it on purpose, travels up unchanged: same code, message and details. A transit error gives `not_found` when its reason is `not_found`, `invalid` otherwise, with its reason: a parameter the call does not carry or an `@object` never posted is `not_found`; an `@object` of another wrapper is `wrong_wrapper`; an `@file` that is not a transit file of the context tree (§17.3) or an unknown format is `invalid_reference`; a file that does not decode as its format is `unreadable`; a file above `BRIQUE_TRANSIT_MAX_BYTES` is `unsupported`. The corpus `wrapper/vectors/failures.json` fixes these answers for every runtime. Any other failure is `internal` with `wrapper capacity failed` and `wrapper_capacity_failed` (`wrapper matter operation failed` and `wrapper_matter_failed` for a Matter operation) and an `error_id`; its text stays in the wrapper log.
 
 **Non-goals** — a wrapper must not duplicate engine behavior, implement routing logic, define bindings in JSON, create multiple runtimes per subcontext, or enforce business logic structure.
 
@@ -551,7 +574,7 @@ The mechanisms below exist in every runtime with the same behavior. The rules th
 
 #### 14.1.1 Busy retry
 
-A callee that is busy refuses a call **before running it**: the pending-work queue of a wrapper (`details.reason: "busy"`) or the Matter loop of the engine (`"loop busy"`). Asking again is therefore safe, whatever the call. A call that waits for an answer and is refused so is asked again by the runtime, up to `BRIQUE_BUSY_ATTEMPTS` attempts in all (the first included). The pause before each new attempt starts at `BRIQUE_BUSY_BASE_MS`, doubles up to `BRIQUE_BUSY_CAP_MS` and is multiplied by a random factor from 0.5 to 1.5, so that callers refused together do not come back together. The pause does not hold an execution slot. When the attempts are used up, the caller gets the last refusal as a `Busy` error (§14.1.2).
+A callee that is busy refuses a call **before running it**, with `details.reason: "busy"` and `details.outcome: "not_run"`: the pending-work queue of a wrapper (code `refused`), or a family loop, a delivery queue or an over-budget restricted wrapper in the engine (code `unavailable`). `"loop busy"` is the former spelling of the engine and is still read as busy. Asking again is therefore safe, whatever the call. A call that waits for an answer and is refused so is asked again by the runtime, up to `BRIQUE_BUSY_ATTEMPTS` attempts in all (the first included). The pause before each new attempt starts at `BRIQUE_BUSY_BASE_MS`, doubles up to `BRIQUE_BUSY_CAP_MS` and is multiplied by a random factor from 0.5 to 1.5, so that callers refused together do not come back together. The pause does not hold an execution slot. When the attempts are used up, the caller gets the last refusal as a `Busy` error (§14.1.2).
 
 * A call that **timed out** is never asked again: it may have run. Neither is any other error, nor a call that awaits no answer (the refusal could not even be seen).
 * An intention sent through the raw path (`SendRawIntention` in Go) is sent again with an `intention_id` of its own: the refused one is spent.
@@ -570,6 +593,8 @@ An engine response with `status: "error"` carries `error`: a code, a message and
 | `connection_lost` | `connection_lost` | the outcome is unknown: the call may have been executed, never ask again blindly (`outcome_unknown`) |
 | `not_found` | code `not_found` when the reason is none of the above | |
 | `other` | anything else | the caller's own handling |
+
+Whatever the kind, `outcome_unknown` is also true when the engine says so with `details.outcome: "unknown"` (a signed send whose fate is unknown, an answer that never came): the call may have been executed, never ask it again blindly. `details.outcome: "not_run"` says that nothing was done.
 
 The reason decides first, the code when the reason says nothing known (`vectors/errors.json`). In Python every type is a `CapacityCallError`, so code that catches that keeps working, and hosted code registers the reasons its own capacities answer with (`wrapper.errors.register`). In Go the error is a `*CallError` (`Code`, `Message`, `Details`, `Kind()`, `OutcomeUnknown()`) with `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound` and `IsOutcomeUnknown`. In C++ it is a `CallError` (`code()`, `details()`, `reason()`, `kind()`, `outcome_unknown()`), with the same helpers. In Rust it is a `CallError` (`code`, `message`, `details`, `reason()`, `kind()`, `outcome_unknown()`) with `is_busy`, `is_revision_mismatch`, `is_line_count_mismatch`, `is_not_found` and `is_outcome_unknown`. An awaited call that got no final response in time is a timeout of its own type in every runtime (Python `asyncio.TimeoutError`, Go `*TimeoutError`, C++ `TimeoutError`, Rust `Timeout`): it is never asked again.
 
@@ -591,27 +616,33 @@ Every numeric setting of the runtime is read from the environment (`BRIQUE_<NAME
 | `BRIQUE_CAS_ATTEMPTS` | 12 | 1 | attempts | ignored | Attempts of a read-recompute-write that keeps losing the race on the revision. |
 | `BRIQUE_CAS_PAUSE_BASE_MS` | 2 | 0 | ms | ignored | After a lost race, a pause of random length up to this, doubled at each attempt. |
 | `BRIQUE_CAS_PAUSE_CAP_MS` | 50 | 0 | ms | ignored | Ceiling of the pause after a lost race: writers that lost the same round do not come back together. |
-| `BRIQUE_HEARTBEAT_MS` | 10000 | 50 | ms | ignored | Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it). |
+| `BRIQUE_HEARTBEAT_MS` | 3000 | 50 | ms | ignored | Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it). |
+| `BRIQUE_CALL_SILENCE_MS` | 10000 | 50 | ms | ignored | Silence (no answer and no `running`) after which an awaited outbound call is given up as a timeout. |
+| `BRIQUE_MAX_DURATION_MS` | 120000 | 1000 | ms | ignored | Longest run of a capacity that declares no `brique.max_duration_s`; past it the caller is answered `timeout`. |
 
 What a running wrapper really uses is visible: the settings that are not at their default are written to its log at start and to the diagnostic dump (§14.1.6), and `describe()` (`DescribeSettings`, `describe_settings`) says for each one whether its value comes from the default, from the environment, or was given and ignored. The engine reads `run.env` when it starts: a change applies at its next start. Hosted code declares its own settings in the same registry (`settings.declare`, `DeclareSetting`, `declare_setting`) and gets the same visibility.
 
 #### 14.1.4 Critical sections
 
-A short "read, compute, guarded write" on shared state needs the writers of one process to take turns instead of racing on the revision. A critical section holds the lock of every key given for the length of its block. The keys are taken in sorted order, so two sections that name the same keys in a different order cannot wait for each other. **A wait for a taken lock does not hold an execution slot**: without that, as many sections waiting for the same key as there are slots would stop the wrapper, the one that holds the lock needing a slot itself to make progress.
+A short "read, compute, guarded write" on shared state needs the writers of one process to take turns instead of racing on the revision. A critical section holds the lock of every key given for the length of its block. The keys are taken in sorted order, so two sections that name the same keys in a different order cannot wait for each other. **A wait for a taken lock does not hold an execution slot**: without that, as many sections waiting for the same key as there are slots would stop the wrapper, the one that holds the lock needing a slot itself to make progress. **The waits for one key are served in arrival order (FIFO)** in every runtime: a section that already waits gets the key before a newcomer, even before the holder asking for it again at once, so no writer can be passed over without end. The tests `lock_order` of each library fix it (vector V10).
 
 A lock is local to the process and only reduces conflicts; the guard on the write (`expected_revision`, `expected_line_count`) stays the guarantee. Never hold one across a long wait (an inference, a call that may last) and never hold a parent's lock around a call on a child.
+
+Python, Go, C++ and Rust expose `KeyedLocks` for wrappers that need their own table of locks. Supply the resource keys. C++ returns the current execution slot automatically while acquisition is blocked. In the other bindings, pass the wrapper’s slot-yield operation when working inside a capacity.
 
 #### 14.1.5 Matter client
 
 A capacity that keeps its state in Matters does the same few things; the Matter client does them once (`vectors/matter_client.json`):
 
-* **read**: the parsed substance (a JSON object) with its revision, `read_text`, `read_many` (one engine request), `read_lines` (a range of a journal), `stat`, `exists`. A substance served through a one-shot HTTP lease that went stale (HTTP 409: the Matter changed meanwhile) is read again, `BRIQUE_LEASE_RETRIES` times at most.
+* **read**: the parsed substance (a JSON object) with its revision, `read_text`, `read_many` (one engine request), `read_lines` (a range of a journal), `stat`, `exists`. A substance served through a one-shot HTTP lease that went stale (HTTP 409: the Matter changed meanwhile) is read again, `BRIQUE_LEASE_RETRIES` times at most. A lease URL carries a one-shot token: every runtime sends it straight to the engine, never through a proxy of the environment (`http_proxy`, `HTTPS_PROXY`, `ALL_PROXY`), whatever the engine's address (vector V13: `test_lease_proxy.py`, `lease_proxy_test.go`, `lease_proxy_test.cpp`, `tests/lease_proxy.rs`).
 * **write**: `write` replaces the whole content, guarded by `expected_revision` sent as a **decimal string** (a revision is a nanosecond timestamp, above 2^53, which a float cannot hold); `append_lines` appends a block to a journal in one commit, guarded by `expected_line_count`, inline up to 240 KiB and through the engine's HTTP lease beyond; `create` and `delete`.
 * **update**: read, recompute, write guarded, and start again after a short random pause (`BRIQUE_CAS_PAUSE_BASE_MS` doubled up to `BRIQUE_CAS_PAUSE_CAP_MS`) when another writer got there first, `BRIQUE_CAS_ATTEMPTS` times at most. `compute` returns the new content, or nothing when there is nothing to write. Run it inside a critical section when the writers of the process should take turns.
 
 Errors are the typed ones of §14.1.2. The client needs a running capacity (its calls are children of the intention being served) and addresses the context of that capacity unless one is given.
 
 In Go, the response payload keeps an integer above 2^53 exact (a `json.Number`; every other number stays a `float64`), because the revision of a Matter would not survive a `float64`.
+
+The libraries also expose `retry_on_conflict` (`RetryOnConflict` in Go) for guarded operations outside the Matter client. The caller identifies revision conflicts and decides what to do when the retry budget is exhausted. Atomic file helpers replace the destination from a temporary file in the same directory, created readable and writable by its owner only (0600), as the transit files and every file the engine writes; a temporary file is removed when the replacement fails, and a directory as destination is refused. Use Python’s `wrapper.files.write_json_atomic` for JSON values (NaN and infinities are refused: the other runtimes cannot read them back) and Go’s `WriteAtomic`, C++’s `wrapper::write_atomic` from `files.hpp` or Rust’s `brique_wrapper::write_atomic` for serialized bytes.
 
 #### 14.1.6 Diagnostic on demand
 
@@ -683,7 +714,7 @@ Declare the wrapper in the owning context's `context.json`:
 }
 ```
 
-For every runtime, `BRIQUE_MAX_CONCURRENCY` and `BRIQUE_QUEUE_LIMIT` are positive integers with defaults `16` and `256` (all the settings are in §14.1.3). They bound globally executing engine-routed capacity/matter work and pending work. Responses and `wrapper_stop` bypass that queue so a saturated wrapper can still make progress. Work on one matter remains ordered. Calls to a capacity run in parallel unless the capacity is declared serial, in which case they run one at a time in arrival order. A call that waits for the answer to a call it made gives its execution slot back for the time it waits, and takes it back in turn, so that capacities waiting for each other can never use up every slot. All of them consume `BRIQUE_TRANSIT_MAX_BYTES` and `BRIQUE_TRANSIT_TTL_SECONDS`: they cap one serialized `@file` payload and the lifetime of abandoned references. Above the file limit the runtime uses a transient Matter; durable data remains an explicit semantic Matter.
+For every runtime, `BRIQUE_MAX_CONCURRENCY` and `BRIQUE_QUEUE_LIMIT` are positive integers with defaults `16` and `256` (all the settings are in §14.1.3). They bound globally executing engine-routed capacity/matter work and pending work. Responses and `wrapper_stop` bypass that queue so a saturated wrapper can still make progress. Work on one matter remains ordered. Calls to a capacity run in parallel unless the capacity is declared serial, in which case they run one at a time in arrival order. A call that waits for the answer to a call it made gives its execution slot back for the time it waits, and takes it back in turn, so that capacities waiting for each other can never use up every slot. The slot belongs to the work, not to what it started: once the work has ended, a task or thread it started that still waits for a call (a background wake) neither gives back nor takes back any slot, so it can never keep one for ever. In Rust and C++ the threads follow the running work: they come from a pool, a work waiting in the queue holds no thread, at most `BRIQUE_MAX_CONCURRENCY` threads are kept idle (30 s each), and a work whose thread cannot be created is refused with `refused` / `busy` while the wrapper goes on (Go and Python use goroutines and tasks, which cost no thread). A work that takes its slot back after a call has priority over the queued works. Background jobs that must not hold a slot (the wakes of the Rust agentic core) run on the same pool through `Scheduler::spawn`; a refused job is reported, never lost in silence. All of them consume `BRIQUE_TRANSIT_MAX_BYTES` and `BRIQUE_TRANSIT_TTL_SECONDS`: they cap one serialized `@file` payload and the lifetime of abandoned references. Above the file limit the runtime uses a transient Matter; durable data remains an explicit semantic Matter.
 
 ### 15.2 `bindings.py` Is a Pure Import File — Never Business Logic
 
@@ -693,11 +724,18 @@ This is the single most important rule in this section, and it is a rule this do
 
 * imports of one Python module per capacity (§15.3)
 * the assembly of those imported callables into the two dicts `RuntimeRegistry` expects
-* a `build_bindings(runtime)` function returning `{"capacities": {...}, "matters": {...}, "shutdown": [...]}`
+* a `build_bindings(runtime)` function returning `{"capacities": {...}, "matters": {...}, "startup": [...], "shutdown": [...]}`
 
 It must never contain a class with business logic, a function that does real work, or any capacity implementation inline. If you find yourself writing `def recolte(self, params): ...` inside `bindings.py`, stop — that function belongs in its own file (§15.3).
 
 `build_bindings` may be `async def` or plain `def` — the registry calls it and awaits the result only if it is awaitable (`inspect.isawaitable`), so either works. Prefer `async def` when any capacity module needs async setup at import/bootstrap time; plain `def` is fine otherwise.
+
+The optional `startup` list declares callables with the same assembly discipline as `shutdown`. After the generic runtime connects
+and sends `wrapper_ready`, it invokes startup hooks once, with wrapper authority, and schedules any awaitable they return.
+The receive loop remains available for Responses to their outbound intentions. A synchronous hook can publish a Task holding a
+startup resource so that Capacities depending on it can await that Task. Readiness announces the transport and binding availability.
+When the connection closes, startup tasks are cancelled and awaited before shutdown hooks run. Unexpected asynchronous failures
+are recorded by the runtime as `startup_hook_failed`.
 
 ### 15.3 One File Per Capacity, Named After the Capacity
 
@@ -833,7 +871,7 @@ def build_bindings(runtime):
 
 ### 15.6 A Note on Older Code in This Instance
 
-Not every wrapper currently deployed in this instance follows §15.2–§15.3 yet. Some early wrappers (recognizable by a single large `bindings.py` containing full service classes with business logic inline) predate this convention. This document is the reference going forward: write new capacities following §15.2–§15.3, and if you are asked to touch an old-style wrapper, prefer extracting its capacities into the one-file-per-capacity layout over adding more inline logic to it.
+The wrappers of the template follow §15.2–§15.3, but an instance built from an older one may hold wrappers that predate this convention (recognizable by a single large `bindings.py` containing full service classes with business logic inline, or by one `capacities.py` grouping the capacities of a context). This document is the reference going forward: write new capacities following §15.2–§15.3, and if you are asked to touch an old-style wrapper, prefer extracting its capacities into the one-file-per-capacity layout over adding more inline logic to it.
 
 ### 15.7 Outbound Calls From Capacity Code
 
@@ -990,7 +1028,7 @@ Wrapper-owned `ext_ref` matters:
 * The owning wrapper is the only writer. Where the platform offers it, a file lock guards against a second writer during a restart.
 * A line is committed only once its terminating LF is written, in a single append. At open, an unterminated last line is ignored and cut.
 * A state replaced as a whole is written to a temporary file in the same directory, then renamed over the target.
-* Durability (`fsync`) follows the engine's own level: it is not forced.
+* Durability: the `files` helpers flush the content (`fsync`) before the rename, then the folder after it (best effort: some platforms cannot sync a folder), so a replacement survives a power cut. The engine's own Matter writes are flushed only with `durable_writes` (root `context.json`, `matter` block): by default a write survives the process stopping, not a power cut.
 * Deleting the matter removes its descriptor. The engine's delete operation takes an opt-in option that also removes the file at the locator of an `ext_ref` matter (engine support pending). Without it, the owning wrapper removes the file itself.
 
 ### 17.3 In Which Form Does This Parameter Travel?
@@ -1015,9 +1053,9 @@ Chart B, in order:
 4. Is the address internal to this filesystem-backed Brique instance? Small: value; large text, structured data or binary: `@file`; above the configured safe file-transit ceiling, transient Matter.
 5. Does the address cross an instance or engine boundary (`@ext_*`)? Small: value; large text, structured data or binary: a transient Matter created in the destination context.
 
-The 64 KiB threshold is fixed. It is not configurable for now.
+The 64 KiB threshold is fixed. It is not configurable for now. Every runtime measures it the same way, so the same value takes the same form whatever the language of the wrapper or of the text: a text by its UTF-8 bytes; any other value by its reference serialization, **compact JSON in UTF-8** without ASCII or HTML escaping, a string escaping only the quote, the backslash and the control characters (`\b \f \n \r \t` in two bytes, the others as `\u00XX`). A C++ value is measured on that serialization, not on the JSON text the hosted code wrote (spacing and `\u` escapes do not count). The corpus `wrapper/vectors/transit_values.json` fixes values on both sides of the limit. The serialization of a message on the wire may differ (Python escapes non-ASCII there): only the measure is shared.
 
-**`@file`** is transit only, never state. The producer writes it in `<context tree>/.../tmp/wrapper_<wrapper_name>/transit/`. `format` defaults to `json`. The receiver accepts only this path shape inside its instance context tree, rejects symbolic links, and deletes the file after reading it. Consequently `@file` requires the wrappers to share that context-tree filesystem.
+**`@file`** is transit only, never state. The producer writes it in `<context tree>/.../tmp/wrapper_<wrapper_name>/transit/`. `format` defaults to `json`. The receiver accepts only this path shape (an absolute path whose directory is `transit`, under `wrapper_<name>`, under `tmp`, and whose name starts with `transit_`) inside its instance context tree, rejects a symbolic link anywhere between the tree and the file, and deletes the file after reading it. Runtimes therefore write and exchange canonical paths. The same check guards the release of an unconsumed reference: a reference that does not point to a transit file is left alone, never deleted. Consequently `@file` requires the wrappers to share that context-tree filesystem.
 
 **`@object`** is posted by the caller in a wrapper-local table and removed by the receiver with a single `take`. When the receiver supplies an expected type, the stored tag must match exactly; an absent tag is then a mismatch. The check happens before the entry is removed. The table is thread-safe. Names are unique and never start with `$`, because the DSL resolves strings that start with `$`. A reference is valid only in the posting wrapper: a different `wrapper` fails with a typed error.
 
@@ -1028,6 +1066,7 @@ The 64 KiB threshold is fixed. It is not configurable for now.
 Runtime operations share the same semantics in every language:
 
 * `get(name)` lazily resolves and memoizes inline values, `@object`, `@file`, and transient `@matter`; hosted code always receives the decoded value. Potentially large serialization, disk and HTTP work stays off the communication event loop.
+* A result is plain data: no runtime emits the value a capacity returns as references (a result that could exceed the 4 MiB message returns a Matter reference). The result of a call is read like parameters: `get(name)` resolves any reference it holds, so a caller never needs to know how a value travelled. The agentic cores resolve the references of the results of their own calls the same way.
 * A semantic Matter is different: `get(name)` returns its `MatterRef` without reading it, and `matter(name)` returns the typed reference of either an incoming Matter or a result field in the wire form of §10.1. Revision, range, append and lease semantics remain explicit.
 * `emit(value, target_address)` picks the form from chart B. Hosted code never supplies `local` or a transport kind. A semantic `MatterRef` is moved to `intention.matters`; a transient Matter remains an ordinary parameter reference so `get` can consume it automatically.
 * The caller is local when its origin context is under the wrapper's boundary context and its origin capacity is bound in the wrapper's registry. A DSL capacity is never local.
@@ -1053,14 +1092,65 @@ Hosted code calls with one address-driven operation: Python `await runtime.calls
 
 The two paths behave the same for hosted code where the runtime is concerned:
 
-* The timeout is an inactivity budget in both. On the direct path `notify_running` renews it, as a `running` response does on the engine path. With no `timeout_s`, neither path times out. When a direct call times out, its task is cancelled and awaited through its cleanup before its unconsumed transit references are released.
+* The timeout is an inactivity budget in both. On the direct path `notify_running` renews it, as a `running` response does on the engine path. With no `timeout_s`, the engine path uses `BRIQUE_CALL_SILENCE_MS` (10 s) and the direct path does not time out. When a direct call times out, its task is cancelled and awaited through its cleanup before its unconsumed transit references are released.
 * The runtime's own errors are the same: unknown capacity, unresolvable reference, exhausted budget (`asyncio.TimeoutError`).
 * The caller's intention stays the current one on the direct path, so `running` acknowledgements keep acknowledging the caller's own call.
 * They differ on one point only: an exception raised by the called capacity propagates natively on the direct path, and arrives as a `CapacityCallError` carrying the engine's error code on the engine path.
 
 ---
 
-## 18. Summary
+## 18. Contractual Validation of Wrapper-Backed Capacities
+
+A wrapper realizes a Capacity; it is not the source of that Capacity's behavioral guarantees. The exposed
+`functional.#root.transformation_contract` remains the reference. Unit tests of hosted code stay beside the implementation and may use
+the language's own test tools. Contract tests instead belong to the Context that declares the Capacity, are written in Python, target
+the Capacity reference rather than a wrapper, and are executed through `/root/validation/capacity.validate`.
+
+Use one file per Capacity, `test_<capacity_name>_contract.py` (dots become underscores). Shared test fixtures belong in support modules without contractual test methods.
+
+Each contract test declares the clauses it exercises with `@covers`, using the generated guarantee `id` together with its complete
+`description`; an array position alone is not a readable coverage reference. The association gives deterministic coverage of `morphing`,
+`invariants`, `success`, and `failure`; it does not by itself judge whether the assertions adequately test their meaning. The validation
+report keeps contract coverage, execution results, waivers, unsupported experiments, and implementation code coverage distinct.
+
+Contractual validation belongs to the whole Capacity movement:
+
+```text
+current contract -> bound realization -> contractual experiment -> observations
+       ^                                                        |
+       +---------------- semantic review and evolution <--------+
+```
+
+During initial development, the contract supplies the guarantees, the descriptor selects the realization, and the tests construct
+experiments that make each guarantee observable. During later maintenance or adoption of an existing wrapper, the same movement is read
+in the other direction: start from the current contract, recover its associated tests from the validation report, inspect what those
+tests actually arrange and assert, then follow the binding into the implementation. This permits separate findings for an uncovered
+guarantee, an inadequate experiment, and behavior apparently absent from the implementation.
+
+Neither passing tests nor complete declared coverage prove that the wrapper realizes the whole contract. The association is a navigable
+relation between contract clauses and test results. A human or LLM still reviews the semantic adequacy of the test and the corresponding
+implementation. Conversely, implementation behavior with no contractual guarantee is not made contractual merely because a test exists.
+
+The test chooses and prepares its experimental world:
+
+* `FakeEngine` starts without implicit real-world state. The test may create simulated Matters and Structures, establish revisions,
+  invoke transformations to reach a precondition, substitute dependencies, inject errors or conflicts, and observe calls and effects.
+* `RealEngine` uses the validation wrapper's normal connection to the running Instance. Preparation and observation use ordinary Brique
+  transformations under the wrapper's actual authority; effects are real and no rollback is implied.
+* A real wrapper can be launched from its existing Context configuration behind FakeEngine. It communicates through the ordinary wrapper
+  WebSocket Intention/Response protocol and must not be modified to know about FakeEngine. Unsupported simulated operations fail
+  explicitly; they never fall through to the nominal Instance.
+
+This makes the wrapper language irrelevant to the contractual test. The test addresses the Capacity and observes its public behavior,
+not a Python, Go, Rust, or C++ function directly. A direct host-function call is appropriate only for an implementation unit test or an
+explicitly declared substitution, never as an implicit substitute for the realization selected by the Capacity descriptor.
+
+The detailed test API, precondition patterns, result meanings, security consequences, and current experimental limitations are in
+`root/validation/document/capacity_validation.md`.
+
+---
+
+## 19. Summary
 
 A wrapper is:
 

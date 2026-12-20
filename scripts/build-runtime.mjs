@@ -7,7 +7,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { verifyLockfile } from "./lockfile-check.mjs";
+import { verifyInstalled, verifyLockfile } from "./lockfile-check.mjs";
+import { removeAbandonedStages } from "./abandoned-stages.mjs";
 import { fileURLToPath } from "node:url";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,8 @@ try {
 }
 
 verifyLockfile(repository);
+verifyInstalled(repository);
+await removeAbandonedStages(outputParent, ".brique-runtime-stage-");
 const stagingParent = await mkdtemp(path.join(outputParent, ".brique-runtime-stage-"));
 const staging = path.join(stagingParent, "package");
 

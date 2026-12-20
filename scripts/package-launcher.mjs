@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { DEPLOYMENT_PLATFORMS, deploymentRuntimeDirectory } from "./setup.mjs";
 import { APP_NAME, iconIcns } from "./shortcut.mjs";
+import { removeAbandonedStages } from "./abandoned-stages.mjs";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const desktop = path.join(repository, "launcher", "desktop");
@@ -59,6 +60,7 @@ function setPlist(file, key, value) {
 }
 
 await mkdir(parent, { recursive: true });
+await removeAbandonedStages(parent, ".brique-desktop-");
 const staging = await mkdtemp(path.join(parent, ".brique-desktop-"));
 try {
   const distribution = path.join(staging, "distribution");
@@ -105,7 +107,15 @@ try {
     }
     const destination = path.join(support, "runtime", target.replace("/", "-"));
     await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
-    deploymentRuntimes.push(JSON.parse(await readFile(path.join(destination, "brique-runtime.json"), "utf8")).runtime_id);
+    // Verified like the local runtime (files and inventory), then refused unless built from the same sources.
+    run(path.join(runtime, "bin", "brique-launcher" + suffix), ["runtime", "inspect", destination, "--json"], ["ignore", "ignore", "inherit"]);
+    const carried = JSON.parse(await readFile(path.join(destination, "brique-runtime.json"), "utf8"));
+    for (const field of ["vcs_revision", "vcs_modified", "engine_version"]) {
+      if (carried.engine_build?.[field] !== manifest.engine_build?.[field]) {
+        throw new Error(`The ${target} deployment runtime was not built from the same sources as this runtime (${field}: ${carried.engine_build?.[field]} against ${manifest.engine_build?.[field]}): run npm run setup.`);
+      }
+    }
+    deploymentRuntimes.push(carried.runtime_id);
   }
   await mkdir(path.join(support, "bin"));
   for (const bin of ["brique-launcher", "brique-sec"]) {
@@ -114,6 +124,12 @@ try {
   const supportVersion = createHash("sha256").update(manifest.runtime_id);
   for (const id of deploymentRuntimes) supportVersion.update("\0" + id);
   await copyTemplates(support, supportVersion);
+  // The template comes from the working tree, so that a local build carries the changes being made; say from what.
+  const templateChanges = run("git", ["status", "--porcelain", "--", "templates/instance"], ["ignore", "pipe", "inherit"]).toString("utf8").trim();
+  await writeFile(path.join(support, "template-provenance.json"), JSON.stringify({
+    vcs_revision: run("git", ["rev-parse", "HEAD"], ["ignore", "pipe", "inherit"]).toString("utf8").trim(),
+    vcs_modified: templateChanges !== "",
+  }, null, 2) + "\n");
   await writeFile(path.join(support, "version"), supportVersion.digest("hex") + "\n");
   await rm(path.join(resources, "default_app.asar"), { force: true });
   await cp(desktop, application, desktopDistribution);

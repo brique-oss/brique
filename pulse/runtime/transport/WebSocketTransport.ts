@@ -23,28 +23,37 @@ import {
 import type { Transport, TransportConnectionState, Unsubscribe } from "./Transport.js";
 
 export type WebSocketTransportConfig = {
+  /** Retries before giving up; unlimited by default (I-06): an engine restart or Update must not leave a page down. */
   maxRetries?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
   protocols?: string | string[];
   maxMessageBytes?: number;
   maxBufferedBytes?: number;
+  /** Read again before each new attempt: the engine's address may have changed while it was down. */
+  resolveUrl?: () => string;
 };
 
-const DEFAULT_MAX_RETRIES = 5;
+const DEFAULT_MAX_RETRIES = Number.POSITIVE_INFINITY;
 const DEFAULT_BASE_DELAY_MS = 200;
 const DEFAULT_MAX_DELAY_MS = 30_000;
 const DEFAULT_MAX_BUFFERED_BYTES = 1 << 20;
 /**
  * Application close code of the engine: a newer connection took this route (one
- * client per route). Reconnecting would only displace the other client in turn
- * and the two would fight forever, so the transport stays down.
+ * client per route). Reconnecting on its own would only displace the other
+ * client in turn and the two would fight forever, so the transport reports
+ * "replaced" and stays down until reconnect() — the user taking back control.
  */
 export const CLOSE_CODE_REPLACED = 4001;
 
 export class WebSocketTransport implements Transport {
   private socket: WebSocket;
-  private readonly url: string;
+  private url: string;
+  private readonly resolveUrl?: () => string;
+  private state: TransportConnectionState = "disconnected";
+  // False once the current socket ended (see createSocket): its readyState
+  // may still say CONNECTING after a refused connection under Node.
+  private socketLive = false;
   private readonly maxRetries: number;
   private readonly baseDelayMs: number;
   private readonly maxDelayMs: number;
@@ -59,6 +68,7 @@ export class WebSocketTransport implements Transport {
 
   constructor(url: string, config: WebSocketTransportConfig = {}) {
     this.url = url;
+    this.resolveUrl = config.resolveUrl;
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.baseDelayMs = config.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
     this.maxDelayMs = config.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
@@ -97,8 +107,20 @@ export class WebSocketTransport implements Transport {
 
   subscribeToConnectionState(cb: (state: TransportConnectionState) => void): Unsubscribe {
     this.connectionSubscribers.add(cb);
-    cb(this.socket.readyState === WebSocket.OPEN ? "connected" : "disconnected");
+    cb(this.state);
     return () => { this.connectionSubscribers.delete(cb); };
+  }
+
+  reconnect(): void {
+    if (this.closed) return;
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.retryCount = 0;
+    if (this.socketLive) return;
+    this.refreshUrl();
+    this.socket = this.createSocket();
   }
 
   close(): void {
@@ -152,25 +174,44 @@ export class WebSocketTransport implements Transport {
       this.notifyConnectionState("connected");
     };
 
-    socket.onerror = (event) => {
-      console.error("[pulse:ws] error", event);
+    // A socket ends once: by its close event, or by an error that leaves it
+    // unopened — Node's WebSocket reports a refused connection with an error
+    // and no close event, and the transport must still retry.
+    let ended = false;
+    this.socketLive = true;
+    const end = (code: number, reason: string) => {
+      if (ended) return;
+      ended = true;
+      if (socket === this.socket) this.socketLive = false;
+      this.handleSocketEnd(socket, code, reason);
     };
 
-    socket.onclose = (event) => {
+    socket.onerror = (event) => {
+      console.error("[pulse:ws] error", event);
+      setTimeout(() => {
+        if (socket.readyState !== WebSocket.OPEN) end(1006, "connection failed");
+      }, 0);
+    };
+
+    socket.onclose = (event) => end(event.code, event.reason);
+
+    return socket;
+  }
+
+  private handleSocketEnd(socket: WebSocket, code: number, reason: string): void {
       console.warn(
-        `[pulse:ws] close url=${this.url} code=${event.code} reason=${event.reason}`
+        `[pulse:ws] close url=${this.url} code=${code} reason=${reason}`
       );
-      this.notifyConnectionState("disconnected");
-      if (event.code === CLOSE_CODE_REPLACED) {
+      if (socket !== this.socket) return;
+      if (code === CLOSE_CODE_REPLACED) {
         console.warn("[pulse:ws] replaced by a newer connection on this route: not reconnecting");
+        this.notifyConnectionState("replaced");
         return;
       }
+      this.notifyConnectionState("disconnected");
       if (!this.closed) {
         this.scheduleReconnect();
       }
-    };
-
-    return socket;
   }
 
   private scheduleReconnect(): void {
@@ -191,9 +232,19 @@ export class WebSocketTransport implements Transport {
       this.retryTimer = null;
 
       if (!this.closed) {
+        this.refreshUrl();
         this.socket = this.createSocket();
       }
     }, delay);
+  }
+
+  private refreshUrl(): void {
+    if (!this.resolveUrl) return;
+    try {
+      this.url = this.resolveUrl();
+    } catch (error) {
+      console.error("[pulse:ws] address resolution failed; keeping the last address", error);
+    }
   }
 
   private notify(msg: CirculationMessage) {
@@ -203,6 +254,7 @@ export class WebSocketTransport implements Transport {
   }
 
   private notifyConnectionState(state: TransportConnectionState) {
+    this.state = state;
     for (const cb of this.connectionSubscribers) {
       cb(state);
     }
@@ -215,7 +267,7 @@ export class WebSocketTransport implements Transport {
         return;
       }
 
-      if (this.closed) {
+      if (this.closed || !this.socketLive) {
         reject(new Error("WebSocket is not open"));
         return;
       }

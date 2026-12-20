@@ -166,8 +166,10 @@ func (ui *WebUI) models(r *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusNotFound, err
 	}
-	lock := ui.engineLock(instance.Alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(instance.Alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	if err := verifyRegisteredObjects(instance); err != nil {
 		return nil, http.StatusConflict, err
@@ -293,8 +295,10 @@ func (ui *WebUI) restartModelWrapper(r *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusNotFound, err
 	}
-	lock := ui.engineLock(instance.Alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(instance.Alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	if err := verifyRegisteredObjects(instance); err != nil {
 		return nil, http.StatusConflict, err
@@ -358,13 +362,16 @@ func (ui *WebUI) probeModelConnection(r *http.Request) (any, int, error) {
 	if err != nil {
 		return nil, http.StatusNotFound, err
 	}
-	lock := ui.engineLock(instance.Alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(instance.Alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	if err := verifyRegisteredObjects(instance); err != nil {
 		return nil, http.StatusConflict, err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	// Above the 48 s an infer.request may take (two attempts and their pause), so a slow provider answers.
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	return ProbeModelConnection(ctx, instance, ui.call, request)
 }

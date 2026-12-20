@@ -93,6 +93,26 @@ test("service worker refuses HTTPS without descriptor and tears down both ports"
   assert.deepEqual(page.sent, [{ kind: "disconnected" }]);
 });
 
+test("service worker starts no native process for a plain HTTP page that is not on the loopback", () => {
+  for (const origin of ["http://example.com", "http://192.168.1.5:8080", "http://127.0.0.1.example.com"]) {
+    const page = new MockPort({ origin, documentId: sender.documentId, frameId: 0 });
+    let connections = 0;
+    attachPagePort(page as any, () => { connections++; return new MockPort() as any; });
+    page.onMessage.emit({ kind: "open", uiName: "web" });
+    assert.equal(connections, 0, origin);
+    assert.equal(page.disconnected, true, origin);
+  }
+});
+
+test("the extension is injected over plain HTTP only on the loopback, where the Launcher serves a local instance", () => {
+  for (const name of ["manifest.json", "manifest.firefox.json"]) {
+    const manifest = JSON.parse(readFileSync(new URL(`../hosts/browser/extension/${name}`, import.meta.url), "utf8"));
+    for (const script of manifest.content_scripts) {
+      assert.deepEqual(script.matches, ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*", "https://*/*"], name);
+    }
+  }
+});
+
 test("service worker does not start the native host before an open request", () => {
   const page = new MockPort(sender);
   const native = new MockPort();
@@ -104,7 +124,7 @@ test("service worker does not start the native host before an open request", () 
   assert.equal(native.disconnected, false);
 });
 
-test("content relay releases an open that carries a descriptor only on trusted active user input", () => {
+test("content relay releases an open that carries a descriptor without any user input (D52: no gesture is asked)", () => {
   const port = new MockPort();
   const listeners = new Map<string, Array<(event: any) => void>>();
   const pageWindow = { postMessage() {} };
@@ -157,11 +177,10 @@ test("content relay asks the page for a fresh descriptor at the open and rejects
   relay.fromPage({ kind: "open", uiName: "root", refreshDescriptor: true });
   assert.equal(requests(), 1, "the relay asks for a fresh descriptor, without any click");
   assert.equal(relay.port.sent.length, 0, "the open was released before the descriptor arrived");
-  clock += 5000; // past the window: this answer is stale
+  clock += 7000; // past the window (longer than the 5 s an instance may take to sign): this answer is stale
   relay.fromPage({ kind: "descriptor", descriptorB64: "AAAA" });
   assert.equal(relay.port.sent.length, 0, "a descriptor answered outside the window released the open");
-  relay.fromPage({ kind: "open", uiName: "root", refreshDescriptor: true });
-  assert.equal(requests(), 2);
+  assert.equal(requests(), 2, "a stale answer asks for a fresh descriptor again");
   clock += 100;
   relay.fromPage({ kind: "descriptor", descriptorB64: "BBBB" });
   assert.deepEqual(JSON.parse(JSON.stringify(relay.port.sent)), [{ kind: "open", uiName: "root", descriptorB64: "BBBB" }],

@@ -7,10 +7,20 @@
     "ctx_name": "finance",
     "ctx_version": "1",
     "engine_config": {
-      "communication": {},
-      "execution": {},
-      "matter": {},
-      "reflexive": {},
+      "communication": {
+        "ingress_buffer": 16,
+        "egress_buffer": 16
+      },
+      "execution": {
+        "max_concurrent_jobs": 16
+      },
+      "matter": {
+        "max_handlers": 32
+      },
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      },
       "trace": {
         "enabled": false,
         "flush_every_interval": 1000,

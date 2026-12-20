@@ -11,15 +11,18 @@ use brique_wrapper::{json, Map, Value};
 
 use super::errors::{invalid, not_found, Res};
 use super::port::Port;
-use super::{event, memory, py, settings};
+use super::{event, memory, py};
 
 /// The subcontext of the requirement capacities, served by the wrappers of /root/agentic.
 pub const CONTEXT: &str = "/root/agentic/requirement";
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub const PREPARE: &str = "/root/agentic/requirement/requirement.prepare";
 pub const EMIT: &str = "/root/agentic/requirement/requirement.emit";
 pub const PERCEIVE: &str = "/root/agentic/requirement/requirement.perceive";
 pub const READ: &str = "/root/agentic/requirement/requirement.read";
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub const RESOLVE: &str = "/root/agentic/requirement/requirement.resolve";
+#[allow(dead_code)] // kept as the mirror of the Python substrate, which uses it
 pub const CAPACITIES: &[&str] = &[PREPARE, EMIT, PERCEIVE, READ, RESOLVE];
 pub const READ_DEPTHS: &[&str] = &["evocation", "description", "full"];
 /// capacity, matter, document, schema, structure: existing elements only
@@ -73,18 +76,25 @@ pub fn check_need(value: &Value) -> Res<Value> {
 
 /// The candidate, validated against requirement_candidate. Structural only: never a proof that the need is real.
 pub fn check_candidate(candidate: &Value) -> Res<Value> {
+    // /root/agentic/requirement/requirement.candidate.validate
+    // <brique:section id="#structure">
     let Value::Object(c) = candidate else { return Err(invalid("candidate is required: a requirement_candidate object", Map::new())) };
     let missing: Vec<&str> =
         ["id", "context", "evocation", "description", "requirement", "semantic"].into_iter().filter(|k| !c.contains_key(*k)).collect();
     if !missing.is_empty() {
         return Err(invalid(format!("candidate is missing {}", missing.join(", ")), crate::details! {"missing": missing}));
     }
+    // /root/agentic/requirement/requirement.candidate.validate
+    // <brique:section id="#identity">
     if !memory::valid_name(c.get("id")) {
         return Err(invalid(
             "candidate.id is not a valid Brique name: lowercase letters, digits, '.', '_' and '-'",
             crate::details! {"id": c["id"]},
         ));
     }
+    // /root/agentic/requirement/requirement.candidate.validate
+    // <brique:section id="#context">
+    // The Context is resolved by edit.create in the Capacity.
     if !memory::valid_context(c.get("context")) {
         return Err(invalid("candidate.context must be an absolute canonical Context path (/root/...)", crate::details! {"context": c["context"]}));
     }
@@ -98,10 +108,14 @@ pub fn check_candidate(candidate: &Value) -> Res<Value> {
         return Err(invalid(format!("candidate.evocation is one short line (at most {MAX_EVOCATION} characters)"), Map::new()));
     }
     let need = check_need(&c["requirement"])?;
+    // /root/agentic/requirement/requirement.candidate.validate
+    // <brique:section id="#associations">
     let Value::Array(associations) = py::or(c.get("associations"), json!([])) else {
         return Err(invalid("candidate.associations must be a list of element_ref", Map::new()));
     };
     let refs = associations.iter().map(|a| memory::check_ref(a, ELEMENT_KINDS, "an association")).collect::<Res<Vec<_>>>()?;
+    // /root/agentic/requirement/requirement.candidate.validate
+    // <brique:section id="#semantic">
     if !c["semantic"].is_object() {
         return Err(invalid("candidate.semantic must be an object of nested meanings", Map::new()));
     }
@@ -174,7 +188,8 @@ pub fn check_resolution(status: &Value, resolution: &Value) -> Res<Value> {
 /// A reflexive call on the Context of the Requirement: a Context the engine cannot reach is not_found, any other error is the engine's.
 pub fn reflexive(port: &dyn Port, ctx_id: &str, cap: &str, params: &Value) -> Res<Map<String, Value>> {
     match port.call_capacity(&format!("{ctx_id}/{cap}"), params, "reflexive", None) {
-        Err(f) if f.is_agentic() && (UNREACHABLE.contains(&f.reason.as_str()) || (f.code() == "unavailable" && f.message.contains("unreachable"))) => {
+        // the reason decides, never the words of the message (review X3-10)
+        Err(f) if f.is_agentic() && UNREACHABLE.contains(&f.reason.as_str()) => {
             Err(not_found("the Context of the Requirement is not a Context of the instance", crate::details! {"context": ctx_id}))
         }
         other => other,
@@ -182,11 +197,11 @@ pub fn reflexive(port: &dyn Port, ctx_id: &str, cap: &str, params: &Value) -> Re
 }
 
 /// Is the Document found by meaning.query with this value at path? The projection is refreshed by the instance after an edit: asked
-/// again for a bounded time (the tunables <module>.INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S).
-pub fn discoverable(port: &dyn Port, ctx_id: &str, name: &str, path: &str, value: &str, module: &str) -> Res<bool> {
+/// again for a bounded time.
+pub fn discoverable(port: &dyn Port, ctx_id: &str, name: &str, path: &str, value: &str) -> Res<bool> {
     let filters = json!([{"path": "objective.name", "op": "EQ", "value": name}, {"path": path, "op": "EQ", "value": value}]);
-    let deadline = event::monotonic() + settings::tuned(&format!("{module}.INDEX_WAIT_S"), 5.0);
-    let mut pause = settings::tuned(&format!("{module}.INDEX_FIRST_S"), 0.02);
+    let deadline = event::monotonic() + 5.0;
+    let mut pause = 0.02;
     loop {
         let out = port.call_capacity("/root/meaning.query", &json!({"ctx_id": ctx_id, "ctx_mode": "strict", "filters": filters, "limit": 1}), "reflexive", None)?;
         if py::list(out.get("result")).iter().any(|r| r.get("name").and_then(Value::as_str) == Some(name)) {
@@ -196,7 +211,7 @@ pub fn discoverable(port: &dyn Port, ctx_id: &str, name: &str, path: &str, value
             return Ok(false);
         }
         event::sleep(pause);
-        pause = (pause * 2.0).min(settings::tuned(&format!("{module}.INDEX_EVERY_S"), 0.2));
+        pause = (pause * 2.0).min(0.2);
     }
 }
 

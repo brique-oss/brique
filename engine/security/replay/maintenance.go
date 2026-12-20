@@ -17,6 +17,7 @@
 package replay
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,6 +58,12 @@ func compactionDue(entries, droppable int, journalBytes, lastJournalBytes int64,
 	return false
 }
 
+// ErrInstallNotDurable says a compacted journal replaced the active one but its directory could not be flushed. The
+// ledger then uses the replacement and refuses further work (fail closed) until the engine restarts.
+var ErrInstallNotDurable = errors.New("compacted replay journal installed but its directory could not be flushed")
+
+var syncJournalDirectory = filesystem.SyncDirectory
+
 // Maintain runs one maintenance pass on the journal stored at path and reports whether
 // it compacted and how many entries it dropped. An interrupted pass leaves the old
 // journal active; its leftover temporary file is removed by the next pass.
@@ -78,9 +85,16 @@ func (service *Service) Maintain(path string, now time.Time, last *int64) (compa
 		if err := filesystem.AtomicReplace(temporary, path); err != nil {
 			return err
 		}
-		filesystem.SyncDir(filepath.Dir(path))
+		// The compacted journal is in place; if its name may not survive a crash, the old journal could come
+		// back and the reservations made since would be forgotten (review A2-09): the ledger switches and stops.
+		if err := syncJournalDirectory(filepath.Dir(path)); err != nil {
+			return fmt.Errorf("%w: %v", ErrInstallNotDurable, err)
+		}
 		return nil
 	}, now)
+	if errors.Is(err, ErrInstallNotDurable) {
+		return true, dropped, err // the ledger holds the replacement and refuses further work
+	}
 	if err != nil {
 		_ = replacement.Close()
 		_ = os.Remove(temporary)

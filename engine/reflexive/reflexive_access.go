@@ -118,6 +118,10 @@ func mustBuildReflexiveAccessRegistry() *access.Registry {
 	return registry
 }
 
+// The shared registry extracts resource descriptions. Each Loop authorizes
+// those resources with its own frame and the Delivery's authority.
+var reflexiveAccessRegistry = mustBuildReflexiveAccessRegistry()
+
 func (l *ReflexiveLoop) extractResourceAccesses(in circulation.Intention) ([]access.ResourceAccess, error) {
 	if l == nil || l.accessRegistry == nil {
 		return nil, fmt.Errorf("Reflexive resource extractor registry is unavailable")
@@ -328,4 +332,4 @@ func reflexiveChildContext(parent shared.ContextAddr, child string) (shared.Cont
 
 // AccessRegistry returns the extractor registry of the Reflexive family, for the
 // generated security matrix and for parity checks. It is a fresh, immutable registry.
-func AccessRegistry() *access.Registry { return mustBuildReflexiveAccessRegistry() }
+func AccessRegistry() *access.Registry { return reflexiveAccessRegistry }

@@ -1,5 +1,5 @@
 """Agentic memory through the real engine (agentic_memory.md): memory.memorize, memory.perceive, memory.read and memory.prepare, called from the
-test route, on memory Documents of /root/agentic/test and /root/llm; every Document is deleted at the end."""
+test route, on memory Documents of /root/atelier/validation_agentic/scenarios and /root/llm; every Document is deleted at the end."""
 import unittest
 
 import json
@@ -89,7 +89,7 @@ class S99MemoryThroughTheEngine(Scenario):
 ECHO = {"ctx_id": TEST, "element_kind": "capacity", "name": "test.echo"}
 MEMORY_PILOT = "it_memory_pilot"
 PILOT_DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-                    "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+                    "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
                     "objective": {"name": MEMORY_PILOT, "type": "pilot_definition",
                                   "description": "Scenario-driven pilot of the integration test, with agentic memory: the fake LLM decides."},
                     "subjective": {}}

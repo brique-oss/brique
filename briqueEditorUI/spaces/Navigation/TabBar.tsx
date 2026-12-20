@@ -19,6 +19,7 @@ import type { ProjectionKind } from "../Projection/contracts.js";
 import type { TabId, TabState } from "./contracts.js";
 import { McpWrapperButton } from "./McpWrapperButton.js";
 import { ThemeConfigurationButton } from "../Theme/ThemeConfigurationButton.js";
+import { HelpButton } from "../Help/HelpButton.js";
 
 const projections: Array<{ kind: ProjectionKind; label: string }> = [
   { kind: "structure", label: "Structure" },
@@ -195,6 +196,7 @@ export function TabBar({
 
       <div style={styles.rightControls}>
         <McpWrapperButton activeContext={activeContext} />
+        <HelpButton />
         <ThemeConfigurationButton />
       </div>
     </div>

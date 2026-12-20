@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,15 +61,29 @@ type wrapperLog struct {
 	f       *os.File
 	size    int64
 	pending []byte
+	// secrets are the values of the secrets given at this launch: a wrapper that prints one (an exception
+	// carrying its configuration, a key in a URL) never has it written, so neither the file nor the tail that
+	// reaches the caller in an error carries it (review C-07). Longest first, so a value that contains another
+	// is masked whole.
+	secrets []string
 }
 
-func openWrapperLog(dir string, cfg WrapperLogCfg) (*wrapperLog, error) {
+// minRedactedSecret is the shortest value masked: a shorter one would mask ordinary words.
+const minRedactedSecret = 8
+
+func openWrapperLog(dir string, cfg WrapperLogCfg, secrets ...string) (*wrapperLog, error) {
 	max := cfg.MaxBytes
 	if max <= 0 {
 		max = DefaultWrapperLogMaxBytes
 	}
 	path := filepath.Join(dir, wrapperLogFileName)
 	l := &wrapperLog{path: path, max: max}
+	for _, value := range secrets {
+		if len(value) >= minRedactedSecret {
+			l.secrets = append(l.secrets, value)
+		}
+	}
+	sort.Slice(l.secrets, func(i, j int) bool { return len(l.secrets[i]) > len(l.secrets[j]) })
 	if err := l.open(); err != nil {
 		return nil, err
 	}
@@ -114,7 +129,11 @@ func (l *wrapperLog) emitLocked(line string) {
 	if l.f == nil {
 		return
 	}
-	data := redactLaunchSecret(line) + "\n"
+	line = redactLaunchSecret(line)
+	for _, value := range l.secrets {
+		line = strings.ReplaceAll(line, value, "<redacted>")
+	}
+	data := line + "\n"
 	if l.size > 0 && l.size+int64(len(data)) > l.max {
 		l.rotateLocked()
 		if l.f == nil {

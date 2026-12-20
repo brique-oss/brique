@@ -18,6 +18,8 @@ package junction
 
 import (
 	"fmt"
+
+	"github.com/gorilla/websocket"
 	"os"
 	"path/filepath"
 	"sync"
@@ -32,6 +34,12 @@ import (
 //
 // The lines go to the file named by BRIQUE_CONNECTION_LOG (default: brique_ws_connections.log in the temporary
 // directory) and to the error stream.
+//
+// A close the peer asked for (codes 1000, 1001, or a close frame without a code, 1005) is written reason=closed;
+// read_error is kept for a connection lost or broken. A connection that opens and closes that way within
+// quietConnection is not written at all: a client that opens a connection for one call (the Launcher's status
+// polls) would otherwise fill the log with harmless pairs. Its open line is therefore written quietConnection
+// late, with the time it opened; any other end of the connection writes it at once, before the close line.
 
 var connectionDiagnostics struct {
 	mu     sync.Mutex
@@ -46,8 +54,22 @@ func connectionDiagnosticsPath() string {
 	return filepath.Join(os.TempDir(), "brique_ws_connections.log")
 }
 
+// quietConnection is how long a connection closed by its peer must last to be written in the diagnostics.
+var quietConnection = 2 * time.Second
+
+// connectionLogSink receives each line instead of the file and the error stream when set (tests).
+var connectionLogSink func(line string)
+
 func connectionLog(format string, args ...any) {
-	line := time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + " " + fmt.Sprintf(format, args...) + "\n"
+	connectionLogAt(time.Now(), format, args...)
+}
+
+func connectionLogAt(at time.Time, format string, args ...any) {
+	line := at.UTC().Format("2006-01-02T15:04:05.000Z") + " " + fmt.Sprintf(format, args...) + "\n"
+	if sink := connectionLogSink; sink != nil {
+		sink(line)
+		return
+	}
 	connectionDiagnostics.mu.Lock()
 	defer connectionDiagnostics.mu.Unlock()
 	if !connectionDiagnostics.opened {
@@ -90,4 +112,60 @@ func (s *webSocketRouteState) noteIngressFill() (fill, capacity int, high int64)
 		}
 	}
 	return fill, capacity, high
+}
+
+// deferredOpen is the open line of one connection, written quietConnection after it opened unless the connection
+// closed normally before.
+type deferredOpen struct {
+	mu      sync.Mutex
+	settled bool
+	at      time.Time
+	line    string
+	timer   *time.Timer
+}
+
+func newDeferredOpen(line string) *deferredOpen {
+	d := &deferredOpen{at: time.Now(), line: line}
+	d.mu.Lock() // the timer may fire before AfterFunc returns: write waits for d.timer
+	d.timer = time.AfterFunc(quietConnection, d.write)
+	d.mu.Unlock()
+	return d
+}
+
+// write writes the open line once, with the time the connection opened.
+func (d *deferredOpen) write() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settled {
+		return
+	}
+	d.settled = true
+	d.timer.Stop()
+	connectionLogAt(d.at, "%s", d.line)
+}
+
+// discard drops the open line if it is not written yet, and says whether it did.
+func (d *deferredOpen) discard() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settled {
+		return false
+	}
+	d.settled = true
+	d.timer.Stop()
+	return true
+}
+
+// readCloseReason names why the read loop of a connection ended, and whether the peer closed it normally.
+func readCloseReason(err error) (string, bool) {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
+		return "closed: " + err.Error(), true
+	}
+	return "read_error: " + err.Error(), false
 }

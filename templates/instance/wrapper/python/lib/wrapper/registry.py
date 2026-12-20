@@ -28,13 +28,15 @@ class RuntimeRegistry:
         self.runtime = runtime
         self.capacity_bindings: dict[tuple[str, str], CapacityBinding] = {}
         self.matter_bindings: dict[tuple[str, str], MatterBinding] = {}
+        self.startup_hooks: list[Any] = []
         self.shutdown_hooks: list[Any] = []
 
     async def load_bindings(self) -> None:
         fragment = await self._load_fragment(self.runtime.wrapper_src_dir / "bindings.py", "root")
         self.capacity_bindings = self._build_capacity_bindings(fragment)
         self.matter_bindings = self._build_matter_bindings(fragment)
-        self.shutdown_hooks = self._build_shutdown_hooks(fragment)
+        self.startup_hooks = self._build_hooks(fragment, "startup")
+        self.shutdown_hooks = self._build_hooks(fragment, "shutdown")
 
     def resolve_capacity(self, relative_context: str, name: str) -> CapacityBinding | None:
         return self.capacity_bindings.get((relative_context, name))
@@ -117,13 +119,13 @@ class RuntimeRegistry:
             )
         return out
 
-    def _build_shutdown_hooks(self, fragment: dict[str, Any]) -> list[Any]:
+    def _build_hooks(self, fragment: dict[str, Any], name: str) -> list[Any]:
         out: list[Any] = []
-        hooks = fragment.get("shutdown", [])
+        hooks = fragment.get(name, [])
         if not isinstance(hooks, list):
-            raise RuntimeError("bindings 'shutdown' must be a list")
+            raise RuntimeError(f"bindings '{name}' must be a list")
         for index, hook in enumerate(hooks):
             if not callable(hook):
-                raise RuntimeError(f"shutdown hook at index {index} must be callable")
+                raise RuntimeError(f"{name} hook at index {index} must be callable")
             out.append(hook)
         return out

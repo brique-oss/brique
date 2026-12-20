@@ -63,15 +63,22 @@ export function launchBrique(
     args.push("-audit_retention_days", String(options.auditRetentionDays));
   }
 
+  // A lifetime pipe on descriptor 3, as the Launcher gives its engines: when this host dies, even killed, the engine
+  // reads its end and stops in order instead of surviving with the instance lock. Windows passes handles, not
+  // descriptor numbers: there the engine is only stopped by stop().
+  const lifetime = process.platform !== "win32";
+  if (lifetime) {
+    args.push("-supervisor_lifetime_handle", "3");
+  }
   const proc = spawn(absBinary, args, {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: lifetime ? ["ignore", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
   });
 
-  proc.stdout.on("data", (data) => {
+  proc.stdout?.on("data", (data) => {
     console.log(`[brique] ${data.toString()}`);
   });
 
-  proc.stderr.on("data", (data) => {
+  proc.stderr?.on("data", (data) => {
     console.error(`[brique:error] ${data.toString()}`);
   });
 

@@ -18,6 +18,7 @@ package matter
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -320,6 +321,21 @@ func TestMatterLoop_N1_MLO_04_ContextPathCatalogAndDiskHelpers(t *testing.T) {
 		t.Fatalf("catalogGetStructure should lazy-load and stamp kind, got ok=%v entry=%#v", ok, se)
 	}
 
+	// Identifiers that do not exist, and those already loaded, leave no lock behind (D-10).
+	for index := 0; index < 100; index++ {
+		_, _ = l.catalogGetMatter(fmt.Sprintf("missing-%d", index))
+		_, _ = l.catalogGetStructure(fmt.Sprintf("missing-%d", index))
+	}
+	mu := l.lockFor(matterLockKey(matterID))
+	mu.RLock()
+	mu.RUnlock()
+	l.lockMu.Lock()
+	held := len(l.locks)
+	l.lockMu.Unlock()
+	if held != 0 {
+		t.Fatalf("%d item locks remain after every holder released them", held)
+	}
+
 	lNil := &MatterLoop{}
 	if _, ok := lNil.contextDir(); ok {
 		t.Fatalf("nil frame should not resolve contextDir")
@@ -369,7 +385,7 @@ func TestMatterLoop_N1_MLO_05_RunJobGuardsAndSuccess(t *testing.T) {
 		},
 	})
 	m = recvMatterLoopMsg(t, commCh, "unknown cap")
-	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeInvalid || m.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
+	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeNotFound || m.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
 		t.Fatalf("unexpected unknown cap response: %#v", m)
 	}
 
@@ -378,7 +394,7 @@ func TestMatterLoop_N1_MLO_05_RunJobGuardsAndSuccess(t *testing.T) {
 		CtxId: "/ctx/no-dir",
 		FamIn: junction.FamiliesInChanRegistry{shared.FamilyComm: matterDeliveryBridge(commCh2, 8)},
 	})
-	lMissingCtx.caps["cap_test"] = func(_ *MatterLoop, _ circulation.Message) {}
+	lMissingCtx.testCapTable()["cap_test"] = func(_ *MatterLoop, _ circulation.Message) {}
 	lMissingCtx.runJob(circulation.Message{
 		Kind: circulation.ValueKindIntention,
 		Intention: circulation.Intention{
@@ -392,7 +408,7 @@ func TestMatterLoop_N1_MLO_05_RunJobGuardsAndSuccess(t *testing.T) {
 		t.Fatalf("unexpected missing context dir response: %#v", m)
 	}
 
-	l.caps["cap_test_ok"] = func(loop *MatterLoop, in circulation.Message) {
+	l.testCapTable()["cap_test_ok"] = func(loop *MatterLoop, in circulation.Message) {
 		loop.emitResponseOK(in.Intention, map[string]any{"ok": true})
 	}
 	l.runJob(circulation.Message{

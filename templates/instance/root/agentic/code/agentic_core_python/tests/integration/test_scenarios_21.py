@@ -11,7 +11,7 @@ from .scenarios_base import SKIP, SKIP_REASON, Scenario, say
 
 
 def slow(ref, gate):
-    return {"id": ref, "target_capacity": "/root/agentic/test/test.slow", "parameters": {"gate": gate, "value": "x"}, "await_response": True}
+    return {"id": ref, "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow", "parameters": {"gate": gate, "value": "x"}, "await_response": True}
 
 
 def wait_on(*pairs):

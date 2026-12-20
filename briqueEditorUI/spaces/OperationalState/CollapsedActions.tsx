@@ -18,8 +18,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useBriqueSubstrate } from "../../React_Substrate_Adapter/context.js";
 import { useHostBridge } from "../../HostBridge/context.js";
 import { createCapabilityClient } from "../../Brique_Substrate/capability/index.js";
-import type { StructureNode } from "../../Brique_Substrate/capability/typed.js";
+import { COMPLETE_HIERARCHY_READ, INCOMPLETE_SUBTREE_NOTICE, subtreeContexts } from "./subtreeContexts.js";
 import { toPosixPath } from "../shared/pathUtils.js";
+import { refusalText } from "./refusal.js";
 
 function parentAndChild(contextPath: string): { parent: string; child: string } | undefined {
   const parts = contextPath.split("/").filter(Boolean);
@@ -69,22 +70,46 @@ export function CollapsedActions({ selectedContext }: CollapsedActionsProps) {
     return `${rootDir}${relative}/context.json`;
   }, [contextPath, selectedContext]);
 
+  // A restart is awaited: a refusal is shown, never lost (review X3-14).
+  const [failure, setFailure] = useState<string | undefined>();
+
+  const restart = useCallback(async (parent: string, child: string): Promise<string | undefined> => {
+    try {
+      const result = await substrate.mutate({ context: parent, capability: "restart", params: { child } });
+      return refusalText(result.response);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }, [substrate]);
+
   const handleRestartContext = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!derived) return;
-    await substrate.mutate({ context: derived.parent, capability: "restart", params: { child: derived.child }, awaitResponse: false });
-  }, [substrate, derived]);
+    setFailure(undefined);
+    setFailure(await restart(derived.parent, derived.child));
+  }, [restart, derived]);
 
   const handleRestartChildren = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!selectedContext) return;
-    const result = await capabilityClient.read.structure(selectedContext, { depth: 1 });
-    if (!result.ok || !result.payload) return;
-    for (const child of result.payload.root?.children ?? []) {
-      if (child.kind !== "context" || !child.name) continue;
-      await substrate.mutate({ context: selectedContext, capability: "restart", params: { child: child.name }, awaitResponse: false });
+    setFailure(undefined);
+    try {
+      const result = await capabilityClient.read.structure(selectedContext, COMPLETE_HIERARCHY_READ);
+      if (!result.ok || !result.payload) {
+        setFailure("the children could not be read");
+        return;
+      }
+      const subtree = subtreeContexts(result.payload, selectedContext);
+      const failures: string[] = subtree.incomplete ? [INCOMPLETE_SUBTREE_NOTICE] : [];
+      for (const child of subtree.children) {
+        const refused = await restart(selectedContext, child);
+        if (refused) failures.push(`${child}: ${refused}`);
+      }
+      setFailure(failures.length ? failures.join(" · ") : undefined);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
     }
-  }, [substrate, capabilityClient, selectedContext]);
+  }, [restart, capabilityClient, selectedContext]);
 
   const handleLaunchUI = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -101,21 +126,15 @@ export function CollapsedActions({ selectedContext }: CollapsedActionsProps) {
   const handleRebuildTree = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!selectedContext) return;
-    const structResult = await capabilityClient.read.structure(selectedContext, { depth: 8 });
-    const contexts: string[] = [selectedContext];
-    if (structResult.ok && structResult.payload?.root) {
-      function collect(node: StructureNode, parentPath: string) {
-        for (const child of node.children ?? []) {
-          if (child.kind === "context" && child.name) {
-            const p = `${parentPath}/${child.name}`;
-            contexts.push(p);
-            collect(child, p);
-          }
-        }
-      }
-      collect(structResult.payload.root, selectedContext);
+    setFailure(undefined);
+    const structResult = await capabilityClient.read.structure(selectedContext, COMPLETE_HIERARCHY_READ);
+    if (!structResult.ok || !structResult.payload) {
+      setFailure("the subtree could not be read");
+      return;
     }
-    await capabilityClient.meaning.update("/root", { context: contexts });
+    const subtree = subtreeContexts(structResult.payload, selectedContext);
+    if (subtree.incomplete) setFailure(INCOMPLETE_SUBTREE_NOTICE);
+    await capabilityClient.meaning.update("/root", { context: [selectedContext, ...subtree.contexts] });
   }, [capabilityClient, selectedContext]);
 
   if (!selectedContext) return null;
@@ -129,6 +148,7 @@ export function CollapsedActions({ selectedContext }: CollapsedActionsProps) {
         <ActionBtn label="Restart" onClick={handleRestartContext} />
       )}
       <ActionBtn label="Restart Children" onClick={handleRestartChildren} />
+      {failure ? <span role="alert" title={failure} style={styles.failure}>{failure}</span> : null}
 
       {hasUI && (
         <>
@@ -165,6 +185,7 @@ function ActionBtn({ label, onClick }: { label: string; onClick: (e: React.Mouse
 const styles: Record<string, React.CSSProperties> = {
   root: { display: "flex", alignItems: "center", gap: 4, flex: 1, overflow: "hidden", minWidth: 0 },
   section: { fontSize: 8, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", opacity: 0.4, whiteSpace: "nowrap", flexShrink: 0 },
+  failure: { fontSize: 9, color: "var(--syn-feedback-error)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
   sep: { width: 1, height: 10, background: "var(--syn-border-medium)", flexShrink: 0 },
   btn: { border: "1px solid var(--syn-control-border)", borderRadius: 3, background: "var(--syn-control-bg)", color: "var(--syn-text-secondary)", cursor: "pointer", fontFamily: "monospace", fontSize: 9, fontWeight: 700, padding: "1px 6px", whiteSpace: "nowrap", flexShrink: 0 },
   btnFlash: { background: "var(--syn-control-active-bg)", borderColor: "var(--syn-selected-border)", color: "var(--syn-feedback-warning)" },

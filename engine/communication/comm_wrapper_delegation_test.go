@@ -209,6 +209,83 @@ func (fixture commWrapperFixture) loop(t *testing.T) (*CommLoop, junction.Wrappe
 	return loop, connection, executionIn
 }
 
+// A cross-context dispatch to a cold implementation must reach its owner's
+// Execution loop with the logical address and private authority intact.
+func TestExternalWrapperIngressWaitsForOwnerReadiness(t *testing.T) {
+	fixture := newCommWrapperFixture(t)
+	loop, _, executionIn := fixture.loop(t)
+	envelope := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog/child", "sample.echo", nil)
+	verified, err := wire.VerifyClear(envelope, "comm-wrapper-instance", fixture.now, fixture.runtime.Active())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := junction.AdmitExternalIntention(verified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, err := junction.DispatchExternalToWrapper(root, "catalog_wrapper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := mustDeliveryMessage(t, marked)
+	loop.ifaces["catalog_wrapper"].status = InterfaceInit
+	loop.routeIngress(original, EndpointInnerCtx, "", marked)
+	select {
+	case delivery := <-executionIn:
+		wrapper, marked := delivery.ExternalWrapperDispatch()
+		if !marked || wrapper != "catalog_wrapper" || mustDeliveryMessage(t, delivery).Intention.To != original.Intention.To {
+			t.Fatal("readiness relay lost the implementation route or logical destination")
+		}
+		loop.ifaces["catalog_wrapper"].status = InterfaceRunning
+		loop.routeEgress(original, delivery)
+		select {
+		case item := <-loop.ifaces["catalog_wrapper"].WrapperEgress:
+			if !item.Frame.Delegation.Valid() {
+				t.Fatal("ready dispatch lost its delegation")
+			}
+		default:
+			t.Fatal("dispatch was not sent after readiness")
+		}
+	default:
+		t.Fatal("cold dispatch bypassed Execution")
+	}
+}
+
+func TestUnavailableWrapperDispatchAnswersLocalBrowser(t *testing.T) {
+	world := newRestrictedWorld(t)
+	fixture := newCommWrapperFixture(t)
+	loop, _, _ := fixture.loop(t)
+	rootIn := make(chan junction.Delivery, 1)
+	fixture.registry.Register("/root", rootIn, "")
+	request := circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
+		IntentionID: "123e4567-e89b-42d3-a456-426614174000", AwaitResponse: true,
+		To: circulation.Address{Context: "/root/catalog", Type: circulation.ValueTypeUser, Cap: "sample.echo"},
+	}}
+	admitted, err := world.runtime.AdmitLocalUI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser, err := junction.AdmitLocalUI(admitted, "bbc1_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "root", request, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, err := junction.DispatchExternalToWrapper(browser, "catalog_wrapper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.ifaces["catalog_wrapper"].status = InterfaceInit
+	loop.routeEgress(mustDeliveryMessage(t, marked), marked)
+	select {
+	case delivery := <-rootIn:
+		answer := mustDeliveryMessage(t, delivery)
+		if answer.Kind != circulation.ValueKindResponse || answer.Response.IntentionID != request.Intention.IntentionID || answer.Response.Status != circulation.ValueStatusError || answer.Response.To != mustDeliveryMessage(t, browser).Intention.From {
+			t.Fatalf("unexpected browser response: %+v", answer)
+		}
+	default:
+		t.Fatal("unavailable wrapper did not answer the browser")
+	}
+}
+
 func TestCommWrapperDelegationProjectsOnlyTheWireAndResolvesChild(t *testing.T) {
 	fixture := newCommWrapperFixture(t)
 	loop, connection, executionIn := fixture.loop(t)

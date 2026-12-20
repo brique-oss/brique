@@ -36,7 +36,7 @@ class S02FireAndForget(Scenario):
     async def test_fire_and_forget_intention(self):
         d, cid = self.d, self.PREFIX
         await d.reset_world([{"when": {"message_contains": "go", "continuity": cid},
-                              "then": {"output": {"intentions": [{"id": "ff_{{call}}", "target_capacity": "/root/agentic/test/test.echo",
+                              "then": {"output": {"intentions": [{"id": "ff_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.echo",
                                                                   "parameters": {"payload": "fire"}, "await_response": False}],
                                                   "messages": [{"to": "user:1", "kind": "user", "content": "launched"}]}}}])
         await d.create(cid)
@@ -65,8 +65,8 @@ class S03WaitForTwoTools(Scenario):
         await d.reset_world([
             {"when": {"message_contains": "work", "continuity": cid, "stimulus": "none"},
              "then": {"output": {"wait_group": wait, "intentions": [
-                 {"id": "a_{{call}}", "target_capacity": "/root/agentic/test/test.slow", "parameters": {"gate": "gA", "value": "A"}, "await_response": True},
-                 {"id": "b_{{call}}", "target_capacity": "/root/agentic/test/test.slow", "parameters": {"gate": "gB", "value": "B"}, "await_response": True}]}}},
+                 {"id": "a_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow", "parameters": {"gate": "gA", "value": "A"}, "await_response": True},
+                 {"id": "b_{{call}}", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow", "parameters": {"gate": "gB", "value": "B"}, "await_response": True}]}}},
             {"when": {"stimulus": "active_wait_result", "continuity": cid}, "then": {"output": say("both done")}},
         ])
         await d.create(cid)

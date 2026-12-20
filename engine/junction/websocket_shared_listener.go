@@ -215,7 +215,7 @@ type WebSocketRoute struct {
 	Owner         shared.ContextAddr
 	IfaceName     string
 	Endpoint      string
-	Ingress       chan<- InterfaceIngressItem
+	Ingress       chan<- *InterfaceIngressItem
 	Decode        func([]byte) (circulation.Message, bool)
 	Encode        func(circulation.Message) ([]byte, bool)
 	Wrapper       bool
@@ -268,6 +268,7 @@ type webSocketRouteState struct {
 	pingDone   chan struct{}
 
 	// diagnostics only (websocket_connection_diagnostics.go)
+	openLog     *deferredOpen // open line of conn, guarded by connMu
 	ingressHigh int64
 	lastFillLog int64
 	lastWaitLog int64
@@ -508,15 +509,19 @@ func (l *webSocketSharedListener) handleHTTP(rw http.ResponseWriter, r *http.Req
 		}
 		connection.authenticated = authenticated
 	}
+	openLog := newDeferredOpen(fmt.Sprintf("open %s remote=%s", state.routeLabel(), r.RemoteAddr))
 	state.connMu.Lock()
 	old := state.conn
 	oldDone := state.pingDone
 	oldConnection := state.connection
+	oldOpenLog := state.openLog
 	state.conn = conn
 	state.connection = connection
 	state.pingDone = done
+	state.openLog = openLog
 	state.connMu.Unlock()
 	if old != nil {
+		oldOpenLog.write()
 		connectionLog("replace %s: a new connection from %s replaces the previous one, which is closed", state.routeLabel(), r.RemoteAddr)
 		// Say why before closing: the displaced client must not fight the new one
 		// by reconnecting (a plain close reads as a network loss, code 1006).
@@ -532,7 +537,6 @@ func (l *webSocketSharedListener) handleHTTP(rw http.ResponseWriter, r *http.Req
 
 	go state.readLoop(conn)
 	go state.pingLoop(conn, done)
-	connectionLog("open %s remote=%s", state.routeLabel(), r.RemoteAddr) // after the connection is installed and read: a diagnostic never delays the path it watches
 }
 
 func (s *webSocketRouteState) Send(msg circulation.Message) error {
@@ -631,6 +635,8 @@ func (s *webSocketRouteState) Close() error {
 	}
 	s.connMu.Lock()
 	connection := s.connection
+	s.openLog.write()
+	s.openLog = nil
 	if s.conn != nil {
 		_ = s.conn.Close()
 		s.conn = nil
@@ -659,7 +665,8 @@ func (s *webSocketRouteState) readLoop(conn *websocket.Conn) {
 	for {
 		_, b, err := conn.ReadMessage()
 		if err != nil {
-			s.dropConn(conn, "read_error: "+err.Error())
+			reason, normal := readCloseReason(err)
+			s.dropConnWith(conn, reason, normal)
 			return
 		}
 		var msg circulation.Message
@@ -693,11 +700,11 @@ func (s *webSocketRouteState) readLoop(conn *websocket.Conn) {
 			WrapperDelegation: delegation,
 		}
 		select {
-		case s.route.Ingress <- item:
+		case s.route.Ingress <- &item:
 		default:
 			// The channel is full. Do not close the connection at once: wait for a place, which holds the sender back through its own
 			// socket. Closing loses everything the connection has in flight, and a wrapper does not reconnect by itself.
-			if !s.waitForIngress(item) {
+			if !s.waitForIngress(&item) {
 				s.dropConn(conn, fmt.Sprintf("ingress_full: the ingress channel of the communication family had %d of %d places taken and stayed full for %s (highest seen on this route: %d)", fill, capacity, s.ingressWait(), high))
 				return
 			}
@@ -736,13 +743,23 @@ func (s *webSocketRouteState) pingLoop(conn *websocket.Conn, done <-chan struct{
 }
 
 func (s *webSocketRouteState) dropConn(conn *websocket.Conn, reason string) {
+	s.dropConnWith(conn, reason, false)
+}
+
+// dropConnWith closes conn; normal says its peer closed it, so a short connection leaves no line in the diagnostics.
+func (s *webSocketRouteState) dropConnWith(conn *websocket.Conn, reason string, normal bool) {
 	if s == nil || conn == nil {
 		return
 	}
 	s.connMu.Lock()
 	var connection WrapperConnection
 	if s.conn == conn {
-		connectionLog("close %s reason=%s", s.routeLabel(), reason)
+		openLog := s.openLog
+		s.openLog = nil
+		if !normal || !openLog.discard() {
+			openLog.write()
+			connectionLog("close %s reason=%s", s.routeLabel(), reason)
+		}
 		connection = s.connection
 		_ = s.conn.Close()
 		s.conn = nil

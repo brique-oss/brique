@@ -42,7 +42,7 @@ func (c *ContextLoop) answerPanic(in circulation.Intention) func(string) {
 	return func(text string) {
 		c.tracePanic(text)
 		if in.IntentionID != "" {
-			c.respondControlError(in, circulation.ValueCodeInternal, "internal error", nil)
+			c.respondControlError(in, circulation.ValueCodeInternal, "internal error", map[string]any{circulation.KeyReason: "handler_panic"})
 		}
 	}
 }

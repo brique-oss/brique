@@ -23,7 +23,7 @@ export type ViewItem =
   | { type: "control"; id: string; seq: number; action: string }
   | InputItem;
 
-/** A request for input (document/capacity_input_request.md): the question a pilot asked, and what became of it. Open until an answer or a closure carries its id. */
+/** A request for input (/root/agentic/input/document/capacity_input_request): the question a pilot asked, and what became of it. Open until an answer or a closure carries its id. */
 export type InputItem = {
   type: "input"; id: string; seq: number; question: string; kind: "text" | "choice" | "confirm"; choices: string[];
   status: "open" | "answered" | "closed"; answer?: string; closedReason?: string; expiresAt?: string;

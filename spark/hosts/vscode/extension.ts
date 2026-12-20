@@ -23,6 +23,12 @@ import { startSpark } from "../../core/SparkRuntime.js";
 import type { SparkRuntimeHandle } from "../../core/types.js";
 import { launchBrique } from "../../launchers/BriqueLauncher.js";
 import { clearTraceSegments } from "../../traceFiles.js";
+import {
+  assertOpenableWithOS,
+  clearEditorTraces,
+  contextDescriptor,
+  editorPath,
+} from "../electron/editorPaths.cjs";
 import { briqueBinaryName } from "../../util/briqueBinaryName.js";
 import { verifyEngineRuntime } from "../../util/localDiscovery.js";
 import { startVsCodeHost } from "./VsCodeHostRunner.js";
@@ -59,10 +65,9 @@ export function activate(extensionContext: vscode.ExtensionContext): void {
         typeof contextPath === "string" ? contextPath : await pickContextFile();
       if (!selectedContextPath) return;
       await launchContextUI(extensionContext, selectedContextPath);
-    }),
-    vscode.commands.registerCommand("brique.newInstance", async () => {
-      await createNewInstance(extensionContext);
     })
+    // No "New Instance" here (decision B, H-03): an instance is created by the Launcher's "Create instance",
+    // which also initializes its security, environments and registration.
   );
   void watchLauncherWorkspace(extensionContext, (request) =>
     openSparkContext(extensionContext, path.join(request.root, "context.json"), request), logSpark,
@@ -179,9 +184,11 @@ async function launchContextUI(
 
     const sparkRoot = extensionContext.extensionUri.fsPath;
     logSpark(`Launching context UI ${contextPath}`);
+    // H-06: a Context of the opened instance, in its declared tree (the Electron host's rule).
+    const selected = await contextDescriptor(await editorRoot(), contextPath);
 
     const handle = await launchSparkContextUI({
-      contextPath,
+      contextPath: selected,
       editorContextPath: editorRuntime.contextPath,
       editorRootContextId: editorRuntime.uiRuntime.rootContextId,
       runtimeDirectory: editorDiscovery,
@@ -200,48 +207,6 @@ async function launchContextUI(
   } catch (err) {
     logSpark(formatError(err));
     vscode.window.showErrorMessage(formatError(err));
-  }
-}
-
-async function createNewInstance(extensionContext: vscode.ExtensionContext): Promise<void> {
-  const uris = await vscode.window.showOpenDialog({
-    canSelectFiles: false,
-    canSelectFolders: true,
-    canSelectMany: false,
-    title: "Select a destination folder for the new Brique instance",
-  });
-
-  const destDir = uris?.[0]?.fsPath;
-  if (!destDir) return;
-
-  const fs = await import("node:fs/promises");
-  const templateDir = path.join(extensionContext.extensionUri.fsPath, "templates", "instance");
-
-  try {
-    await copyDirRecursive(fs, templateDir, destDir);
-    logSpark(`New instance created at ${destDir}`);
-    vscode.window.showInformationMessage(`New Brique instance created at ${destDir}`);
-  } catch (err) {
-    logSpark(formatError(err));
-    vscode.window.showErrorMessage(formatError(err));
-  }
-}
-
-async function copyDirRecursive(
-  fs: typeof import("node:fs/promises"),
-  src: string,
-  dest: string
-): Promise<void> {
-  await fs.mkdir(dest, { recursive: true });
-  const entries = await fs.readdir(src, { withFileTypes: true });
-  for (const entry of entries) {
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      await copyDirRecursive(fs, srcPath, destPath);
-    } else {
-      await fs.copyFile(srcPath, destPath);
-    }
   }
 }
 
@@ -292,10 +257,18 @@ async function handleEditorMessage(
   }
 }
 
+// The opened instance: every path the editor names must stay in it (H-06, same module as the Electron host).
+async function editorRoot(): Promise<string> {
+  if (!editorRuntime) throw new Error("No active Spark editor runtime.");
+  const fs = await import("node:fs/promises");
+  return fs.realpath(path.dirname(path.resolve(editorRuntime.contextPath)));
+}
+
 async function openLocalPath(input: OpenLocalPathMessage): Promise<void> {
   if (input.path.trim() === "") return;
 
-  const uri = vscode.Uri.file(input.path);
+  const file = await editorPath(await editorRoot(), input.path);
+  const uri = vscode.Uri.file(file.real);
   if (input.reveal) {
     await vscode.commands.executeCommand("revealInExplorer", uri);
     return;
@@ -436,7 +409,9 @@ function isOpenWithOSMessage(message: unknown): message is OpenWithOSMessage {
 
 async function openWithOS(input: OpenWithOSMessage): Promise<void> {
   if (input.path.trim() === "") return;
-  await vscode.env.openExternal(vscode.Uri.file(input.path));
+  const file = await editorPath(await editorRoot(), input.path);
+  assertOpenableWithOS(file);
+  await vscode.env.openExternal(vscode.Uri.file(file.real));
 }
 
 type StartFileDragMessage = {
@@ -455,10 +430,12 @@ function isStartFileDragMessage(message: unknown): message is StartFileDragMessa
 
 async function startFileDrag(input: StartFileDragMessage): Promise<void> {
   if (input.path.trim() === "") return;
+  const file = await editorPath(await editorRoot(), input.path);
+  if (!file.info.isFile()) throw new Error("Select a file to drag.");
   const { webContents } = await import("electron");
   webContents.getFocusedWebContents()?.startDrag({
-    file: input.path,
-    icon: input.path,
+    file: file.real,
+    icon: file.real,
   });
 }
 
@@ -482,49 +459,9 @@ function isClearTraceFilesMessage(message: unknown): message is ClearTraceFilesM
 }
 
 async function clearTraceFiles(input: ClearTraceFilesMessage): Promise<{ contextDirs: string[]; deletedCount: number }> {
-  if (!editorRuntime) throw new Error("No active Spark editor runtime.");
-  const fs = await import("node:fs/promises");
-  const rootDir = path.dirname(path.resolve(editorRuntime.contextPath));
-  const contextDirs = await expandContextDirs(fs, input.contextDirs, input.recursive === true);
-
-  let deletedCount = 0;
-  for (const rawDir of contextDirs) {
-    const contextDir = path.resolve(rawDir);
-    const relative = path.relative(rootDir, contextDir);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) {
-      throw new Error(`Trace directory is outside the opened context: ${contextDir}`);
-    }
-    const traceDir = path.join(contextDir, "trace");
-    deletedCount += await clearTraceSegments(traceDir, fs, path);
-  }
-  return { contextDirs, deletedCount };
-}
-
-async function expandContextDirs(
-  fs: typeof import("node:fs/promises"),
-  roots: string[],
-  recursive: boolean,
-): Promise<string[]> {
-  if (!recursive) return roots;
-  const result: string[] = [];
-  const visited = new Set<string>();
-  const pending = [...roots];
-  while (pending.length > 0) {
-    const contextDir = path.resolve(pending.shift()!);
-    if (visited.has(contextDir)) continue;
-    visited.add(contextDir);
-    result.push(contextDir);
-    const descriptor = JSON.parse(await fs.readFile(path.join(contextDir, "context.json"), "utf-8")) as {
-      brique?: { children_list?: unknown };
-    };
-    if (!Array.isArray(descriptor.brique?.children_list)) continue;
-    for (const child of descriptor.brique.children_list) {
-      if (typeof child === "string" && child !== "" && child !== "." && child !== ".." && !child.includes("/") && !child.includes("\\")) {
-        pending.push(path.join(contextDir, child));
-      }
-    }
-  }
-  return result;
+  // H-06: the Electron host's checks — Contexts of the declared tree, a real trace directory, regular segments only.
+  return clearEditorTraces(await editorRoot(), { contextDirs: input.contextDirs, recursive: input.recursive },
+    clearTraceSegments as never);
 }
 
 function formatError(err: unknown): string {

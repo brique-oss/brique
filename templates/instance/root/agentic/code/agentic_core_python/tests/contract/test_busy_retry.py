@@ -88,15 +88,15 @@ class CallsLeaveTheRetryToTheLibrary(unittest.IsolatedAsyncioTestCase):
         self.assertNotIsInstance(from_engine_error(lost["error"]), BusyError)
         port, _ = port_with([lost])
         with self.assertRaises(EngineError) as caught:
-            await port._call("/root/agentic", "mailbox.send", "user", {}, None)
+            await port._call("/root/agentic/mailbox", "mailbox.send", "user", {}, None)
         self.assertEqual((caught.exception.code, caught.exception.reason), ("unavailable", "connection_lost"))
 
     async def test_the_whole_response_is_returned_not_raised_when_it_stays_busy(self):
         port, _ = port_with([BUSY])
-        response = await port.call_capacity_response("/root/agentic/pilot.infer", {})
+        response = await port.call_capacity_response("/root/agentic/cognition/pilot.infer", {})
         self.assertEqual(response["error"]["details"]["reason"], "busy")      # the caller of this form reads the Response
         self.assertNotIn("busy_attempts", port.runtime.outbound.calls[0])
-        await port.call_capacity_response("/root/agentic/pilot.infer", {}, busy_attempts=3)
+        await port.call_capacity_response("/root/agentic/cognition/pilot.infer", {}, busy_attempts=3)
         self.assertEqual(port.runtime.outbound.calls[1]["busy_attempts"], 3)
 
 
@@ -110,7 +110,7 @@ class WakesAreNotLost(unittest.IsolatedAsyncioTestCase):
 
         async def on_refused(error):
             refused.append(error)
-        await port.wake("/root/agentic/pilot.activate", {"continuity_id": "c1", "wake": True}, on_refused=on_refused)
+        await port.wake("/root/agentic/runtime/pilot.activate", {"continuity_id": "c1", "wake": True}, on_refused=on_refused)
         await self.drain()
         self.assertEqual(refused, [])
         self.assertEqual(len(port.runtime.outbound.calls), 1)
@@ -124,7 +124,7 @@ class WakesAreNotLost(unittest.IsolatedAsyncioTestCase):
 
         async def on_refused(error):
             refused.append(error)
-        await port.wake("/root/agentic/pilot.activate", {"continuity_id": "c1", "wake": True}, on_refused=on_refused)
+        await port.wake("/root/agentic/runtime/pilot.activate", {"continuity_id": "c1", "wake": True}, on_refused=on_refused)
         await self.drain()
         self.assertEqual(len(refused), 1)
         self.assertEqual(refused[0]["details"]["reason"], "busy")
@@ -135,7 +135,7 @@ class WakesAreNotLost(unittest.IsolatedAsyncioTestCase):
 
         async def on_refused(error):
             refused.append(error)
-        await port.wake("/root/agentic/pilot.activate", {"continuity_id": "c1"}, on_refused=on_refused)
+        await port.wake("/root/agentic/runtime/pilot.activate", {"continuity_id": "c1"}, on_refused=on_refused)
         await self.drain()
         self.assertEqual(len(refused), 1)
         self.assertEqual(refused[0]["details"], {"reason": "timeout", "outcome": "unknown"})
@@ -151,7 +151,7 @@ class WakesAreNotLost(unittest.IsolatedAsyncioTestCase):
         runtime = Runtime([])
         runtime.outbound = Slow([])
         port = BriquePort(runtime, "test")
-        await asyncio.wait_for(port.wake("/root/agentic/pilot.activate", {"continuity_id": "c1"}), 1)   # does not wait for the run
+        await asyncio.wait_for(port.wake("/root/agentic/runtime/pilot.activate", {"continuity_id": "c1"}), 1)   # does not wait for the run
         self.assertEqual(len(port_module._WAKES), 1)
         gate.set()
         await self.drain()
@@ -167,8 +167,8 @@ class AWakeDoesNotCarryTheDelegationOfTheRequestThatCausedIt(unittest.IsolatedAs
         port, _ = port_with([OK, OK])
         token = current_delegation.set("HANDLE-OF-THE-REQUEST")
         try:
-            await port.call_capacity_response("/root/agentic/mailbox.read", {"continuity_id": "c1"})     # work done DURING the request: on behalf of the caller
-            await port.wake("/root/agentic/pilot.activate", {"continuity_id": "c1", "wake": True})
+            await port.call_capacity_response("/root/agentic/mailbox/mailbox.read", {"continuity_id": "c1"})     # work done DURING the request: on behalf of the caller
+            await port.wake("/root/agentic/runtime/pilot.activate", {"continuity_id": "c1", "wake": True})
             await asyncio.gather(*list(port_module._WAKES))
             self.assertEqual(current_delegation.get(), "HANDLE-OF-THE-REQUEST")                         # the request itself is untouched by the wake
         finally:

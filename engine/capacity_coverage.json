@@ -1,0 +1,281 @@
+{
+  "description": "Coverage of the engine capacity contracts (engine/README.md, Engine capacity contract). Each capacity names its contract test file; a clause is proven by a test that declares it (//brique:covers <capacity> | <clause prefix>), or is listed here as an accepted gap with its reason, or as a gap still to close. TestEngineCapacityContractsAreCovered keeps it true.",
+  "common": {
+    "contract_test": "",
+    "accepted_gaps": {},
+    "gaps": {}
+  },
+  "capacities": {
+    "context.restart": {
+      "contract_test": "context/contract_context_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "context.start": {
+      "contract_test": "context/contract_context_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "context.stop": {
+      "contract_test": "context/contract_context_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "edit.create": {
+      "contract_test": "reflexive/contract_edit_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "edit.delete": {
+      "contract_test": "reflexive/contract_edit_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "edit.duplicate": {
+      "contract_test": "reflexive/contract_edit_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "edit.get_element_template": {
+      "contract_test": "reflexive/contract_edit_test.go",
+      "accepted_gaps": {
+        "code configuration, reason template_load_failed: the embedded template cannot be loaded or parsed.": "The templates are embedded in the binary (engine/template, go:embed) and cannot be replaced at run time; TestEditGetElementTemplateContract loads and parses every supported template, so this answer only follows a build defect."
+      },
+      "gaps": {}
+    },
+    "edit.patch_meaning": {
+      "contract_test": "reflexive/contract_edit_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "intention.export": {
+      "contract_test": "communication/contract_intention_file_test.go",
+      "accepted_gaps": {
+        "reason=file_action_forbidden": "Reachable only through the browser bridge with an admitted local.ui principal; no engine harness builds that caller yet. To cover when the bridge contract harness exists (TODO-AFTER-STABILIZATION).",
+        "reason=signed_external_signing_failed or intention_file_encryption_failed": "Defence in depth: needs a failing signer backend or an unusable recipient key, which the runtime refuses to install."
+      },
+      "gaps": {}
+    },
+    "intention.import": {
+      "contract_test": "communication/contract_intention_file_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.append": {
+      "contract_test": "matter/contract_matter_append_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.clone": {
+      "contract_test": "matter/contract_matter_lifecycle_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.create": {
+      "contract_test": "matter/contract_matter_lifecycle_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.delete": {
+      "contract_test": "matter/contract_matter_lifecycle_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.derive": {
+      "contract_test": "matter/contract_matter_lifecycle_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.exists": {
+      "contract_test": "matter/contract_matter_introspection_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.read": {
+      "contract_test": "matter/contract_matter_read_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.read_batch": {
+      "contract_test": "matter/contract_matter_introspection_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.stat": {
+      "contract_test": "matter/contract_matter_introspection_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.subscribe": {
+      "contract_test": "matter/contract_matter_subscription_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.subscription.ack": {
+      "contract_test": "matter/contract_matter_subscription_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.truncate": {
+      "contract_test": "matter/contract_matter_truncate_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.unsubscribe": {
+      "contract_test": "matter/contract_matter_subscription_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "matter.write": {
+      "contract_test": "matter/contract_matter_write_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "meaning.query": {
+      "contract_test": "reflexive/contract_meaning_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "meaning.rebuild": {
+      "contract_test": "reflexive/contract_meaning_test.go",
+      "accepted_gaps": {
+        "code configuration, reason schema_create_failed or vocab_schema_failed: the projection schema cannot be created.": "The schema is fixed DDL compiled into the engine and is applied to a fresh staged database: it fails only on an engine defect or a SQLite driver failure that cannot be provoked from a test without replacing the driver. Every successful rebuild test exercises it."
+      },
+      "gaps": {}
+    },
+    "meaning.update": {
+      "contract_test": "reflexive/contract_meaning_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "read.capacity": {
+      "contract_test": "reflexive/contract_read_capacity_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "read.document": {
+      "contract_test": "reflexive/contract_read_document_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "read.meaning": {
+      "contract_test": "reflexive/contract_read_meaning_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "read.state": {
+      "contract_test": "reflexive/contract_read_state_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "read.structure": {
+      "contract_test": "reflexive/contract_read_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.clone": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.create": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.delete": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.derive": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.patch": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "structure.read": {
+      "contract_test": "matter/contract_structure_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "trace.inspect": {
+      "contract_test": "reflexive/contract_trace_inspect_test.go",
+      "accepted_gaps": {
+        "code unavailable, reason trace_folder_missing": "Defence in depth: a running ReflexiveLoop always has its Context directory; the branch is unreachable through a Context."
+      },
+      "gaps": {}
+    },
+    "trace.user": {
+      "contract_test": "trace/contract_trace_user_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "ui.list": {
+      "contract_test": "reflexive/contract_ui_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "ui.open": {
+      "contract_test": "reflexive/contract_ui_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "vocabulary.delete": {
+      "contract_test": "reflexive/contract_vocabulary_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "vocabulary.get": {
+      "contract_test": "reflexive/contract_vocabulary_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "vocabulary.patch": {
+      "contract_test": "reflexive/contract_vocabulary_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "vocabulary.query": {
+      "contract_test": "reflexive/contract_vocabulary_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "wrapper.restart": {
+      "contract_test": "execution/contract_wrapper_control_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "wrapper.start": {
+      "contract_test": "execution/contract_wrapper_control_test.go",
+      "accepted_gaps": {
+        "Readiness requires the wrapper process to connect back": "Configuration guidance: the engine does not cross-check the three declarations; their observable effect (no wrapper_ready, ending as wrapper_readiness_timeout) is covered by the timeout clause."
+      },
+      "gaps": {}
+    },
+    "wrapper.stop": {
+      "contract_test": "execution/contract_wrapper_control_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "wrapper_failed": {
+      "contract_test": "execution/contract_wrapper_signals_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "wrapper_ready": {
+      "contract_test": "execution/contract_wrapper_signals_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    },
+    "wrapper_stop": {
+      "contract_test": "execution/contract_wrapper_signals_test.go",
+      "accepted_gaps": {},
+      "gaps": {}
+    }
+  }
+}

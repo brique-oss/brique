@@ -1,0 +1,16 @@
+{
+  "brique": {
+    "kind": "document",
+    "file": "document/capacity_validation.md"
+  },
+  "objective": {
+    "name": "capacity_validation",
+    "description": "How to write, execute, and interpret contractual Capacity tests."
+  },
+  "functional": {
+    "content_kind": "markdown",
+    "source_kind": "local",
+    "mime_type": "text/markdown"
+  },
+  "subjective": {}
+}

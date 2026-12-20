@@ -25,8 +25,10 @@ import (
 	"brique_engine/engine/circulation"
 )
 
+// The default and the bound of limit are those the descriptor capacity/meaning.query.json states.
 const (
-	maxMeaningQueryLimit = 1000
+	defaultMeaningQueryLimit = 50
+	maxMeaningQueryLimit     = 1000
 	// SQLite stores projected numbers as binary64. Keep integers within its safe range.
 	maxMeaningNumber = float64(1<<53 - 1)
 )
@@ -127,7 +129,7 @@ func (l *ReflexiveLoop) capSQLiteMeaningQuery(msg circulation.Message) {
 		}
 	}
 
-	limit, offset := 50, 0
+	limit, offset := defaultMeaningQueryLimit, 0
 	if value, ok := anyToInt(params[circulation.KeyLimit]); ok && value > 0 {
 		limit = min(value, maxMeaningQueryLimit)
 	}

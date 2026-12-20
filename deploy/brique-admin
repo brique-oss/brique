@@ -134,13 +134,19 @@ security() {
 
 # The deployment identity procedure (engine/README.md, "Rotating the signing key of a deployed instance"): the
 # instance is stopped, the prepared key activated offline, its identifier recorded as the pin of deployment.json,
-# and the instance started again if it was running.
+# and the instance started again if it was running. A procedure stopped after the key was installed (review A1-02)
+# is resumed by running it again: the latest generation already signs with the key, so only the pin is left to record.
 identity_activate() (
     require_no_transition
     snapshot_selection
     cold_stop
     status=0
     security --offline key activate "$1" || status=$?
+    if [ "$status" -ne 0 ] &&
+        security --offline key status 2>/dev/null | grep -Fq "\"installed_key\":{\"id\":\"$1\""; then
+        printf 'The key %s is already installed; recording it in deployment.json.\n' "$1" >&2
+        status=0
+    fi
     if [ "$status" -eq 0 ]; then
         host_launcher set-fingerprint "$BRIQUE_DEPLOY_DIR/deployment.json" "$1" || status=$?
     fi
@@ -153,6 +159,16 @@ identity_activate() (
     return "$status"
 )
 
+# lock_admin takes the administration lock of the deployment (file descriptor 9), waiting at most
+# BRIQUE_ADMIN_LOCK_WAIT seconds (20 by default, below the Launcher's 35-second ssh budget), so that an operation
+# never runs after the one who asked for it gave up.
+lock_admin() {
+    if ! flock -x -w "${BRIQUE_ADMIN_LOCK_WAIT:-20}" 9; then
+        printf '%s\n' 'Another administration operation on this deployment is in progress; try again when it finishes.' >&2
+        exit 75
+    fi
+}
+
 load_installed_image
 case "${1:-}" in
     start|stop|restart)
@@ -160,7 +176,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             if [ "$1" != stop ]; then require_no_transition; fi
             lifecycle "$1"
         ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
@@ -170,7 +186,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             security "$@"
         ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
         ;;
@@ -179,7 +195,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             identity_activate "$3"
         ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
         ;;
@@ -202,7 +218,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             require_no_transition
             control "$@"
         ) 9>>"$BRIQUE_DEPLOY_DIR/admin.lock"
@@ -217,7 +233,7 @@ case "${1:-}" in
         [ "$#" -eq 2 ] || usage
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             case "$2" in
                 create) backup_create ;;
                 checkpoint) host_launcher backup checkpoint "$BRIQUE_DEPLOY_DIR" ;;
@@ -229,7 +245,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             case "${2:-}" in
                 status) [ "$#" -eq 2 ] || usage; host_launcher runtime status "$BRIQUE_DEPLOY_DIR" ;;
                 recover)
@@ -249,7 +265,7 @@ case "${1:-}" in
         : "${BRIQUE_DEPLOY_DIR:?Set BRIQUE_DEPLOY_DIR to the deployment directory}"
         check_directory "$BRIQUE_DEPLOY_DIR"
         (
-            flock -x 9
+            lock_admin
             load_installed_image
             case "${2:-}" in
                 status) [ "$#" -eq 2 ] || usage; git_role status ;;

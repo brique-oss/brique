@@ -19,14 +19,14 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*", "https://*/*"],
       "js": ["page-bridge.js"],
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
     },
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*", "https://*/*"],
       "js": ["content-relay.js"],
       "run_at": "document_start",
       "all_frames": true,

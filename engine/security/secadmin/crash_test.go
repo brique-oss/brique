@@ -86,14 +86,14 @@ func TestCrashCampaignGenerationInstall(t *testing.T) {
 			t.Fatalf("round %d: revision %d was acknowledged, the head is %d", round, acknowledged, len(generations))
 		}
 		for index, generation := range generations {
-			if generation.Revision != uint64(index+1) {
-				t.Fatalf("round %d: generation %d has revision %d: the chain has a hole", round, index+1, generation.Revision)
+			if index > 0 && generation.Revision != generations[index-1].Revision+1 {
+				t.Fatalf("round %d: generation %s follows revision %d: the chain has a hole", round, generation.Name, generations[index-1].Revision)
 			}
 		}
 		if findings := d.Doctor(""); hasError(findings) {
 			t.Fatalf("round %d: doctor reports an error after a crash: %v", round, findings)
 		}
-		// The engine adopts every generation in order, one per reload: no partial
+		// The engine adopts every generation in order: no partial
 		// generation was ever visible, and the chain it follows is the one on disk.
 		// A fresh engine each round, as after a restart: it recovers the generation it
 		// had durably activated and follows the chain from there.

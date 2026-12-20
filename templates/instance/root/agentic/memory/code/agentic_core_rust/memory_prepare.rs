@@ -52,8 +52,14 @@ fn bounded(vocabulary: &Map<String, Value>, limit: i64) -> (Value, bool) {
     (Value::Object(kept), true)
 }
 
+// <brique:import name="/root/agentic/prompt/memory_memorize" signature="matter" resolution="engine_external">
+// <brique:import name="/root/vocabulary.query" signature="capacity" resolution="engine_external">
+
+// <brique:capacity name="memory.prepare">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #situation --------------------------------------------------------------------------------------------------
+    // <brique:section id="#situation">
     let context = params.get("context").cloned().unwrap_or(Value::Null);
     if !memory::valid_context(Some(&context)) {
         return Err(invalid("context is required: the absolute canonical path of the Context where the memory takes its meaning", Map::new()));
@@ -66,6 +72,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     let vocabulary_bytes = py::or(params.get("vocabulary_bytes"), json!(DEFAULT_VOCABULARY_BYTES));
     let mut unavailable: Vec<Value> = Vec::new();
     // --- #perceive, #disposition, #schemas, #vocabulary: all four are asked, whatever the others answer -----------------
+    // <brique:section id="#perceive">
     let perceived = match port.call(memory::PERCEIVE, &json!({"contexts": [context], "elements": elements, "limit": limit})) {
         Ok(p) => Value::Object(p),
         Err(f) if f.is_agentic() => {
@@ -74,10 +81,12 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
         Err(f) => return Err(f),
     };
+    // <brique:section id="#disposition">
     let prompt = match port.matter_read_text(PROMPT_CONTEXT, PROMPT) {
         Err(f) if f.is("NotFound") => Err(not_found("the disposition of memorisation is missing (Matter memory_memorize of /root/agentic/prompt)", Map::new())),
         other => other,
     };
+    // <brique:section id="#schemas">
     let schemas = (|| -> Res<(Value, Value)> {
         let input: Vec<Value> = SCHEMAS.iter().map(|n| json!({"element_kind": "schema", "element_name": n, "sections": ["functional"]})).collect();
         let out = port.call_capacity(&format!("{}/read.meaning", memory::CONTEXT), &json!({"input": input}), "reflexive", None)?;
@@ -93,6 +102,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
         Ok((gabarit("memory_candidate"), Value::Object(referenced)))
     })();
+    // <brique:section id="#vocabulary">
     let vocabulary = match port.call_capacity("/root/vocabulary.query", &json!({"axis": "objective", "path": "memory.meaning"}), "reflexive", None) {
         Err(f) if f.is("NotFound") => Ok((json!({}), false)), // no memory has a meaning yet: the normal first memorisation
         Err(f) if f.is_agentic() => {
@@ -106,9 +116,11 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     let (schema, referenced) = schemas?;
     let (vocab, vocab_cut) = vocabulary?;
     // --- #assemble ------------------------------------------------------------------------------------------------------
+    // <brique:section id="#assemble">
     unavailable.extend(py::list(perceived.get("unavailable")));
     Ok(obj(json!({"context": context, "elements": elements, "prompt": prompt, "schema": schema, "referenced_schemas": referenced,
         "vocabulary": vocab, "vocabulary_truncated": vocab_cut, "memories": py::or(perceived.get("memories"), json!([])),
         "truncated": py::truthy(perceived.get("truncated")), "unavailable": unavailable,
         "memorize": {"ref": memory::MEMORIZE, "target_type": "user"}})))
 }
+// </brique:capacity>

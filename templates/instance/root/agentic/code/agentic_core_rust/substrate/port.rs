@@ -4,8 +4,7 @@
  */
 
 //! What a capacity asks of the engine (substrate/port.py BriquePort): the Matter operations, the Structure of the continuities, the
-//! calls to capacities and the wakes. The capacities see only this trait: the wrapper serves it with outbound intentions (`real.rs`),
-//! the conformance replay with the answers the Python implementation recorded.
+//! calls to capacities and the wakes. The wrapper serves this trait through outbound intentions (`real.rs`).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -50,6 +49,11 @@ pub type OnRefused = Box<dyn FnOnce(Value) + Send>;
 pub type SharedPort = Arc<dyn Port>;
 
 pub trait Port: Send + Sync {
+    /// The engine-delivered origin of the current call.
+    fn called_by(&self, _context: &str, _capacity: &str) -> bool {
+        false
+    }
+
     /// The capacity being served.
     fn from_cap(&self) -> String;
     /// The same access for another capacity of this wrapper (BriquePort(runtime, cap)).
@@ -114,10 +118,8 @@ pub trait Port: Send + Sync {
         false
     }
 
-    /// Run `job` beside the capacity (a thread of its own): an awaited invocation of pilot.activate. `first` is the first call the job
-    /// makes (method, arguments), for the replay of the corpus, which runs the job where the recorded run made that call.
-    fn spawn(&self, first: (&str, Value), job: Box<dyn FnOnce() + Send>) {
-        let _ = first;
+    /// Run `job` beside the capacity: an awaited invocation of pilot.activate.
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
         std::thread::spawn(job);
     }
 
@@ -142,9 +144,9 @@ pub fn split_capacity_ref(reference: &str) -> Res<(String, String)> {
 /// The attempts of a wake refused "busy": of the order of 35 s, a waiting request costs one thread.
 pub fn wake_attempts() -> i64 {
     static ATTEMPTS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    super::settings::tuned_int("port.WAKE_ATTEMPTS", *ATTEMPTS.get_or_init(|| {
+    *ATTEMPTS.get_or_init(|| {
         super::settings::int("WAKE_ATTEMPTS", 40, 1, "attempts in all of a wake refused \"busy\": of the order of 35 s, a waiting request costs one task")
-    }))
+    })
 }
 
 /// The inactivity budget of a call (renewed by every `running` of the callee).

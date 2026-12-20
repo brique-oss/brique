@@ -82,6 +82,9 @@ func startTarget(t *testing.T, target served, outbound BriqueOutbound, opts SDKO
 		ts.Config.Handler = NewSDKServer(addr, outbound, opts).Handler()
 	} else {
 		srv := NewMCPServer(addr, NewMCPHandler(outbound))
+		if opts.OptionalTokens {
+			srv.tokens = opts.Tokens
+		}
 		ts.Config.Handler = srv.Handler()
 	}
 	ts.Start()
@@ -387,6 +390,45 @@ func TestServerConfigurationIsChecked(t *testing.T) {
 			}
 			if _, err := serverConfigFromEnv(); err == nil {
 				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+// The local profiles (BRIQUE_MCP_AUTH=optional) stay open while the operator keeps no token list; once a token is
+// added every request of both servers needs one, and removing the list opens them again.
+func TestOptionalTokensCloseTheLocalServersOnlyOnceAListExists(t *testing.T) {
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			store := t.TempDir()
+			ts := startTarget(t, target, &compatOutbound{}, SDKOptions{Tokens: newTokenStore(store), TokenRate: 100, OptionalTokens: true})
+			try := func(client *http.Client) error {
+				session, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}}).
+					Connect(context.Background(), target.transport(ts.URL, client), nil)
+				if err == nil {
+					_, err = session.ListTools(context.Background(), nil)
+					session.Close()
+				}
+				return err
+			}
+			if err := try(nil); err != nil {
+				t.Fatalf("without a token list the server is closed: %v", err)
+			}
+			token := addToken(t, store, "laptop")
+			if err := try(nil); err == nil {
+				t.Fatal("with a token list a client without token got in")
+			}
+			if err := try(withToken("bmcp_nope")); err == nil {
+				t.Fatal("an unknown token got in")
+			}
+			if err := try(withToken(token)); err != nil {
+				t.Fatalf("a listed token was refused: %v", err)
+			}
+			if err := os.Remove(filepath.Join(store, tokensFile)); err != nil {
+				t.Fatal(err)
+			}
+			if err := try(nil); err != nil {
+				t.Fatalf("removing the list did not open the server again: %v", err)
 			}
 		})
 	}

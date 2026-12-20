@@ -64,7 +64,7 @@ class InvocationTests(unittest.IsolatedAsyncioTestCase):
         registry = SimpleNamespace(
             resolve_capacity=lambda _context, _name: CapacityBinding("", "cap", decorated_adapter)
         )
-        runtime = SimpleNamespace(registry=registry, transit=SimpleNamespace(emit_returns=False))
+        runtime = SimpleNamespace(registry=registry, transit=SimpleNamespace())
         result = await CapacityExecutor(runtime).execute_capacity("", "cap", {"params": {}})
         self.assertEqual(result, {"done": True})
 
@@ -82,7 +82,7 @@ class InvocationTests(unittest.IsolatedAsyncioTestCase):
 
         binding = CapacityBinding("", "cap", capacity, serial=mark_serial)
         registry = SimpleNamespace(resolve_capacity=lambda _context, _name: binding)
-        runtime = SimpleNamespace(registry=registry, transit=SimpleNamespace(emit_returns=False))
+        runtime = SimpleNamespace(registry=registry, transit=SimpleNamespace())
         executor = CapacityExecutor(runtime)
         await asyncio.gather(
             executor.execute_direct("", "cap", {}),

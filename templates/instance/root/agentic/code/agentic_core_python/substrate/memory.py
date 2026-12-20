@@ -11,11 +11,11 @@ import asyncio
 
 import hashlib
 import json
-import os
 import posixpath
 import re
-import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from wrapper.files import write_json_atomic as write_atomically
 
 from .errors import InvalidRequest
 
@@ -127,13 +127,20 @@ def _check_semantic(value: Any, path: str) -> None:
 
 def check_candidate(candidate: Any) -> Dict[str, Any]:
     """The candidate, validated against memory_candidate (sections #validate of memory.memorize). Structural only: never a proof of truth."""
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#structure">
     if not isinstance(candidate, dict):
         raise InvalidRequest("candidate is required: a memory_candidate object")
     missing = [k for k in ("id", "context", "evocation", "description", "experience", "semantic") if k not in candidate]
     if missing:
         raise InvalidRequest("candidate is missing " + ", ".join(missing), details={"missing": missing})
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#identity">
     if not valid_name(candidate["id"]):
         raise InvalidRequest("candidate.id is not a valid Brique name: lowercase letters, digits, '.', '_' and '-'", details={"id": candidate["id"]})
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#context">
+    # The Context is resolved by edit.create in the Capacity.
     if not valid_context(candidate["context"]):
         raise InvalidRequest("candidate.context must be an absolute canonical Context path (/root/...)", details={"context": candidate["context"]})
     for depth in DEPTHS:
@@ -141,15 +148,21 @@ def check_candidate(candidate: Any) -> Dict[str, Any]:
             raise InvalidRequest(f"candidate.{depth} must be a non-empty string")
     if "\n" in candidate["evocation"] or len(candidate["evocation"]) > 400:
         raise InvalidRequest("candidate.evocation is one short line (at most 400 characters)")
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#associations">
     associations = candidate.get("associations") or []
     if not isinstance(associations, list):
         raise InvalidRequest("candidate.associations must be a list of element_ref")
     refs = [check_ref(a, ASSOCIATION_KINDS, "an association") for a in associations]
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#semantic">
     if not isinstance(candidate["semantic"], dict):
         raise InvalidRequest("candidate.semantic must be an object of nested meanings")
     _check_semantic(candidate["semantic"], "semantic")
     checked = {"id": candidate["id"], "context": candidate["context"], "evocation": candidate["evocation"].strip(),
                "description": candidate["description"], "experience": candidate["experience"], "associations": refs, "semantic": candidate["semantic"]}
+    # /root/agentic/memory/memory.candidate.validate
+    # <brique:section id="#relations">
     relations = check_relations(candidate.get("relations"), candidate["context"], candidate["id"])
     if relations:                                     # absent when empty: a memory without relations keeps its fingerprint and descriptor
         checked["relations"] = relations
@@ -229,24 +242,6 @@ def read_file(path: str) -> str:
     """The text of a substance file (FileNotFoundError when it is missing)."""
     with open(path, encoding="utf-8") as handle:
         return handle.read()
-
-
-def write_atomically(path: str, value: Dict[str, Any]) -> None:
-    """Replace the file at once: a reader sees the previous content or the new one, never a part."""
-    directory = os.path.dirname(path)
-    fd, temporary = tempfile.mkstemp(prefix=".memory-", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, ensure_ascii=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
 
 
 def memory_branch(descriptor_: Any) -> Optional[Dict[str, Any]]:

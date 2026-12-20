@@ -13,6 +13,8 @@
     {"name": "BRIQUE_CAS_ATTEMPTS", "default": 12, "minimum": 1, "unit": "attempts", "policy": "tolerant", "what": "Attempts of a read-recompute-write that keeps losing the race on the revision."},
     {"name": "BRIQUE_CAS_PAUSE_BASE_MS", "default": 2, "minimum": 0, "unit": "ms", "policy": "tolerant", "what": "After a lost race, a pause of random length up to this, doubled at each attempt."},
     {"name": "BRIQUE_CAS_PAUSE_CAP_MS", "default": 50, "minimum": 0, "unit": "ms", "policy": "tolerant", "what": "Ceiling of the pause after a lost race: writers that lost the same round do not come back together."},
-    {"name": "BRIQUE_HEARTBEAT_MS", "default": 10000, "minimum": 50, "unit": "ms", "policy": "tolerant", "what": "Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it)."}
+    {"name": "BRIQUE_HEARTBEAT_MS", "default": 3000, "minimum": 50, "unit": "ms", "policy": "tolerant", "what": "Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it)."},
+    {"name": "BRIQUE_CALL_SILENCE_MS", "default": 10000, "minimum": 50, "unit": "ms", "policy": "tolerant", "what": "Silence (no answer and no `running`) after which an awaited outbound call is given up as a timeout."},
+    {"name": "BRIQUE_MAX_DURATION_MS", "default": 120000, "minimum": 1000, "unit": "ms", "policy": "tolerant", "what": "Longest run of a capacity that declares no `brique.max_duration_s`; past it the caller is answered `timeout`."}
   ]
 }

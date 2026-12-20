@@ -222,6 +222,13 @@ func splitDSLRef(path string) (string, string) {
 	return path, ""
 }
 
+// dslMissingPathError is a path that leads to nothing: a key that is absent, or a
+// segment under a null value. A `switch` on such a path takes no branch instead of
+// failing; the type says so, not the words of the message.
+type dslMissingPathError struct{ text string }
+
+func (e dslMissingPathError) Error() string { return e.text }
+
 func readDSLPath(base any, path string) (any, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -239,7 +246,7 @@ func readDSLPath(base any, path string) (any, error) {
 		case map[string]any:
 			next, ok := node[seg]
 			if !ok {
-				return nil, fmt.Errorf("path %q missing segment %q", path, seg)
+				return nil, dslMissingPathError{fmt.Sprintf("path %q missing segment %q", path, seg)}
 			}
 			cur = next
 		case []any:
@@ -248,6 +255,8 @@ func readDSLPath(base any, path string) (any, error) {
 				return nil, fmt.Errorf("path %q invalid array index %q", path, seg)
 			}
 			cur = node[idx]
+		case nil:
+			return nil, dslMissingPathError{fmt.Sprintf("path %q cannot descend into %T", path, cur)}
 		default:
 			return nil, fmt.Errorf("path %q cannot descend into %T", path, cur)
 		}

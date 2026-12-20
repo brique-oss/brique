@@ -45,7 +45,7 @@ const TERMS = {
   audience: ["Remote instance name", "The instance ID of the remote world. Signed messages name it as their audience, so a message meant for one instance is refused by any other."],
   source: ["Source and active policy", "Changes are written to the policy source first. Review & apply signs exactly the reviewed source as a new policy generation; the engine adopts it when it reloads."],
   protected: ["Protected capacity", "A capacity that a caller without an explicit right cannot run, even a local one. /root/mcp/client/** is protected at creation."],
-  secret: ["Secret", "A value BriqueSec stores encrypted and gives only to the wrappers authorized for it. It is never shown again."],
+  secret: ["Secret", "A value BriqueSec keeps in the machine's protected directory (readable by your account only, outside the instance) and gives only to the wrappers authorized for it. It is never shown again."],
   wrapperFile: ["Wrapper private file", "A file installed in the private directory of one wrapper, readable only by it."],
   signing: ["Message signing key", "The Ed25519 key this instance signs its messages with. Peers register its public key; the private key never leaves the machine."],
   authority: ["Policy authority key", "The key that signs the policies of this instance. Present on this machine for a local instance; held offline for a strictly managed one."],
@@ -77,6 +77,7 @@ const REFERENCE = {
     ]],
     ["Top bar", [
       ["Stop supervisor", "Stops the background process and every instance it started. Shown only while it runs."],
+      ["Start supervisor", "In the desktop application, starts the background process again once it is stopped or unavailable, with the instances set to start with it."],
       ["Help", "Opens or closes this panel. Esc closes it."],
       ["Settings", "Connection diagnosis and appearance."],
     ]],
@@ -95,6 +96,7 @@ const REFERENCE = {
     ["Engine", [
       ["State", "stopped, starting, ready or failed. Under it: who started the engine, or the last error."],
       ["Start automatically", "Starts this instance whenever the Launcher starts."],
+      ["Runtime update", "The instance runs from another runtime than the one this Launcher carries, usually an older build kept from an earlier Launcher. Update runtime moves it to this Launcher's runtime; a running instance is stopped and started again. Its root, configuration and publication stay."],
     ]],
     ["Web publication", [
       ["Up to date", "The published Web UI matches the interfaces of the instance."],
@@ -144,10 +146,11 @@ const REFERENCE = {
       ["Configure connection", "Adds a connection to a provider that has none, prefilled from the catalog."],
       ["Connection summary", "Protocol and base URL; unfold it to edit them."],
       ["API protocol", "How requests are written: Anthropic Messages, OpenAI Responses, or OpenAI-compatible Chat for most other providers."],
-      ["Base URL", "Where the API answers, for example https://api.example.com/v1. A stored key is bound to this exact URL: changing it needs the key again."],
+      ["Base URL", "The API prefix, including its version path when required, for example https://api.anthropic.com/v1. A stored key is bound to this exact URL: changing it needs the key again."],
+      ["Inference endpoint", "The final URL for inference, calculated by appending the protocol path to the Base URL. Compare it with the provider documentation."],
       ["Authentication", "API key, or None for a local or open endpoint."],
       ["API key status", "Connection verified (a test succeeded), Configured (stored and authorized, not tested), Stored but not authorized for every wrapper, or Not configured."],
-      ["Set API key / Replace key", "Stores the key encrypted in BriqueSec and authorizes every LLM wrapper. It is never shown again."],
+      ["Set API key / Replace key", "Stores the key in BriqueSec (the machine's protected directory, readable by your account only) and authorizes every LLM wrapper. It is never shown again."],
       ["Remove key", "Deletes the stored key of this connection."],
       ["Apply permissions", "Shown when other security changes were pending: applies the reviewed policy that authorizes the key."],
     ]],
@@ -274,7 +277,7 @@ const REFERENCE = {
       ["Instance name / Launcher alias", "The Launcher name. A checkout with an assigned policy identity keeps that identity."],
       ["Parent directory / Existing instance folder", "Choose where to create a template copy, or choose the checkout containing root/context.json."],
       ["Steps", "Shows the current environment or wrapper during initialization, then any setup warnings."],
-      ["Create instance / Cancel", "Starts the initialization, or leaves without creating anything."],
+      ["Create instance / Cancel", "Starts the initialization, or leaves without creating anything. A creation that fails or is cut short leaves nothing behind: the name can be used again."],
       ["Open Web UI", "Opens the newly published interface and starts the instance on demand."],
       ["Open Overview / Open Models", "Inspect the new instance or set up its model providers."],
     ]],
@@ -301,7 +304,7 @@ const REFERENCE = {
       ["Remote instance name", "The name of the deployed instance: lower-case letters, digits, hyphens or underscores. It becomes its instance ID."],
       ["Advanced · Deployment directory", "Where the instance lives on the server, as an absolute path. Empty means ~/brique/<remote instance name> of the SSH account. It must not exist yet."],
       ["Advanced · Build the image", "Shown once the destination is checked. On the server (the default of the instance's deploy/images.json unless it says otherwise) compiles there. On this computer builds with this computer's Docker, then sends the image over SSH (about 200 MB): for a server without Internet access or too small to compile. Offered only when this computer's Docker answers; another architecture than the server's goes through emulation, much slower."],
-      ["Advanced · Serve the Web UI at", "Shown when the local Web UI is published: the HTTPS origin (port 443) and the server IPv4 that listens. With it the server instance is both a public page at / (what visitors may do is what the policy grants public.web) reachable by other instances at <origin>/brique/msg. A DNS name gets a Let's Encrypt certificate peers trust as is; an IP gets Caddy's internal CA."],
+      ["Advanced · Serve the Web UI at", "Shown when the local Web UI is published: the HTTPS origin (port 443) and the server IPv4 that listens. With it the server instance is both a public page at / (what visitors may do is what the policy grants public.web) reachable by other instances at <origin>/brique/msg. A DNS name gets a Let's Encrypt certificate peers trust as is; an IP gets Caddy's internal CA and must be a LAN, VPN or loopback address, listened on by the same kind of address."],
     ]],
     ["Destination checks", [
       ["SSH access · Deployment directory · Docker platform · Docker Compose", "What Check destination found. Change a field and the checks must be run again."],
@@ -329,20 +332,20 @@ const REFERENCE = {
       ["Refresh", "Reads its state again over SSH."],
       ["Start / Stop / Restart", "Acts on the remote engine; Stop asks for confirmation."],
       ["View logs", "Shows its latest logs."],
-      ["Back up", "Stops it, copies its world, machine state and selections cold into backups/ on the server, and starts it again. Restoring is done on the server (./admin backup restore)."],
+      ["Back up", "Stops it, copies its world, machine state and selections cold into backups/ on the server, and starts it again. Restoring is done on the server (./admin backup restore). After a backup, an update or a pull, the server keeps the 5 newest backups, the active and the previous image and the 3 newest Web UI publications (\"retention\" in its deployment.json)."],
       ["Publish Web UI", "Shown when it serves a Web UI: sends the current Web UI publication of the local instance it was deployed from and selects it there."],
       ["Forget", "Takes it out of the Remote list. It stays installed and running on the server; Add remote registers it again."],
-      ["Remove from server", "Stops its containers and deletes its deployment directory, with its world, keys and data, then forgets it. It asks you to type its name. Its images stay in the server's Docker."],
-      ["Update", "Moves it to this Launcher's Brique version: a new image built on the server from the instance as it is there (its deploy/ definition included), then a backup, a switch and a start; the previous image comes back by itself if the new one does not become ready. Its identity, policy, secrets and data stay."],
+      ["Remove from server", "Stops its containers and deletes its deployment directory, with its world, keys and data and its backups, then forgets it. It offers to keep the backups, moved beside the directory on the server (<directory>-backups-<date>), and asks you to type its name. Its images stay in the server's Docker."],
+      ["Update", "Moves it to this Launcher's Brique version: a new image built on the server from its deploy/ definition, this Launcher's runtime and the Wrappers of the installed image, unchanged (nothing is compiled), then a backup, a switch and a start; the previous image comes back by itself, with its scripts and proxy configuration, if the new one does not become ready. Its identity, policy, secrets and data stay."],
       ["Open Web UI", "Opens its Web UI, when it was exposed at deployment."],
     ]],
     ["Git", [
       ["Branch and repository", "A deployment of an instance that is a Git repository with an origin is versioned on its own branch, instance/<remote instance name>, of that repository."],
       ["Server checkout", "The commit the server runs and how many files changed there since."],
-      ["Connect Git", "Gives the server write access once: for an HTTPS repository, the account name and a token scoped to it (written on the server, never shown again); for an SSH one, a deploy key made on the server, whose public key you add with write access to the repository."],
+      ["Connect Git", "Gives the server write access once: for an HTTPS repository, the account name and a token scoped to it (written on the server, never shown again); for an SSH one, a deploy key made on the server, whose public key you add with write access to the repository. The first SSH connection shows the Git host's key fingerprints: Trust this host key records them, and a later change is refused."],
       ["Publish branch", "Creates the branch on the repository, or pushes the server's commit to it."],
       ["Pull", "Brings the server to the branch: checks the new version against the installed contracts, backs up, stops, advances and starts again; returns to the previous state if it fails. To deliver from your computer, merge into the branch and push it, then Pull."],
-      ["Push", "Commits what changed on the server, with your message, and pushes the branch. Security files are never pushed from the server."],
+      ["Push", "Stops the instance, commits what changed on the server with your message, starts it again and pushes the branch. Only the instance source goes: root/ (without code, build, data, trace or secret-like files) and the access source security/access.json, which holds no key or secret; the machine keys and secrets never leave the server."],
     ]],
     ["Reach this instance", [
       ["When it is shown", "For a remote instance deployed with an HTTPS origin: it is reachable by other instances."],
@@ -353,7 +356,8 @@ const REFERENCE = {
     ]],
     ["BriqueSec", [
       ["Same screens as a local instance", "Principals, Secrets & files, Instance keys, Policy and Refusals act on the remote instance over SSH."],
-      ["Not available remotely", "Opening the source file, diagnosing a destination, rotating the signing key and the model keys of Models need the deployment's own administration on the server."],
+      ["Also remote", "Diagnose runs from the server. Prepare replacement key, Activate replacement and Revoke retained key rotate the deployment's signing key there; activating it stops the instance, records the new key in deployment.json and in this Launcher, and starts it again."],
+      ["Not available remotely", "Opening the source file in an editor, Reload security, and the Models connection named next to a secret: use the deployment's own administration on the server, or Models of the remote instance."],
     ]],
   ],
   extension: [
@@ -432,7 +436,7 @@ function models(ctx) {
     now,
     steps: [
       ["Add a provider", ["Add provider, then pick it from the models.dev catalog, or type your own identifier for a private endpoint.", "Check its connection: protocol, base URL and whether it needs a key."]],
-      ["Set its API key", ["Set API key stores it encrypted in BriqueSec and authorizes every LLM wrapper.", "If other security changes are pending, review them and Apply permissions."]],
+      ["Set its API key", ["Set API key stores it in BriqueSec (the machine's protected directory, readable by your account only) and authorizes every LLM wrapper.", "If other security changes are pending, review them and Apply permissions."]],
       ["Route the levels", ["Pick a model for Fast, Standard and Deep; the card shows its context, prices and capabilities.", "Choose a reasoning effort when the model supports it."]],
       ["Apply", ["Save configuration, then Restart LLM wrappers.", "Test connection makes one real, billed inference call with the first configured level."]],
     ],
@@ -449,7 +453,7 @@ const EDITOR_HELP = {
   "test-access": ["Test access", ["Action and Target: what to simulate. Actor (optional): as if the request named that actor.", "The answer is the decision of the current source policy. Nothing is sent and nothing changes."]],
   encryption: ["Encryption", ["default: messages of an instance are sealed, those of a service or user travel in the clear.", "required: sealed whatever the kind; none: in the clear, for a peer that cannot seal."]],
   limits: ["Rate limits", ["Mode default: 20 requests per second with a burst of 40 over the network, and 256 derived calls 16 deep per request.", "Mode rate: Requests/s is the sustained rate, Burst the short excess allowed above it (twice the rate when empty).", "Mode chain: Requests/s or calls is the number of calls one admitted request may set off, Chain depth how deep they may nest.", "Mode unlimited: no budget at all; use it only for a trusted peer."]],
-  "credential-add": ["Add credential", ["Credential name: how wrappers declare it (run.secrets in their context.json).", "Secret value: stored encrypted, never shown again.", "Wrapper: the wrapper authorized to receive it at its start.", "Model API keys belong in Models instead."]],
+  "credential-add": ["Add credential", ["Credential name: how wrappers declare it (run.secrets in their context.json).", "Secret value: stored in the machine's protected directory, readable by your account only, never shown again.", "Wrapper: the wrapper authorized to receive it at its start.", "Model API keys belong in Models instead."]],
   "secret-value": ["Store value", ["New value: replaces the stored one, which cannot be recovered. Authorized wrappers receive it at their next start."]],
   "secret-allow": ["Authorize wrapper", ["Wrapper: its name (wrapper_name in its context.json). It receives the value at its next start."]],
   "secret-deny": ["Revoke wrapper", ["Wrapper: it stops receiving the value at its next start."]],
@@ -486,7 +490,7 @@ function security(ctx) {
   }
   if (tab === "Secrets & files") {
     if (s.missingValues) now.push(tone(`${s.missingValues} credential(s) have no stored value: the wrappers that need them get nothing.`, "alert"));
-    return { ...common, title: "Secrets & files", summary: "Values and files given to wrappers, encrypted at rest and only to the wrappers authorized for them.",
+    return { ...common, title: "Secrets & files", summary: "Values and files kept in the machine's protected directory (readable by your account only, outside the instance) and given only to the wrappers authorized for them.",
       steps: [
         ["Give a credential to a wrapper", ["Add credential with its value and the wrapper, or Store value then Authorize wrapper.", "Restart the wrapper so it receives the value."]],
         ["Install a private file", ["Install file copies it into one wrapper's private directory."]],
@@ -501,7 +505,7 @@ function security(ctx) {
     return { ...common, title: "Instance keys", summary: "The identity of this instance and the HTTPS certificates its connections use.",
       steps: [
         ["Be recognized by a peer", ["Copy registration command and send it to the peer's operator, or Copy public key."]],
-        ["Rotate the signing key", ["Prepare replacement key, give its public key to peers, then Activate replacement.", "The previous key is retained to verify older messages until you revoke it.", "On a remote instance, Activate replacement stops it, activates the key, records it in deployment.json and in this Launcher, then starts it again. If the key was rotated from another computer, Forget the instance and add it again."]],
+        ["Rotate the signing key", ["Prepare replacement key, give its public key to peers, then Activate replacement.", "The previous key is retained to verify older messages until you revoke it.", "On a remote instance, Activate replacement stops it, activates the key, records it in deployment.json and in this Launcher, then starts it again. If that stopped before the key was recorded, Finish key activation does it. If the key was rotated from another computer, Forget the instance and add it again."]],
         ["Expose the instance over HTTPS", ["Create certificate with the names and addresses peers use; give them its file and fingerprint.", "Import peer certificate for each remote instance that uses its own certificate."]],
       ],
       reference: REFERENCE.keys, terms: term("signing", "authority", "generation", "tls", "trusted", "fingerprint"), links: [link.generations, link.rotation, link.https] };
@@ -534,7 +538,7 @@ function create(ctx) {
     : tone("The instance is ready. Open Models to add a provider and its key before using inference."));
   return { title: "Create instance", summary: "Initialize a world from the Brique template or activate an existing local checkout.", now,
     steps: [
-      ["Setup", ["Copies the built-in template when selected. The Existing folder source uses the files already present.", "Initializes local security, prepares Python environments, builds compiled wrappers and publishes the local Web UI when the instance provides one.", "Registers the instance and reports any setup errors. Use Publish in the overview to retry a Web publication."]],
+      ["Setup", ["Copies the built-in template when selected. The Existing folder source uses the files already present.", "Initializes local security, prepares declared environments, builds compiled wrappers and publishes the local Web UI when the instance provides one.", "Registers the instance and reports any setup errors. Use Publish in the overview to retry a Web publication."]],
       ["What it does not do", ["No model provider or API key is set: add them in Models.", "No HTTPS certificate: create one in BriqueSec when the world is exposed."]],
     ],
     reference: REFERENCE.create, terms: term("signing", "protected"), links: [link.instance] };

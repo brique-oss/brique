@@ -1,0 +1,103 @@
+{
+  "description": "How a parameter that cannot be resolved fails (Wrapper.md section 14, 'Failures', and section 17.3). Every case runs in a fresh instance whose boundary context is /root, in the directory {root} (a canonical path), for the wrapper named in 'wrapper'. {transit} is that wrapper's transit directory, {root}/tmp/wrapper_<wrapper>/transit, and {outside} is another fresh directory, outside the context tree. 'create' writes files before the case: the key is the path, the value is either {\"text\": ...} (UTF-8) or {\"hex\": ...} (bytes); 'link' creates symbolic links, the key pointing to the value. A failure is a typed transit error: its 'reason' is the expected one and its code is not_found when the reason is not_found, invalid otherwise; it is never an untyped error, which would be answered internal. 'kept' lists files that must still exist after the case: a reference that is refused never deletes what it points to, neither when it is read nor when it is released as a received parameter that the capacity did not read (each case with 'kept' is also released that way). 'value' is the resolved JSON value of a case that succeeds, whose file is then deleted.",
+  "wrapper": "test",
+  "object": [
+    {
+      "name": "an object never posted",
+      "ref": {"@object": "never-posted", "wrapper": "test", "type": "json"},
+      "expect": {"code": "not_found", "reason": "not_found"}
+    },
+    {
+      "name": "an object of another wrapper",
+      "ref": {"@object": "never-posted", "wrapper": "other", "type": "json"},
+      "expect": {"code": "invalid", "reason": "wrong_wrapper"}
+    }
+  ],
+  "file": [
+    {
+      "name": "a transit file that does not exist",
+      "ref": {"@file": "{transit}/transit_missing.bin", "format": "json"},
+      "expect": {"code": "not_found", "reason": "not_found"}
+    },
+    {
+      "name": "a relative path",
+      "ref": {"@file": "transit_relative.bin", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"}
+    },
+    {
+      "name": "a file of the context tree that is not a transit file",
+      "create": {"{root}/notes.json": {"text": "{\"keep\":true}"}},
+      "ref": {"@file": "{root}/notes.json", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"},
+      "kept": ["{root}/notes.json"]
+    },
+    {
+      "name": "any file outside the context tree",
+      "create": {"{outside}/precious.txt": {"text": "\"keep\""}},
+      "ref": {"@file": "{outside}/precious.txt", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"},
+      "kept": ["{outside}/precious.txt"]
+    },
+    {
+      "name": "a transit file outside the context tree",
+      "create": {"{outside}/tmp/wrapper_test/transit/transit_outside.bin": {"text": "{\"keep\":true}"}},
+      "ref": {"@file": "{outside}/tmp/wrapper_test/transit/transit_outside.bin", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"},
+      "kept": ["{outside}/tmp/wrapper_test/transit/transit_outside.bin"]
+    },
+    {
+      "name": "a transit name that is a symbolic link",
+      "create": {"{root}/target.json": {"text": "{\"keep\":true}"}},
+      "link": {"{transit}/transit_link.bin": "{root}/target.json"},
+      "ref": {"@file": "{transit}/transit_link.bin", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"},
+      "kept": ["{root}/target.json"]
+    },
+    {
+      "name": "a transit directory reached through a symbolic link",
+      "create": {"{root}/elsewhere/transit/transit_through.bin": {"text": "{\"keep\":true}"}},
+      "link": {"{root}/tmp/wrapper_linked": "{root}/elsewhere"},
+      "ref": {"@file": "{root}/tmp/wrapper_linked/transit/transit_through.bin", "format": "json"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"},
+      "kept": ["{root}/elsewhere/transit/transit_through.bin"]
+    },
+    {
+      "name": "an unknown format",
+      "create": {"{transit}/transit_format.bin": {"text": "{}"}},
+      "ref": {"@file": "{transit}/transit_format.bin", "format": "xml"},
+      "expect": {"code": "invalid", "reason": "invalid_reference"}
+    },
+    {
+      "name": "a JSON file that does not decode",
+      "create": {"{transit}/transit_broken.bin": {"text": "{\"open\":"}},
+      "ref": {"@file": "{transit}/transit_broken.bin", "format": "json"},
+      "expect": {"code": "invalid", "reason": "unreadable"}
+    },
+    {
+      "name": "a text file that is not UTF-8",
+      "create": {"{transit}/transit_latin.bin": {"hex": "ff fe 41"}},
+      "ref": {"@file": "{transit}/transit_latin.bin", "format": "text"},
+      "expect": {"code": "invalid", "reason": "unreadable"}
+    },
+    {
+      "name": "a JSON transit file of the wrapper",
+      "create": {"{transit}/transit_good.bin": {"text": "{\"a\":[1,\"é\"]}"}},
+      "ref": {"@file": "{transit}/transit_good.bin", "format": "json"},
+      "value": {"a": [1, "é"]}
+    },
+    {
+      "name": "a JSON transit file of another wrapper of the tree",
+      "create": {"{root}/child/tmp/wrapper_other/transit/transit_peer.bin": {"text": "\"from a peer\""}},
+      "ref": {"@file": "{root}/child/tmp/wrapper_other/transit/transit_peer.bin", "format": "json"},
+      "value": "from a peer"
+    }
+  ],
+  "parameter": [
+    {
+      "name": "a parameter the intention does not carry",
+      "params": {"other": 1},
+      "get": "document",
+      "expect": {"code": "not_found", "reason": "not_found"}
+    }
+  ]
+}

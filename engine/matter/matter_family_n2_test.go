@@ -126,7 +126,7 @@ func mkMatterIntention(id, cap string) circulation.Message {
 
 func TestMatterFamily_N2_MAT_01_LocalCapabilityDispatchesResponse(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
-	h.loop.caps["cap_n2_ok"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_ok"] = func(loop *MatterLoop, in circulation.Message) {
 		loop.emitResponseOK(in.Intention, map[string]any{"ok": true})
 	}
 
@@ -216,7 +216,7 @@ func TestMatterFamily_N2_MAT_04_OrphanResponseTracedAndDropped(t *testing.T) {
 
 func TestMatterFamily_N2_MAT_05_DelegatedWaitViaCommCompletesThroughInbox(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
-	h.loop.caps["cap_n2_wait"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_wait"] = func(loop *MatterLoop, in circulation.Message) {
 		resp, ok, reason := loop.dispatchWaitViaComm(circulation.Message{
 			Kind: circulation.ValueKindIntention,
 			Intention: circulation.Intention{
@@ -266,7 +266,7 @@ func TestMatterFamily_N2_MAT_05_DelegatedWaitViaCommCompletesThroughInbox(t *tes
 
 func TestMatterFamily_N2_MAT_05b_DelegatedWaitTimeoutPath(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
-	h.loop.caps["cap_n2_wait_timeout"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_wait_timeout"] = func(loop *MatterLoop, in circulation.Message) {
 		_, ok, reason := loop.dispatchWaitViaComm(circulation.Message{
 			Kind: circulation.ValueKindIntention,
 			Intention: circulation.Intention{
@@ -303,7 +303,7 @@ func TestMatterFamily_N2_MAT_05b_DelegatedWaitTimeoutPath(t *testing.T) {
 func TestMatterFamily_N2_MAT_05c_DelegatedWaitRestoresResponseToCaller(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
 	restoredCh := make(chan circulation.Message, 1)
-	h.loop.caps["cap_n2_wait_restore"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_wait_restore"] = func(loop *MatterLoop, in circulation.Message) {
 		resp, ok, reason := loop.dispatchWaitViaComm(circulation.Message{
 			Kind: circulation.ValueKindIntention,
 			Intention: circulation.Intention{
@@ -356,7 +356,7 @@ func TestMatterFamily_N2_MAT_06_SaturationEmitsBusyResponse(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	h.loop.caps["cap_n2_block"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_block"] = func(loop *MatterLoop, in circulation.Message) {
 		close(blocked)
 		<-release
 		loop.emitResponseOK(in.Intention, map[string]any{"done": true})
@@ -383,7 +383,7 @@ func TestMatterFamily_N2_MAT_CONC_01_JobsAndResponsesRemainIsolated(t *testing.T
 	h := newMatterFamilyN2Harness(t)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	h.loop.caps["cap_n2_mix"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_mix"] = func(loop *MatterLoop, in circulation.Message) {
 		close(blocked)
 		<-release
 		loop.emitResponseOK(in.Intention, map[string]any{"job": in.Intention.IntentionID})
@@ -420,7 +420,7 @@ func TestMatterFamily_N2_MAT_CONC_01_JobsAndResponsesRemainIsolated(t *testing.T
 
 func TestMatterFamily_N2_MAT_CONC_02_AdmittedBurstRemainsNonBlocking(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
-	h.loop.caps["cap_n2_burst"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_burst"] = func(loop *MatterLoop, in circulation.Message) {
 		loop.emitResponseOK(in.Intention, map[string]any{"id": in.Intention.IntentionID})
 	}
 
@@ -444,7 +444,7 @@ func TestMatterFamily_N2_MAT_CONC_02_AdmittedBurstRemainsNonBlocking(t *testing.
 func TestMatterFamily_N2_MAT_CONC_03_StopAbandonsWaitsWithoutDoubleEmit(t *testing.T) {
 	h := newMatterFamilyN2Harness(t)
 	waiting := make(chan struct{})
-	h.loop.caps["cap_n2_stop_wait"] = func(loop *MatterLoop, in circulation.Message) {
+	h.loop.testCapTable()["cap_n2_stop_wait"] = func(loop *MatterLoop, in circulation.Message) {
 		close(waiting)
 		_, ok, reason := loop.dispatchWaitViaComm(circulation.Message{
 			Kind: circulation.ValueKindIntention,

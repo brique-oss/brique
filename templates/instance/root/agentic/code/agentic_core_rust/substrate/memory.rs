@@ -184,18 +184,25 @@ pub fn check_semantic(value: &Value, path: &str) -> Res<()> {
 
 /// The candidate, validated against memory_candidate. Structural only: never a proof of truth.
 pub fn check_candidate(candidate: &Value) -> Res<Value> {
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#structure">
     let Value::Object(c) = candidate else { return Err(invalid("candidate is required: a memory_candidate object", Map::new())) };
     let missing: Vec<&str> =
         ["id", "context", "evocation", "description", "experience", "semantic"].into_iter().filter(|k| !c.contains_key(*k)).collect();
     if !missing.is_empty() {
         return Err(invalid(format!("candidate is missing {}", missing.join(", ")), crate::details! {"missing": missing}));
     }
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#identity">
     if !valid_name(c.get("id")) {
         return Err(invalid(
             "candidate.id is not a valid Brique name: lowercase letters, digits, '.', '_' and '-'",
             crate::details! {"id": c["id"]},
         ));
     }
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#context">
+    // The Context is resolved by edit.create in the Capacity.
     if !valid_context(c.get("context")) {
         return Err(invalid("candidate.context must be an absolute canonical Context path (/root/...)", crate::details! {"context": c["context"]}));
     }
@@ -208,17 +215,23 @@ pub fn check_candidate(candidate: &Value) -> Res<Value> {
     if evocation.contains('\n') || py::len(evocation) > 400 {
         return Err(invalid("candidate.evocation is one short line (at most 400 characters)", Map::new()));
     }
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#associations">
     let associations = py::or(c.get("associations"), json!([]));
     let Value::Array(associations) = associations else {
         return Err(invalid("candidate.associations must be a list of element_ref", Map::new()));
     };
     let refs = associations.iter().map(|a| check_ref(a, ASSOCIATION_KINDS, "an association")).collect::<Res<Vec<_>>>()?;
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#semantic">
     if !c["semantic"].is_object() {
         return Err(invalid("candidate.semantic must be an object of nested meanings", Map::new()));
     }
     check_semantic(&c["semantic"], "semantic")?;
     let mut checked = json!({"id": c["id"], "context": c["context"], "evocation": evocation.trim(), "description": c["description"],
         "experience": c["experience"], "associations": refs, "semantic": c["semantic"]});
+    // /root/agentic/memory/memory.candidate.validate
+    // <brique:section id="#relations">
     let relations = check_relations(c.get("relations"), &py::str_of(&c["context"]), &py::str_of(&c["id"]))?;
     if !relations.is_empty() {
         // absent when empty: a memory without relations keeps its fingerprint and descriptor
@@ -318,26 +331,6 @@ pub fn check_substance(raw: &str) -> Res<Value> {
         return Err(Fault::bug("the substance does not hold the three depths"));
     }
     Ok(Value::Object(DEPTHS.iter().map(|d| (d.to_string(), value[*d].clone())).collect()))
-}
-
-/// Replace the file at once: a reader sees the previous content or the new one, never a part.
-pub fn write_atomically(path: &str, value: &Value) -> Res<()> {
-    use std::io::Write;
-    let target = std::path::Path::new(path);
-    let directory = target.parent().unwrap_or(std::path::Path::new("."));
-    let temporary = directory.join(format!(".memory-{}", super::ids::system_hex16()));
-    let text = py::dumps(value, py::Dumps { sort_keys: false, ensure_ascii: false, compact: false });
-    let io = |e: std::io::Error| Fault::other("OSError", e.to_string());
-    let result = (|| {
-        let mut file = std::fs::File::create(&temporary).map_err(io)?;
-        file.write_all(text.as_bytes()).map_err(io)?;
-        file.sync_all().map_err(io)?;
-        std::fs::rename(&temporary, target).map_err(io)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
 }
 
 pub fn memory_branch(descriptor: &Value) -> Option<Value> {

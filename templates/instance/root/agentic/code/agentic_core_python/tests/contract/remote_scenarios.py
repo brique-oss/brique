@@ -1,4 +1,4 @@
-"""The remote instances of a pilot (agentic/document/remote_instances.md): declared in the pilot_definition, discovered with the pilot's own
+"""The remote instances of a pilot (agentic/pilot/document/remote_instances.md): declared in the pilot_definition, discovered with the pilot's own
 vocabulary.query and meaning.query, addressed with the field instance of an intention; the receiving instance decides.
 
 A mixin of PilotActivateContract (test_pilot_activate.py): its tests count for the contract of pilot.activate. The other instances are
@@ -12,6 +12,8 @@ from tests.fake_engine import PILOT_ID
 from substrate import remote
 from substrate.errors import InvalidRequest
 import pilot_activate
+from decision_normalize import normalize_output
+from decision_validate import validate_output
 
 PEER, SLOW = "@ext_peer", "@ext_slow"
 LOCAL_VOCABULARY = {"reasoning": {"method": ["deduction"]}}
@@ -52,7 +54,7 @@ class RemoteScenarios:
     def schema_item(self, request):
         return remote.intention_item(request["output"]["schema"])
 
-    @covers("Remote instances (/root/agentic/document/remote_instances)")
+    @covers("Remote instances (/root/agentic/pilot/document/remote_instances)")
     async def test_without_remote_instances_nothing_changes(self):
         self.remote_calls = []
         self.e.cognitive_vocabulary = LOCAL_VOCABULARY
@@ -68,7 +70,7 @@ class RemoteScenarios:
         self.assertNotIn("instance", response["content"])
         self.assertEqual(self.remote_calls, [])
 
-    @covers("Remote instances (/root/agentic/document/remote_instances)")
+    @covers("Remote instances (/root/agentic/pilot/document/remote_instances)")
     async def test_an_intention_names_its_instance_and_is_sent_there(self):
         self.remote_calls = []
         self.declare(PEER)
@@ -100,11 +102,11 @@ class RemoteScenarios:
                          "forbidden by the pilot policy (/root/tools/*)")                     # and still judges a local intention
         self.assertIsNone(pilot_activate._refusal_of({"target_capacity": "/root/mcp/x", "instance": PEER}, [], [], [], []))
         with self.assertRaises(InvalidRequest) as undeclared:                                # not declared: nowhere to send it, before any effect
-            pilot_activate.validate_output({"intentions": [{"id": "u", "target_capacity": "/root/tools/echo", "instance": "@ext_bob",
+            validate_output({"intentions": [{"id": "u", "target_capacity": "/root/tools/echo", "instance": "@ext_bob",
                                                             "parameters": {}, "await_response": True, "target_type": "user"}]}, None, [PEER])
         self.assertIn("@ext_bob", undeclared.exception.message)
         with self.assertRaises(InvalidRequest):                                              # an external address is never a target_capacity
-            pilot_activate.validate_output({"intentions": [{"id": "u", "target_capacity": f"{PEER}:/root/tools/echo", "parameters": {},
+            validate_output({"intentions": [{"id": "u", "target_capacity": f"{PEER}:/root/tools/echo", "parameters": {},
                                                             "await_response": True, "target_type": "user"}]}, None, [PEER])
 
     @covers("vocabulary.query and meaning.query without instance are discovery over every instance",
@@ -158,9 +160,9 @@ class RemoteScenarios:
     def test_a_capacity_pilot_addresses_its_own_instance_only(self):
         intention = {"id": "r", "target_capacity": "/root/tools/echo", "instance": PEER, "parameters": {}, "await_response": True, "target_type": "user"}
         with self.assertRaises(InvalidRequest):                                              # a plan's output is validated without instances
-            pilot_activate.validate_output({"intentions": [intention]})
+            validate_output({"intentions": [intention]})
         local = dict(intention, instance="local")
-        self.assertEqual(pilot_activate.validate_output({"intentions": [local]})["intentions"][0]["instance"], "local")
+        self.assertEqual(validate_output({"intentions": [local]})["intentions"][0]["instance"], "local")
 
     def test_an_address_is_an_external_principal_name(self):
         for good in ("@ext_peer", "@ext_alice~desk", "@ext_a.b-c_d"):

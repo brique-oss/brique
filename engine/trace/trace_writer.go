@@ -176,6 +176,7 @@ type segmentWriter struct {
 	enc    *json.Encoder
 
 	f         segmentFile
+	path      string // path of f
 	w         *bufio.Writer
 	segBytes  int
 	unflushed uint64    // lines buffered since the last successful flush
@@ -208,6 +209,11 @@ func (sw *segmentWriter) abandonSegment() {
 	sw.unflushed = 0
 	if sw.f != nil {
 		_ = sw.f.Close()
+		// A segment that holds nothing is removed: on a full disk every batch would otherwise
+		// leave one empty file, and they would push the real segments out (E-09).
+		if info, err := os.Stat(sw.path); err == nil && info.Size() == 0 {
+			_ = os.Remove(sw.path)
+		}
 	}
 	sw.f, sw.w = nil, nil
 }
@@ -219,7 +225,7 @@ func (sw *segmentWriter) rotate() error {
 		return err
 	}
 	sw.lastSeg = used
-	sw.f = f
+	sw.f, sw.path = f, path
 	sw.w = bufio.NewWriterSize(f, segmentBufferBytes)
 	sw.segBytes = 0
 	sw.l.counters.segmentsOpen.Add(1)
@@ -361,7 +367,8 @@ func (l *TraceLoop) removeSegment(path string) error {
 }
 
 // enforceRetention removes the oldest segments until max_segments and
-// max_total_bytes hold. It runs when a new segment is opened.
+// max_total_bytes hold. It runs when a new segment is opened. Empty segments
+// (left by a failed write) are removed and never counted.
 //
 // Contract:
 //   - both limits are optional (0 => unlimited): with neither set it does nothing
@@ -396,7 +403,13 @@ func (l *TraceLoop) enforceRetention(root, current string) {
 		if err != nil {
 			continue
 		}
-		segs = append(segs, seg{path: filepath.Join(root, name), size: info.Size()})
+		path := filepath.Join(root, name)
+		if info.Size() == 0 && path != current {
+			// An empty segment holds no history: it is removed, never counted (E-09).
+			_ = os.Remove(path)
+			continue
+		}
+		segs = append(segs, seg{path: path, size: info.Size()})
 		total += info.Size()
 	}
 	for len(segs) > 1 {

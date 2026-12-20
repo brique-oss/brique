@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 const EngineIPCProtocol = "brique.browser-engine/1"
@@ -305,6 +306,9 @@ func (peer *ipcServerConnection) write(value any) error {
 	}
 	peer.writeMu.Lock()
 	defer peer.writeMu.Unlock()
+	// A host that stops reading must not hold the engine: the write has a deadline, and a failed write closes the
+	// connection and its channels (writeEvent), as for the other interfaces (review G-01).
+	_ = peer.conn.SetWriteDeadline(time.Now().Add(ipcWriteTimeout))
 	return WriteFrame(peer.conn, raw)
 }
 
@@ -327,6 +331,13 @@ func (peer *ipcServerConnection) close() {
 		}
 	})
 }
+
+// ipcRequestTimeout bounds a request of the host to the engine; ipcWriteTimeout bounds one frame written by the engine
+// to the host. Both are far above a healthy round trip on the local socket.
+const (
+	ipcRequestTimeout = 30 * time.Second
+	ipcWriteTimeout   = 5 * time.Second
+)
 
 func (server *EngineIPCServer) Deliver(channelID string, payload []byte) error {
 	if len(payload) == 0 || len(payload) > maxBridgePayloadBytes {
@@ -480,6 +491,8 @@ func (client *EngineIPCClient) request(kind string, build func(uint64) any) (ipc
 		client.shutdown()
 		return ipcResponse{}, ErrEngineIPC
 	}
+	timer := time.NewTimer(ipcRequestTimeout)
+	defer timer.Stop()
 	select {
 	case response := <-pending:
 		if response.Format != EngineIPCProtocol || response.Sequence != sequence || response.Kind != kind && response.Kind != "error" {
@@ -487,6 +500,11 @@ func (client *EngineIPCClient) request(kind string, build func(uint64) any) (ipc
 		}
 		return response, nil
 	case <-client.done:
+		return ipcResponse{}, ErrEngineIPC
+	case <-timer.C:
+		// The engine did not answer: the connection is in an unknown state (a late answer would carry an old
+		// sequence), so it is closed and the page falls back as on any engine loss (review G-01).
+		client.shutdown()
 		return ipcResponse{}, ErrEngineIPC
 	}
 }

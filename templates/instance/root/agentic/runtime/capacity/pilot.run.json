@@ -1,0 +1,437 @@
+{
+  "brique": {
+    "cap_name": "pilot.run",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "runtime",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "pilot.run",
+    "description": "Repeatedly select immediate work, perform cognition, apply validated decisions, handle waits and controls, and complete the current message."
+  },
+  "functional": {
+    "#root": {
+      "role": "Repeatedly select immediate work, perform cognition, apply validated decisions, handle waits and controls, and complete the current message.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          },
+          "pilot_ref": {
+            "type": "object"
+          },
+          "capacity_ref": {
+            "type": "any"
+          },
+          "lineage_id": {
+            "type": "string"
+          },
+          "recovered": {
+            "type": "boolean"
+          },
+          "cognitive_vocabulary": {
+            "type": "any"
+          },
+          "cognitive_unavailable": {
+            "type": "any"
+          },
+          "cognitive_instances": {
+            "type": "any"
+          },
+          "disposition": {
+            "type": "any"
+          },
+          "disposition_error": {
+            "type": "any"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "An owned cognitive run becomes progressively advanced until no immediate cognitive work remains or execution must wait.",
+        "invariants": [
+          "One current mailbox message is cognitively processed at a time.",
+          "Satisfied wait groups belong to the same logical run.",
+          "Controls are applied only at safe points.",
+          "Only pilot.activate may enter this stage for its currently owned run."
+        ],
+        "notes": [
+          "Both realizations repeat the sequence while immediate work remains. The native invocation keeps the run in its owning wrapper and retains its authority and liveness."
+        ],
+        "failure": [
+          "An invocation from outside pilot.activate or without the current run ownership is refused."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/runtime/control.drain",
+                "with": {
+                  "continuity_id": "$input.continuity_id",
+                  "run_id": "$input.run_id"
+                },
+                "as": "controls"
+              }
+            },
+            {
+              "#select_work": {
+                "role": "Choose the next satisfied wait result or normal mailbox message available to the active run, once pending controls are exhausted.",
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "work_kind": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    },
+                    "wait_group_id": {
+                      "type": "string"
+                    },
+                    "pilot": {
+                      "type": "object"
+                    },
+                    "pilot_ref": {
+                      "type": "object"
+                    },
+                    "capacity_ref": {
+                      "type": "any"
+                    },
+                    "stimulus": {
+                      "type": "any"
+                    },
+                    "group": {
+                      "type": "any"
+                    },
+                    "absorbed": {
+                      "type": "array"
+                    },
+                    "absorbed_now": {
+                      "type": "array"
+                    },
+                    "refusals": {
+                      "type": "integer"
+                    },
+                    "cognitive_vocabulary": {
+                      "type": "any"
+                    },
+                    "cognitive_unavailable": {
+                      "type": "any"
+                    },
+                    "cognitive_instances": {
+                      "type": "any"
+                    },
+                    "disposition": {
+                      "type": "any"
+                    },
+                    "mcp_projection": {
+                      "type": "any"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "An owned continuity becomes associated with its next immediately processable work item.",
+                  "invariants": [
+                    "Controls are handled beforehand by #safe_point_controls and are never claimed here.",
+                    "Satisfied wait groups resume before unrelated normal messages.",
+                    "Normal mailbox selection is delegated to mailbox.read with priority normal."
+                  ]
+                },
+                "resolution": {
+                  "#read_normal": {
+                    "inputs": {
+                      "params": {
+                        "continuity_id": {
+                          "type": "string"
+                        },
+                        "run_id": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "outputs": {
+                      "payload": {
+                        "message_id": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "resolution": {
+                      "invoke": {
+                        "@capacity": "/root/agentic/mailbox/mailbox.read",
+                        "as": "mailbox_read",
+                        "with": {
+                          "continuity_id": "$input.continuity_id",
+                          "priority": "normal",
+                          "run_id": "$input.run_id"
+                        }
+                      }
+                    },
+                    "role": "Claim the next pending normal mailbox entry when the active run requires new normal work.",
+                    "transformation_contract": {
+                      "morphing": "Pending normal work becomes claimed by the active run through one guarded mailbox write."
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "invoke": {
+                "@capacity": "/root/agentic/runtime/pilot.step",
+                "with": {
+                  "continuity_id": "$input.continuity_id",
+                  "run_id": "$input.run_id",
+                  "pilot": "$select_work.payload.pilot",
+                  "pilot_ref": "$select_work.payload.pilot_ref",
+                  "capacity_ref": "$select_work.payload.capacity_ref",
+                  "lineage_id": "$input.lineage_id",
+                  "message_id": "$select_work.payload.message_id",
+                  "stimulus": "$select_work.payload.stimulus",
+                  "group": "$select_work.payload.group",
+                  "absorbed": "$select_work.payload.absorbed",
+                  "absorbed_now": "$select_work.payload.absorbed_now",
+                  "refusals": "$select_work.payload.refusals",
+                  "cognitive_vocabulary": "$select_work.payload.cognitive_vocabulary",
+                  "cognitive_unavailable": "$select_work.payload.cognitive_unavailable",
+                  "cognitive_instances": "$select_work.payload.cognitive_instances",
+                  "disposition": "$select_work.payload.disposition",
+                  "mcp_projection": "$select_work.payload.mcp_projection",
+                  "disposition_error": "$input.disposition_error"
+                },
+                "as": "step"
+              }
+            },
+            {
+              "#resume": {
+                "role": "Handle asynchronous wait resumptions and partial execution failures as explicit cognitive stimuli.",
+                "inputs": {
+                  "params": {
+                    "execution_result": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "resume_required": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A wait result or partial execution failure becomes an explicit continuation of the same cognitive chain.",
+                  "invariants": [
+                    "Satisfied wait groups resume under the same logical run.",
+                    "Completed effects are never replayed during recovery."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#wait_resume": {
+                          "role": "Resume cognition when an active wait group reaches its satisfaction condition.",
+                          "inputs": {
+                            "params": {}
+                          },
+                          "outputs": {
+                            "payload": {
+                              "active_wait_result": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "A satisfied active wait group becomes a one-time active_wait_result stimulus."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#complete": {
+                "role": "Acknowledge a successfully completed current message or release it when treatment must be abandoned.",
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    },
+                    "chain_completed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "completed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A claimed current mailbox message becomes either historically consumed or safely pending again.",
+                  "invariants": [
+                    "Messages are acknowledged only when their whole cognitive chain is complete.",
+                    "Release never means rollback.",
+                    "Acknowledgement and release are mutually exclusive outcomes: ack on complete success, release on abandonment before completion."
+                  ]
+                },
+                "resolution": {
+                  ">if": {
+                    ">else": {
+                      "#release": {
+                        "inputs": {
+                          "params": {
+                            "continuity_id": {
+                              "type": "string"
+                            },
+                            "message_id": {
+                              "type": "string"
+                            },
+                            "run_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "outputs": {
+                          "payload": {
+                            "released": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "resolution": {
+                          "invoke": {
+                            "@capacity": "/root/agentic/mailbox/mailbox.release",
+                            "as": "message_release",
+                            "with": {
+                              "continuity_id": "$input.continuity_id",
+                              "message_id": "$input.message_id",
+                              "run_id": "$input.run_id"
+                            }
+                          }
+                        },
+                        "role": "Return an incompletely processed claimed mailbox entry to pending state through mailbox.release.",
+                        "transformation_contract": {
+                          "morphing": "An abandoned claimed mailbox entry becomes pending again without reverting real effects."
+                        }
+                      }
+                    },
+                    ">then": {
+                      "#ack": {
+                        "inputs": {
+                          "params": {
+                            "continuity_id": {
+                              "type": "string"
+                            },
+                            "message_id": {
+                              "type": "string"
+                            },
+                            "run_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "outputs": {
+                          "payload": {
+                            "acknowledged": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "resolution": {
+                          "invoke": {
+                            "@capacity": "/root/agentic/mailbox/mailbox.ack",
+                            "as": "message_ack",
+                            "with": {
+                              "continuity_id": "$input.continuity_id",
+                              "message_id": "$input.message_id",
+                              "run_id": "$input.run_id"
+                            }
+                          }
+                        },
+                        "role": "Acknowledge a fully completed current mailbox message through mailbox.ack.",
+                        "transformation_contract": {
+                          "morphing": "A fully completed claimed mailbox entry becomes historically consumed."
+                        }
+                      }
+                    },
+                    "when": {
+                      "left": "$input.chain_completed",
+                      "op": "eq",
+                      "right": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "#settle": {
+                "role": "Determine the stable state of the continuity after all immediately processable cognitive work has been considered.",
+                "inputs": {
+                  "params": {}
+                },
+                "outputs": {
+                  "payload": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "An advanced cognitive run becomes further running, waiting, suspended, deleted, or idle.",
+                  "invariants": [
+                    "running to idle is published by one runtime write guarded by expected_revision, which also removes run_id, after the final immediate-work check.",
+                    "Pending controls are considered before ownership is released.",
+                    "Unresolved active waits preserve waiting state.",
+                    "Suspension removes active run ownership.",
+                    "After publishing idle, the mailbox and the runtime are re-read: if the runtime is still idle and activable work is present, the run attempts the idle to running acquisition again with a new run_id and continues; otherwise it stays idle.",
+                    "The second check happens after idle is published, which closes the lost wake-up window against a concurrent mailbox.send; the idle to running acquisition is guarded by expected_revision, so a single activation wins.",
+                    "If another activation has already won, nothing more is done."
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

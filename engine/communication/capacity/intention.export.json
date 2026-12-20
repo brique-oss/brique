@@ -35,17 +35,24 @@
       "transformation_contract": {
         "morphing": "A complete Intention and a recipient principal become a signed envelope encrypted for that recipient instance.",
         "invariants": [
-          "An authorized local UI invokes the Capacity explicitly at the instance root. An admitted local.ui principal needs root control and send on the named peer.",
-          "Both the export call and the exported Intention use await_response=false. A local true acknowledges the trigger only.",
+          "Only a trusted local UI may call it: a UI block of the instance through the UI or inner-context endpoint, or, through the browser bridge, an admitted local.ui principal whose channel is active and who holds root control. Any other caller is not answered: the call is dropped and traced CommReject with reason file_local_ui_required. Through the browser bridge the principal also needs send on the named peer.",
+          "The call uses await_response=false. A call with await_response=true is answered with code invalid, reason file_response_not_allowed, and nothing else is done. The exported Intention must also carry await_response=false.",
+          "Every call that passes the two checks above ends with exactly one intention.file.result Intention to the calling UI block, correlated by parent_intention_id, with action, ok and, on refusal, reason. Every refusal, whatever step refused it (including security_runtime_unavailable, file_action_queue_full and file_action_failed), is traced CommReject once with the same reason.",
           "The signed file profile has no expiry. The active communication policy controls inner payload encryption.",
           "The complete signed envelope is always encrypted to the recipient, including the signature and sender key identifier. The outer file exposes only its format, version and ciphertext.",
           "The exported Intention keeps its identifier. Communication does not send it over HTTP as part of this action."
         ],
         "success": [
-          "The originating UI block obtains the encrypted file."
+          "The calling UI block receives intention.file.result with action=intention.export, ok=true and the encrypted envelope."
         ],
         "failure": [
-          "The export fails locally if the Intention is invalid, the caller lacks authority, the recipient cannot be resolved, or the envelope cannot be protected and signed."
+          "reason=file_recipient_required: principal_id is missing.",
+          "reason=file_action_forbidden: the UI is no longer allowed to export to that principal when the action runs.",
+          "reason=external_peer_unknown: the principal does not resolve to a recipient instance and key.",
+          "reason=invalid_file_intention: params.intention is not an object or is not a valid file Intention (await_response must be false).",
+          "reason=payload_too_large: the signed payload exceeds the signable size, or the encrypted file exceeds the envelope limit (smaller through the browser bridge).",
+          "reason=signed_external_signing_failed or intention_file_encryption_failed: the envelope cannot be signed or encrypted.",
+          "reason=security_runtime_unavailable: no active trust; reason=file_action_queue_full: the signed queue is full and nothing was done; reason=file_action_failed: an internal failure."
         ]
       }
     }

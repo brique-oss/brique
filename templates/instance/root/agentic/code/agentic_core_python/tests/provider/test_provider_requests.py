@@ -10,9 +10,12 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_CORE = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, AGENT_CORE)
+sys.path.insert(0, os.path.normpath(os.path.join(AGENT_CORE, "..", "..", "decision", "code", "agentic_core_python")))
 LLM_DIR = os.path.normpath(os.path.join(AGENT_CORE, "..", "..", "..", "llm", "code", "llm_core_python"))
 
 import pilot_activate  # noqa: E402
+from decision_normalize import normalize_output  # noqa: E402
+from decision_validate import validate_output  # noqa: E402
 from substrate import schemas  # noqa: E402
 
 PROVIDERS = ("openai", "anthropic", "mistral", "scaleway")
@@ -73,7 +76,7 @@ class ProviderRequests(unittest.TestCase):
     def request(self, provider="openai"):
         pilot = {"prompt": "SCENARIO-DRIVEN TEST PILOT", "model": {"provider": provider, "model": "some-model"},
                  "parameters": {"max_output_tokens": 1024, "temperature": 0}, "rules": ["be exact"],
-                 "known_capacities": [{"ref": "/root/agentic/test/test.echo", "description": "echo"}]}
+                 "known_capacities": [{"ref": "/root/atelier/validation_agentic/scenarios/test.echo", "description": "echo"}]}
         continuity = {"id": "c1", "initial_intention": "goal", "current_intention": "goal"}
         view = {"projection": {"messages": [], "definition": {}}}
         current = {"id": "m1", "seq": 1, "from": "u", "to": "c1", "kind": "user", "content": "hi", "correlation": {}, "created_at": "now"}
@@ -118,19 +121,19 @@ class ProviderRequests(unittest.TestCase):
         # the output without them is completed then valid
         raw = {"intentions": [{"id": "i1", "target_capacity": "/a/b", "parameters": {}, "await_response": True}],
                "wait_group": {"condition": "all", "expected": [{"type": "intention", "ref": "i1"}]}}
-        out = pilot_activate.validate_output(pilot_activate.normalize_output({}, raw, set()), set())   # the family is assigned by normalize_output
+        out = validate_output(normalize_output({}, raw, set()), set())   # the family is assigned by normalize_output
         self.assertEqual((out["wait_group"]["status"], out["wait_group"]["received"]), ("waiting", []))
         self.assertTrue(out["wait_group"]["id"])
 
     def test_projection_and_correlation_travel_as_text_and_come_back_as_objects(self):
         answer = {"projection_request": {"projection": "{\"include_kinds\": [\"user\"], \"limit\": 5}", "mode": "merge"}}
-        output = pilot_activate.validate_output(schemas.decode_provider_output("pilot_output", answer))
+        output = validate_output(schemas.decode_provider_output("pilot_output", answer))
         self.assertEqual(output["projection_request"]["projection"], {"include_kinds": ["user"], "limit": 5})
         answer = {"messages": [{"to": "p", "kind": "continuity", "content": "x", "correlation": "{\"continuity_id\": \"k\"}"}]}
-        output = pilot_activate.validate_output(schemas.decode_provider_output("pilot_output", answer))
+        output = validate_output(schemas.decode_provider_output("pilot_output", answer))
         self.assertEqual(output["messages"][0]["correlation"], {"continuity_id": "k"})
         # a delegated continuity is expected under its lineage id without the model spelling the correlation
-        out = pilot_activate.validate_output({"wait_group": {"condition": "all", "expected": [{"type": "continuity", "ref": "k"}]}})
+        out = validate_output({"wait_group": {"condition": "all", "expected": [{"type": "continuity", "ref": "k"}]}})
         self.assertEqual(out["wait_group"]["expected"][0]["correlation"], {"continuity_id": "k"})
 
     def test_the_stable_system_prefix_is_marked_for_caching_and_only_anthropic_acts_on_it(self):
@@ -161,7 +164,7 @@ class ProviderRequests(unittest.TestCase):
     def test_the_stable_capacities_live_in_the_cached_prefix_not_in_the_volatile_context(self):
         request = self.request("anthropic")
         system, volatile = request["messages"][0]["content"], request["messages"][1]["content"]
-        self.assertIn("/root/agentic/test/test.echo", system)            # in the prefix that is marked for caching
+        self.assertIn("/root/atelier/validation_agentic/scenarios/test.echo", system)            # in the prefix that is marked for caching
         self.assertNotIn("test.echo", volatile)                           # and not paid again with every conversation turn
         self.assertNotIn("available_capacities", json.loads(volatile))
 
@@ -178,12 +181,12 @@ class ProviderRequests(unittest.TestCase):
 
     def test_a_provider_answer_round_trips_to_the_canonical_pilot_output(self):
         answer = {"intention_update": None, "projection_request": None, "messages": None,
-                  "intentions": [{"id": "i1", "target_capacity": "/root/agentic/test/test.slow", "target_type": None,
+                  "intentions": [{"id": "i1", "target_capacity": "/root/atelier/validation_agentic/scenarios/test.slow", "target_type": None,
                                   "parameters": "{\"gate\": \"g\", \"value\": 3}", "await_response": True}],
                   "wait_group": {"id": None, "condition": "any", "n": None, "status": None, "received": None,
                                  "expected": [{"type": "intention", "ref": "i1", "correlation": None}]}}
         decoded = schemas.decode_provider_output("pilot_output", answer)
-        output = pilot_activate.validate_output(pilot_activate.normalize_output({}, decoded, set()), set())
+        output = validate_output(normalize_output({}, decoded, set()), set())
         self.assertEqual(output["intentions"][0]["parameters"], {"gate": "g", "value": 3})
         self.assertNotIn("projection_request", output)
         self.assertEqual(output["wait_group"]["expected"][0]["correlation"], {"intention_id": "i1"})

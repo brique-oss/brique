@@ -43,7 +43,7 @@ class S82ReadingCursors(Scenario):
         return ["it_s82_a", "it_s82_shared"] + [f"it_s82_{i}" for i in range(1, 61)]         # a cursor names a conversation that exists
 
     async def mark(self, lineage, seq, **extra):
-        return await self.d.call(AGENTIC, "reading.mark", "user", dict({"lineage_id": lineage, "seq": seq, "reader": READER}, **extra))
+        return await self.d.call(f"{AGENTIC}/continuity", "reading.mark", "user", dict({"lineage_id": lineage, "seq": seq, "reader": READER}, **extra))
 
     async def mine(self):
         cursors = (await self.d.content(AGENTIC, MATTER))["cursors"]
@@ -70,7 +70,7 @@ class S82ReadingCursors(Scenario):
         await self.d.create("it_s82_a")
         await self.mark("it_s82_a", 4)
         self.assertIn("it_s82_a", await self.mine())
-        await self.d.call(AGENTIC, "continuity.delete", "user", {"continuity_id": "it_s82_a", "cascade": True})
+        await self.d.call(f"{AGENTIC}/continuity", "continuity.delete", "user", {"continuity_id": "it_s82_a", "cascade": True})
         self.assertNotIn("it_s82_a", await self.mine())                                       # deleted with it
         with self.assertRaises(Exception) as late:                                            # the mark the interface sends 300 ms after a read
             await self.mark("it_s82_a", 5)
@@ -103,7 +103,7 @@ class S83ManyWaitersDoNotFreezeTheWrapper(Scenario):
         senders = [asyncio.ensure_future(d.send(cid, mid, f"message {mid}")) for mid in ids]
         await asyncio.sleep(1.5)
         self.assertFalse(any(task.done() for task in senders))                           # all of them wait at the window
-        alive = await d.call(AGENTIC, "continuity.stranded", "user", {}, timeout=5)      # and the wrapper still answers another caller
+        alive = await d.call(f"{AGENTIC}/continuity", "continuity.stranded", "user", {}, timeout=5)      # and the wrapper still answers another caller
         self.assertEqual(alive["examined"] >= 0, True)
         await d.open_gate("gBusy")
         await asyncio.wait_for(asyncio.gather(*senders), 60)

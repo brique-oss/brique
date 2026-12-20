@@ -57,10 +57,6 @@ pub fn is_live(continuity_id: &str, run_id: Option<&str>) -> bool {
     }
 }
 
-pub fn live_run(continuity_id: &str) -> Option<String> {
-    with(|s| s.live.get(continuity_id).cloned())
-}
-
 /// The wrapper that holds a run, as its run_id says (run_<hex>@<wrapper>); "" when it does not say.
 pub fn owner_of(run_id: Option<&str>) -> String {
     run_id.and_then(|r| r.rsplit_once('@')).map(|(_, owner)| owner.to_string()).unwrap_or_default()
@@ -77,14 +73,43 @@ pub fn is_alive(port: &dyn super::port::Port, continuity_id: &str, run_id: Optio
         return false;
     }
     let asked = port.call(
-        &format!("{}/liveness.{owner}", super::ids::CONTEXT),
+        &format!("{}/runtime/liveness.{owner}", super::ids::CONTEXT),
         &brique_wrapper::json!({"continuity_id": continuity_id, "run_id": run_id}),
     );
+    alive_by_answer(&asked)
+}
+
+/// What the answer of the holder says of the run. Dead only on a positive answer (review X3-13): `live` false, or
+/// `not_found` (no wrapper of that name serves the question). Any other refusal says nothing about the run, which
+/// stays alive and is never stolen.
+fn alive_by_answer(asked: &Result<Map<String, Value>, super::errors::Fault>) -> bool {
     match asked {
-        Ok(answer) => answer.get("live") == Some(&Value::Bool(true)),
+        Ok(answer) => answer.get("live") != Some(&Value::Bool(false)),
         Err(f) if f.is("BusyError") || f.class == "TimeoutError" => true,
-        Err(f) if f.is_agentic() => false,
+        Err(f) if f.is_agentic() => f.code.as_deref() != Some("not_found"),
         Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod alive_tests {
+    use super::*;
+    use super::super::errors::Fault;
+
+    fn answer(live: bool) -> Map<String, Value> {
+        let mut map = Map::new();
+        map.insert("live".into(), Value::Bool(live));
+        map
+    }
+
+    #[test]
+    fn a_run_is_dead_only_on_a_positive_answer() {
+        assert!(!alive_by_answer(&Ok(answer(false))));
+        assert!(!alive_by_answer(&Err(Fault::engine("not_found", "not_found", "no such wrapper", Default::default()))));
+        assert!(alive_by_answer(&Ok(answer(true))));
+        for (code, reason) in [("unauthorized", "capability_denied"), ("internal", "internal"), ("unavailable", "wrapper_starting")] {
+            assert!(alive_by_answer(&Err(Fault::engine(code, reason, "refused", Default::default()))), "{code}/{reason}");
+        }
     }
 }
 
@@ -103,26 +128,4 @@ pub fn wait_change(continuity_id: &str, timeout_s: f64) {
             event.clear();
         }
     }
-}
-
-/// The table, in the order runs were marked (what the corpus records as `live`).
-pub fn snapshot() -> Map<String, Value> {
-    with(|s| s.order.iter().map(|c| (c.clone(), Value::from(s.live[c].clone()))).collect())
-}
-
-/// Replace the table (the replay of the corpus starts each run with the recorded one).
-pub fn replace(table: &Map<String, Value>) {
-    with(|s| {
-        s.live.clear();
-        s.order.clear();
-        for (cid, run) in table {
-            s.live.insert(cid.clone(), super::py::str_of(run));
-            s.order.push(cid.clone());
-            s.events.entry(cid.clone()).or_insert_with(Event::new);
-        }
-    });
-}
-
-pub fn reset() {
-    with(|s| *s = State::default());
 }

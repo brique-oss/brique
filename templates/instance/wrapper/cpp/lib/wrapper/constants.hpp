@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <cstddef>
+
 namespace wrapper {
 
 inline constexpr const char* kKindIntention = "intention";
@@ -31,6 +33,10 @@ inline constexpr const char* kStatusError = "error";
 inline constexpr const char* kCapWrapperReady = "wrapper_ready";
 inline constexpr const char* kCapWrapperStop = "wrapper_stop";
 inline constexpr const char* kCapMatterRead = "matter.read";
+
+// A parameter or result travels inline up to 64 KiB, measured as in every runtime (Wrapper.md section 17.3): a text by its UTF-8
+// bytes, any other value by its compact UTF-8 JSON.
+inline constexpr std::size_t kInlineLimitBytes = 64U * 1024U;
 inline constexpr const char* kCapMatterWrite = "matter.write";
 inline constexpr const char* kCapMatterSubscribe = "matter.subscribe";
 inline constexpr const char* kCapMatterUnsubscribe = "matter.unsubscribe";

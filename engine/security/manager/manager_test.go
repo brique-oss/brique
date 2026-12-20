@@ -17,8 +17,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,5 +411,66 @@ func TestTheEngineMaintainsItsReplayJournal(t *testing.T) {
 			t.Fatalf("the engine never freed its replay journal: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The security time floor follows a running engine, not only its stop: it moves to now
+// when the engine starts and every ClockCheckpointInterval, so an engine killed without
+// its stop leaves it at most one interval behind (review A1-13).
+func TestTheSecurityTimeFloorFollowsARunningEngine(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authorityPublic, authorityPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityID, _ := trust.SigningKeyID(authorityPublic)
+	writeGeneration(t, directory, "g1", trust.Authority{KeyID: authorityID, PublicKey: authorityPublic}, authorityPrivate, "1", "", "https://first.example/brique")
+	start := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(start.UnixMilli())
+	options := Options{
+		SecurityDirectory: directory, InitialGeneration: "g1", RequireReadOnlyKeyFiles: true,
+		Now: func() time.Time { return time.UnixMilli(clock.Load()).UTC() }, ClockCheckpointInterval: -1,
+	}
+	first, err := Start(options, emptyCatalog(), junction.NewContextCommRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := activation.NewStore(directory, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor := func() string {
+		state, _, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.SecurityTimeFloorMS
+	}
+
+	clock.Store(start.Add(time.Hour).UnixMilli())
+	options.InitialGeneration, options.ClockCheckpointInterval = "", 10*time.Millisecond
+	running, err := Start(options, emptyCatalog(), junction.NewContextCommRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = running.Close() })
+	if got, want := floor(), strconv.FormatInt(start.Add(time.Hour).UnixMilli(), 10); got != want {
+		t.Fatalf("floor after the start = %s, want %s", got, want)
+	}
+	later := strconv.FormatInt(start.Add(2*time.Hour).UnixMilli(), 10)
+	clock.Store(start.Add(2 * time.Hour).UnixMilli())
+	deadline := time.Now().Add(5 * time.Second)
+	for floor() != later {
+		if time.Now().After(deadline) {
+			t.Fatalf("floor while running = %s, want %s", floor(), later)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

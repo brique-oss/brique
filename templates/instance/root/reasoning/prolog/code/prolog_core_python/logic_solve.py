@@ -11,6 +11,7 @@ DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS = 5000, 60000
 
 
 # <brique:capacity name="logic.solve">
+# <brique:section id="#root">
 async def logic_solve(params) -> dict:
     """A logical_deduction problem becomes what its knowledge entails for its query (capacity/logic.solve.json)."""
     from wrapper.errors import CapacityCallError
@@ -24,6 +25,7 @@ async def logic_solve(params) -> dict:
         raise CapacityCallError("invalid", str(exc), {"reason": "invalid_params"}) from exc
 
     # --- #validate: independently, even after a preparation ---------------------------------------------------------
+    # <brique:section id="#validate">
     report = await checks.check(problem)
     if not report["valid"]:
         return result.invalid(report["errors"])
@@ -33,5 +35,6 @@ async def logic_solve(params) -> dict:
     stopped, tuples = await prolog.search(facts, rules, conditions, returned, limit, timeout_ms / 1000.0)
 
     # --- #classify ----------------------------------------------------------------------------------------------------
+    # <brique:section id="#classify">
     return result.classify(stopped, tuples, returned, limit)
 # </brique:capacity>

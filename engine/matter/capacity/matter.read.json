@@ -82,8 +82,14 @@
           "When data is requested in brique mode, the payload exposes either inline bytes metadata or an HTTP lease handle according to the substance access policy."
         ],
         "failure": [
-          "The capacity fails when matter_id is missing or the addressed matter is absent from the runtime catalog.",
-          "The capacity fails when a requested descriptor section cannot be read or when payload access is refused by the substance mode."
+          "code invalid, reason \"matter id is missing\": matter_id is missing.",
+          "code refused, reason \"matter id is not in the catalogue\": the Matter is not in the runtime catalog (an external caller is told not_found).",
+          "code refused, reason \"payload is missing\": the substance file is absent; code refused, reason \"mode invalid\" or \"wrapper not started data unavailable\": the substance mode does not allow the read, or the owning wrapper is not running.",
+          "code invalid, reason \"payload is invalid\" or \"request invalid\": data_range or another read parameter is malformed.",
+          "code refused, reason quota_reached: a download lease is needed and the lease quota is reached.",
+          "code internal, reason algorithm_robustness_failed or \"failure during IO operation\": the descriptor or substance cannot be read.",
+          "code unavailable, reason lease_unbound, outcome not_run: a lease opened for an external caller cannot be bound to it (its channel closed meanwhile, or no trust runtime); the lease is closed and nothing is done.",
+          "The quarantine guard of engine/README.md applies."
         ],
         "notes": [
           "Use read_mode to control which sections are returned; want_* params have no effect in any scenario.",

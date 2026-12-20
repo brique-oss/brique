@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentRuntime, launcherBinary, macApplicationPath, parseArgs, runtimeName, runtimePaths, serviceDefinition } from "./setup.mjs";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { currentRuntime, launcherBinary, macApplicationPath, parseArgs, runtimeName, runtimePaths, serviceDefinition, writeFileDurable } from "./setup.mjs";
+import { existsSync, fsyncSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -62,4 +62,15 @@ test("a runtime package is named after the build time and the pointer finds the 
   assert.equal(currentRuntime(root), path.join(parent, "20261122t102030z"));
   writeFileSync(pointer, "../escape\n");
   assert.equal(currentRuntime(root), null);
+});
+
+test("the runtime pointer is flushed with its folder before it counts as written", () => {
+  const folder = mkdtempSync(path.join(os.tmpdir(), "brique-pointer-"));
+  const pointer = path.join(folder, "CURRENT");
+  writeFileSync(pointer, "old\n");
+  let flushes = 0;
+  writeFileDurable(pointer, "brique-runtime-2\n", { fsync: (fd) => { flushes++; fsyncSync(fd); } });
+  assert.equal(readFileSync(pointer, "utf8"), "brique-runtime-2\n");
+  assert.equal(existsSync(`${pointer}.new`), false);
+  assert.equal(flushes, process.platform === "win32" ? 1 : 2);
 });

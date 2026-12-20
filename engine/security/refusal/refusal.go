@@ -80,13 +80,40 @@ func IsNonexistence(problem *circulation.ResponseProblem) bool {
 // IsNonexistenceReason is IsNonexistence for a bare reason string (item errors).
 func IsNonexistenceReason(reason string) bool { return nonexistenceReasons[reason] }
 
-// Canonicalize rewrites, in place, an error response that says "absent" into the
-// canonical not-found, keeping only the origin. Anything else is left alone.
+// Canonicalize rewrites, in place, an error response for an external caller: "no such capacity" is the same refusal
+// as "not granted" (D06, review X3-09), and any other absence is the canonical not-found; both keep only the origin.
+// Any other failure keeps its code, message and details, except the engine's own error text (details.error): it
+// is the text of a Go error and names files of the machine (review F8).
 func Canonicalize(response *circulation.Response) {
-	if response == nil || response.Error == nil || !IsNonexistence(response.Error) {
+	if response == nil || response.Error == nil {
+		return
+	}
+	if reason, _ := response.Error.Details[circulation.KeyReason].(string); reason == circulation.ValueReasonUnknownCap {
+		response.Error = CapabilityDenied(response.Error.Origin)
+		return
+	}
+	if !IsNonexistence(response.Error) {
+		response.Error = withoutErrorText(response.Error)
 		return
 	}
 	response.Error = NotFound(response.Error.Origin)
+}
+
+// withoutErrorText returns the problem without details.error, copied so that the
+// family's own details map is left as it was.
+func withoutErrorText(problem *circulation.ResponseProblem) *circulation.ResponseProblem {
+	if _, has := problem.Details[circulation.KeyErrorText]; !has {
+		return problem
+	}
+	details := make(map[string]any, len(problem.Details)-1)
+	for key, value := range problem.Details {
+		if key != circulation.KeyErrorText {
+			details[key] = value
+		}
+	}
+	copied := *problem
+	copied.Details = details
+	return &copied
 }
 
 // ItemNotFound is the per-element error of a multi-element request, for an
@@ -127,4 +154,36 @@ func CanonicalizeItem(item map[string]any) bool {
 	item[circulation.KeyError] = ItemError()
 	delete(item, circulation.KeyPath)
 	return true
+}
+
+// opaqueItemMessages are the texts an external caller reads for an element that
+// failed on the engine's side: the family's own message is the text of a Go error
+// and names files of the machine (review F3). Validation messages are kept: they
+// are about the caller's own request.
+var opaqueItemMessages = map[string]string{
+	circulation.ValueCodeReadFail: "the element cannot be read",
+	circulation.ValueCodeInternal: "internal failure",
+}
+
+// ScrubItem rewrites the error of one answered element that failed on the
+// engine's side: its message becomes a fixed text and details.error is dropped.
+// It returns whether it changed the element.
+func ScrubItem(item map[string]any) bool {
+	problem, isMap := item[circulation.KeyError].(map[string]any)
+	if !isMap {
+		return false
+	}
+	changed := false
+	code, _ := problem[circulation.KeyCode].(string)
+	if fixed, opaque := opaqueItemMessages[code]; opaque && problem[circulation.KeyMessage] != fixed {
+		problem[circulation.KeyMessage] = fixed
+		changed = true
+	}
+	if details, ok := problem[circulation.KeyDetails].(map[string]any); ok {
+		if _, has := details[circulation.KeyErrorText]; has {
+			delete(details, circulation.KeyErrorText)
+			changed = true
+		}
+	}
+	return changed
 }

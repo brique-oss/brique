@@ -23,7 +23,11 @@ func TestSchedulerBoundsConcurrencyAndOrdersOneKey(t *testing.T) {
 	work := func(name string) func() {
 		return func() {
 			current := active.Add(1)
-			for current > maximum.Load() && !maximum.CompareAndSwap(maximum.Load(), current) {
+			for { // raise the maximum only from the value just compared: a fresh read could lower it
+				seen := maximum.Load()
+				if current <= seen || maximum.CompareAndSwap(seen, current) {
+					break
+				}
 			}
 			mu.Lock()
 			started = append(started, name)
@@ -77,7 +81,11 @@ func TestSchedulerRunsParallelWorkOfOneKeyTogether(t *testing.T) {
 	var peak atomic.Int32
 	work := func() {
 		current := active.Add(1)
-		for current > peak.Load() && !peak.CompareAndSwap(peak.Load(), current) {
+		for { // raise the maximum only from the value just compared: a fresh read could lower it
+			seen := peak.Load()
+			if current <= seen || peak.CompareAndSwap(seen, current) {
+				break
+			}
 		}
 		<-gate
 		active.Add(-1)

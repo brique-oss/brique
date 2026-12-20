@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const transitInlineLimit = 64 * 1024
@@ -34,13 +37,23 @@ type MatterRef struct {
 }
 
 // TransitError is a typed transit failure. Reason is one of: not_found,
-// type_mismatch.
+// type_mismatch, wrong_wrapper, unreadable, invalid_reference, unsupported
+// (the reasons of every runtime, vectors/failures.json).
 type TransitError struct {
 	Reason  string
 	Message string
 }
 
 func (e *TransitError) Error() string { return e.Message }
+
+// Code is the code a transit failure is answered with: not_found when its
+// reason is not_found, invalid otherwise (Wrapper.md section 14, "Failures").
+func (e *TransitError) Code() string {
+	if e.Reason == "not_found" {
+		return "not_found"
+	}
+	return "invalid"
+}
 
 // newMatterRef builds a MatterRef from its three wire fields. It reports false
 // unless context and id are non-empty strings (surrounding whitespace ignored)
@@ -123,18 +136,24 @@ func NewTransitService(runtime *Runtime) (*TransitService, error) {
 	if err != nil {
 		return nil, err
 	}
-	allowed := runtime.ctxDir
+	// Every runtime exchanges canonical paths: the context directory the engine gives can include a system alias (/var on
+	// macOS), and a reference is refused when a symbolic link stands between the context tree and the file.
+	ctxDir := runtime.ctxDir
+	if canonical, err := filepath.EvalSymlinks(ctxDir); err == nil {
+		ctxDir = canonical
+	}
+	allowed := ctxDir
 	parts := strings.FieldsFunc(strings.Trim(runtime.ctxID, "/"), func(r rune) bool { return r == '/' })
 	for range parts[1:] {
 		allowed = filepath.Dir(allowed)
 	}
-	dir := filepath.Join(runtime.ctxDir, "tmp", "wrapper_"+runtime.wrapperName, "transit")
+	dir := filepath.Join(ctxDir, "tmp", "wrapper_"+runtime.wrapperName, "transit")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	service := &TransitService{
 		runtime: runtime, directory: dir, allowed: filepath.Clean(allowed), maxBytes: maxBytes,
-		ttl: time.Duration(ttlSeconds) * time.Second, httpClient: &http.Client{Timeout: 5 * time.Minute},
+		ttl: time.Duration(ttlSeconds) * time.Second, httpClient: leaseHTTPClient(5 * time.Minute),
 		objects: make(map[string]any),
 	}
 	service.sweepFiles()
@@ -214,7 +233,7 @@ func (s *TransitService) emit(value any, target Address, origin *IntentionMsg, e
 	} else if text, ok := value.(string); ok {
 		format, data = "text", []byte(text)
 	} else {
-		data, err = json.Marshal(value)
+		data, err = encodeCompact(value)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode transit value: %w", err)
@@ -233,7 +252,7 @@ func (s *TransitService) emit(value any, target Address, origin *IntentionMsg, e
 // a list inside the list, is one element). The result is used only if it is small enough to travel inline; otherwise what was
 // posted is released and nil is returned: the caller keeps the whole list, as for any large value.
 func (s *TransitService) emitList(items []any, target Address, origin *IntentionMsg, delegation ...string) ([]any, error) {
-	whole, err := json.Marshal(items)
+	whole, err := encodeCompact(items)
 	if err != nil {
 		return nil, fmt.Errorf("encode transit value: %w", err)
 	}
@@ -253,7 +272,7 @@ func (s *TransitService) emitList(items []any, target Address, origin *Intention
 		}
 		emitted = append(emitted, out)
 	}
-	encoded, err := json.Marshal(emitted)
+	encoded, err := encodeCompact(emitted)
 	if err == nil && len(encoded) <= transitInlineLimit {
 		return emitted, nil
 	}
@@ -263,7 +282,7 @@ func (s *TransitService) emitList(items []any, target Address, origin *Intention
 
 func (s *TransitService) writeFile(data []byte, format string) (map[string]any, error) {
 	if len(data) > s.maxBytes {
-		return nil, fmt.Errorf("transit payload exceeds configured file limit")
+		return nil, &TransitError{Reason: "unsupported", Message: fmt.Sprintf("transit payload is %d bytes, limit is %d; use a Matter", len(data), s.maxBytes)}
 	}
 	name := "transit_" + newID() + ".bin"
 	path := filepath.Join(s.directory, name)
@@ -304,7 +323,7 @@ func (p *Params) Value(key string) (any, error) {
 			}
 		}
 		p.mu.Unlock()
-		return nil, fmt.Errorf("missing parameter %q", key)
+		return nil, &TransitError{Reason: "not_found", Message: fmt.Sprintf("missing parameter %q", key)}
 	}
 	p.mu.Unlock()
 	value, err := p.resolveParam(raw)
@@ -577,7 +596,7 @@ func (s *TransitService) resolve(raw any, origin *IntentionMsg, delegation ...st
 	}
 	if id, ok := ref["@object"].(string); ok && exactKeys(ref, "@object", "wrapper", "type") {
 		if asString(ref["wrapper"]) != s.runtime.wrapperName {
-			return nil, fmt.Errorf("object belongs to another wrapper")
+			return nil, &TransitError{Reason: "wrong_wrapper", Message: fmt.Sprintf("object reference belongs to wrapper %q, not %q", asString(ref["wrapper"]), s.runtime.wrapperName)}
 		}
 		s.mu.Lock()
 		value, found := s.objects[id]
@@ -586,21 +605,16 @@ func (s *TransitService) resolve(raw any, origin *IntentionMsg, delegation ...st
 		}
 		s.mu.Unlock()
 		if !found {
-			return nil, fmt.Errorf("transit object not found")
+			return nil, &TransitError{Reason: "not_found", Message: fmt.Sprintf("object %q is not posted (already taken or never posted)", id)}
 		}
 		return value, nil
 	}
 	if path, ok := ref["@file"].(string); ok && exactKeys(ref, "@file", "format") {
-		clean := filepath.Clean(path)
-		rel, err := filepath.Rel(s.allowed, clean)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf("transit file outside context tree")
+		clean, err := s.checkedTransitPath(path)
+		if err != nil {
+			return nil, err
 		}
-		info, err := os.Lstat(clean)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("invalid transit file")
-		}
-		data, err := os.ReadFile(clean)
+		data, err := s.readTransitFile(clean)
 		if err != nil {
 			return nil, err
 		}
@@ -711,7 +725,10 @@ func (s *TransitService) release(value any, intention *IntentionMsg, received bo
 		return nil
 	}
 	if path, ok := ref["@file"].(string); ok {
-		_ = os.Remove(path)
+		// only a transit file is deleted: a reference that does not point to one is left alone, as when it is read
+		if clean, err := s.checkedTransitPath(path); err == nil {
+			_ = os.Remove(clean)
+		}
 		return nil
 	}
 	if !isTransientMatterRef(ref) {
@@ -850,19 +867,87 @@ func (s *TransitService) readMatterData(data map[string]any, size int) ([]byte, 
 	return nil, fmt.Errorf("unsupported Matter data kind")
 }
 
+// encodeCompact is the reference serialization every runtime measures the 64 KiB inline limit on (Wrapper.md section 17.3):
+// compact JSON in UTF-8, without HTML escaping (json.Marshal writes <, > and & in six bytes each).
+func encodeCompact(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+}
+
 func decodeTransit(data []byte, format string) (any, error) {
 	if format == "bytes" {
 		return data, nil
 	}
+	if format != "text" && format != "json" {
+		return nil, &TransitError{Reason: "invalid_reference", Message: fmt.Sprintf("unknown transit format %q", format)}
+	}
+	if !utf8.Valid(data) {
+		return nil, &TransitError{Reason: "unreadable", Message: fmt.Sprintf("cannot decode transit file as %s: not UTF-8", format)}
+	}
 	if format == "text" {
 		return string(data), nil
 	}
-	if format == "json" {
-		var out any
-		err := json.Unmarshal(data, &out)
-		return out, err
+	var out any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, &TransitError{Reason: "unreadable", Message: fmt.Sprintf("cannot decode transit file as json: %v", err)}
 	}
-	return nil, fmt.Errorf("unknown transit format %q", format)
+	return out, nil
+}
+
+// checkedTransitPath accepts only a transit file: an absolute path <tree>/.../tmp/wrapper_<name>/transit/transit_<id> inside the
+// instance context tree, with no symbolic link from the tree down to the file. The receiver deletes what it reads and what it
+// releases, so anything else is refused, as in every runtime (vectors/failures.json).
+func (s *TransitService) checkedTransitPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", &TransitError{Reason: "invalid_reference", Message: "an @file reference must be an absolute path"}
+	}
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	work := filepath.Dir(dir)
+	if filepath.Base(dir) != "transit" || !strings.HasPrefix(filepath.Base(work), "wrapper_") ||
+		filepath.Base(filepath.Dir(work)) != "tmp" || !strings.HasPrefix(filepath.Base(clean), "transit_") {
+		return "", &TransitError{Reason: "invalid_reference", Message: "an @file reference must point to a transit file"}
+	}
+	rel, err := filepath.Rel(s.allowed, clean)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", &TransitError{Reason: "invalid_reference", Message: "an @file reference must stay inside the instance context tree"}
+	}
+	current := s.allowed
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			break // what does not exist cannot be a link; reading it says not_found
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", &TransitError{Reason: "invalid_reference", Message: "an @file reference must not contain a symbolic link"}
+		}
+	}
+	return clean, nil
+}
+
+// readTransitFile reads a checked transit file within the configured file limit.
+func (s *TransitService) readTransitFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err == nil && info.Size() > int64(s.maxBytes) {
+		return nil, &TransitError{Reason: "unsupported", Message: fmt.Sprintf("transit file is %d bytes, limit is %d; use a Matter", info.Size(), s.maxBytes)}
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &TransitError{Reason: "not_found", Message: fmt.Sprintf("transit file %q does not exist (already consumed?)", filepath.Base(path))}
+	}
+	if err != nil {
+		return nil, &TransitError{Reason: "unreadable", Message: fmt.Sprintf("cannot read transit file %q", filepath.Base(path))}
+	}
+	if len(data) > s.maxBytes {
+		return nil, &TransitError{Reason: "unsupported", Message: fmt.Sprintf("transit file is %d bytes, limit is %d; use a Matter", len(data), s.maxBytes)}
+	}
+	return data, nil
 }
 func isScalar(value any) bool {
 	switch value.(type) {

@@ -27,7 +27,7 @@
       "description": "Retrouve des éléments du monde par leurs champs sémantiques, avec les valeurs exactes du vocabulaire. Paramètres exacts : {\"ctx_id\": \"/root/atelier/validation_agentic\", \"ctx_mode\": \"subtree\", \"element_kind\": \"capacity\", \"filters\": [{\"path\": \"objective.domaine\", \"op\": \"LIKE\", \"value\": \"livraison\"}, {\"path\": \"objective.action\", \"op\": \"LIKE\", \"value\": \"suivre\"}], \"limit\": 10}. Les filtres s'ajoutent (ET) : un domaine seul liste toutes les capacités du sujet, domaine + action désigne la capacité."
     },
     {
-      "ref": "/root/agentic/continuity.create",
+      "ref": "/root/agentic/continuity/continuity.create",
       "target_type": "user",
       "description": "Créer une sous-continuité, notamment avec un pilote-Capacity découvert et contractuellement vérifié."
     }
@@ -47,10 +47,10 @@
   "allowed_capacities": [
     "/root/vocabulary.query",
     "/root/meaning.query",
-    "/root/agentic/continuity.create",
-    "/root/agentic/mailbox.send",
-    "/root/agentic/pilot.activate",
-    "/root/agentic/continuity.project",
+    "/root/agentic/continuity/continuity.create",
+    "/root/agentic/mailbox/mailbox.send",
+    "/root/agentic/runtime/pilot.activate",
+    "/root/agentic/continuity/continuity.project",
     "/root/atelier/validation_agentic/*/matter.read"
   ],
   "allowed_contexts": [

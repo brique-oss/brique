@@ -7,6 +7,7 @@ from logical_deduction import preparation
 
 
 # <brique:capacity name="logic.prepare_step">
+# <brique:section id="#root">
 async def logic_prepare_step(params) -> dict:
     """One event of the preparation of logic.prepare becomes its next step (capacity/logic.prepare_step.json)."""
     from wrapper.errors import CapacityCallError

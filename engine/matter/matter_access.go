@@ -81,6 +81,10 @@ func mustBuildMatterAccessRegistry() *access.Registry {
 	return registry
 }
 
+// Shared extractors contain only operation definitions. Admission reads the
+// receiving Loop's runtime and the authority carried by each Delivery.
+var matterAccessRegistry = mustBuildMatterAccessRegistry()
+
 func (l *MatterLoop) extractResourceAccesses(in circulation.Intention) ([]access.ResourceAccess, error) {
 	if l == nil || l.accessRegistry == nil {
 		return nil, fmt.Errorf("Matter resource extractor registry is unavailable")
@@ -255,4 +259,4 @@ func strictStringListParam(params map[string]any, key string) ([]string, error) 
 
 // AccessRegistry returns the extractor registry of the Matter family, for the
 // generated security matrix and for parity checks. It is a fresh, immutable registry.
-func AccessRegistry() *access.Registry { return mustBuildMatterAccessRegistry() }
+func AccessRegistry() *access.Registry { return matterAccessRegistry }

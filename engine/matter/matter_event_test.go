@@ -17,7 +17,6 @@
 package matter
 
 import (
-	"sync"
 	"testing"
 	"time"
 
@@ -102,7 +101,7 @@ func newMatterEventHarness() (*MatterLoop, chan circulation.Message) {
 		frame:         frame,
 		done:          make(chan struct{}),
 		catalogMatter: map[string]CatalogEntry{},
-		locks:         map[string]*sync.RWMutex{},
+		locks:         map[string]*itemLock{},
 		subs:          map[string]map[string]MatterSubscription{},
 	}
 	return l, commCh
@@ -212,6 +211,7 @@ func TestMatterEvent_N1_MEV_04_SubscribeBriqueModeStoresLocal(t *testing.T) {
 	}
 }
 
+//brique:covers matter.subscribe | Wrapper-mode subscriptions are delegated to the owning wrapper boundary
 func TestMatterEvent_N1_MEV_05_SubscribeWrapperModeDelegatesOrRefuses(t *testing.T) {
 	l, commCh := newMatterEventHarness()
 	l.catalogMatter["m1"] = CatalogEntry{Brique: map[string]any{circulation.KeySubstanceMode: circulation.ValueModeWrapper, configuration.KeyWrpName: "w1"}}
@@ -292,6 +292,7 @@ func TestMatterEvent_N1_MEV_07_UnsubscribeBriqueMode(t *testing.T) {
 	}
 }
 
+//brique:covers matter.unsubscribe | Wrapper-mode unsubscribe requests are forwarded unchanged to the owning wrapper boundary.
 func TestMatterEvent_N1_MEV_08_UnsubscribeWrapperModeDelegates(t *testing.T) {
 	l, commCh := newMatterEventHarness()
 	l.catalogMatter["m1"] = CatalogEntry{Brique: map[string]any{circulation.KeySubstanceMode: circulation.ValueModeWrapper, configuration.KeyWrpName: "w1"}}

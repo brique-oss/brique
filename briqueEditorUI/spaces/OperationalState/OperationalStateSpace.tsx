@@ -24,7 +24,9 @@ import { UiProjectionsSection } from "./UiProjections/UiProjectionsSection.js";
 import { SemanticFieldSection } from "./SemanticField/SemanticFieldSection.js";
 import { WrappersSection } from "./Wrappers/WrappersSection.js";
 import { TraceSection } from "./Trace/TraceSection.js";
+import { startChainedPoll } from "./chainedPoll.js";
 import type { ReadStatePayload } from "../../Brique_Substrate/capability/typed.js";
+import { refusalText } from "./refusal.js";
 
 export type RuntimeSnapshot =
   | { kind: "empty" }
@@ -42,37 +44,31 @@ export function OperationalStateSpace({ selectedContext }: OperationalStateSpace
   const [expanded, setExpanded] = useState(false);
   const [readRequestId, setReadRequestId] = useState(0);
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot>({ kind: "empty" });
-  const seqRef = useRef(0);
   const failRef = useRef(0);
 
   const payload = snapshot.kind === "ready" ? snapshot.payload : undefined;
 
-  // Silent auto-poll every second when expanded — never goes through "loading"
+  // Silent auto-poll when expanded — never goes through "loading". Chained (review I-01): the next read starts a second after
+  // the previous one ended, so a slow answer is applied and every failure counts; a change of Context stops the old poll.
   useEffect(() => {
     if (!expanded || !selectedContext) return;
-    const t = setInterval(async () => {
-      const seq = ++seqRef.current;
-      try {
-        const result = await client.read.state(selectedContext, {
-          include: ["context", "trace", "wrappers", "families", "interfaces"],
-        });
-        if (seq !== seqRef.current) return;
+    failRef.current = 0;
+    const failed = (message: string) => {
+      if (++failRef.current >= 3) setSnapshot({ kind: "error", message });
+    };
+    return startChainedPoll({
+      read: () => client.read.state(selectedContext, { include: ["context", "trace", "wrappers", "families", "interfaces"] }),
+      onResult: (result) => {
         if (result.ok && result.payload) {
           failRef.current = 0;
           setSnapshot({ kind: "ready", payload: result.payload, acquiredAt: new Date() });
         } else {
-          if (++failRef.current >= 3) {
-            setSnapshot({ kind: "error", message: result.error?.message ?? "read.state failed" });
-          }
+          failed(refusalText({ status: "error", error: result.error }) ?? "read.state failed");
         }
-      } catch (err) {
-        if (seq !== seqRef.current) return;
-        if (++failRef.current >= 3) {
-          setSnapshot({ kind: "error", message: err instanceof Error ? err.message : "unreachable" });
-        }
-      }
-    }, 1000);
-    return () => clearInterval(t);
+      },
+      onError: (err) => failed(err instanceof Error ? err.message : "unreachable"),
+      periodMs: 1000,
+    });
   }, [expanded, selectedContext, client]);
 
   return (

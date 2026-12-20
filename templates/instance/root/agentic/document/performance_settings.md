@@ -4,7 +4,7 @@
 
 Principle established by the architect on 11 November 2026: **performance adapts through configuration, not code**. Every limit, timeout, queue size, or attempt count that affects load must be configurable for an instance without source changes or recompilation. This document lists those settings layer by layer: where they are configured, their defaults, what they protect, what they cost, and what measurements revealed. A setting that remains a constant is identified as such with the decision still required.
 
-The measurements below come from the load investigation of November 11, 2026 (scripts in `code/agentic_core/tests/load/`, with the results summarized in its `README.md`).
+The measurements below come from the load investigation of November 11, 2026. They describe the configuration measured at that time. The current template configures 128 execution jobs in `/root/agentic` and 16 in each responsibility subcontext. The execution-slot and queue settings apply separately to each named wrapper. Waiting Continuities yield slots, so the slot count alone does not determine the number of active Continuities. The real-model suite has exercised eight concurrent Continuities. See [the concurrency model](agentic_core_concurrency_model.md) for coordination across wrappers.
 
 ## 1. Engine settings
 
@@ -18,7 +18,7 @@ These live in `root/context.json` and each context's `context.json`. The engine 
 | `max_concurrent_jobs` | `engine_config.execution` | 1024 | concurrent user jobs in the execution family | not reached during measurement |
 | `ping_interval_ms`, `write_timeout_ms`, `read_limit` | `engine_config.communication.websocket_listener` | 20,000; 5,000; 4 MiB | connection health and writes | the 5 s write bound is a possible close cause, not observed |
 | `inline_max_bytes`, `max_upload_bytes`, `lease_ttl_ms` | `engine_config.matter` | 256 KiB; 256 MiB; 30 s | inline serving size and HTTP lease beyond it | a pilot journal quickly exceeds 256 KiB and then uses a lease |
-| `default_invoke_timeout_ms`, `ready_timeout_ms`, `stop_timeout_ms` | wrapper entries under `engine_config.execution` | 0, meaning none; 2000; 1000 | wrapper call, startup, and shutdown timeouts | `agentic_core` starts on demand without supervision |
+| `default_invoke_timeout_ms`, `ready_timeout_ms`, `stop_timeout_ms` | wrapper entries under `engine_config.execution` | 0, meaning the engine default (10 s of silence, renewed by each `running`); 2000; 1000 | wrapper call, startup, and shutdown timeouts | `agentic_core` starts on demand without supervision |
 | trace `enabled`, `level`, `ring_capacity`, `flush_every_n`, `flush_every_interval`, `segment_max_bytes` | `engine_config.trace` | disabled; `normal`; 64; 8; 20; 1 MiB | recorded trace volume | **a 64-entry buffer loses lines under bursts**. Load measurement uses `ring_capacity` 65535 and `flush_every_n` 1, producing about 636 MiB of segments in one morning |
 
 ## 2. Wrapper library settings
@@ -39,7 +39,7 @@ These are settings of the wrapper library, shared by every wrapper of the instan
 | `BRIQUE_CAS_ATTEMPTS` | 12 | 1 | attempts | ignored | Attempts of a read-recompute-write that keeps losing the race on the revision. |
 | `BRIQUE_CAS_PAUSE_BASE_MS` | 2 | 0 | ms | ignored | After a lost race, a pause of random length up to this, doubled at each attempt. |
 | `BRIQUE_CAS_PAUSE_CAP_MS` | 50 | 0 | ms | ignored | Ceiling of the pause after a lost race: writers that lost the same round do not come back together. |
-| `BRIQUE_HEARTBEAT_MS` | 10000 | 50 | ms | ignored | Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it). |
+| `BRIQUE_HEARTBEAT_MS` | 3000 | 50 | ms | ignored | Period of the `running` acknowledgement of a long capacity (it renews the inactivity budget of whoever waits for it). |
 
 What measurements showed:
 
@@ -54,7 +54,7 @@ What a running wrapper really uses is written to its log at start (`settings_not
 
 ## 3. `agentic_core` settings
 
-These variables share the wrapper environment and use the `BRIQUE_AGENTIC_<NAME>` prefix. They are declared in the settings registry of the library (`substrate/settings.py`), with **exactly the same defaults** as the former constants, so behavior is unchanged until configured. A value of the wrong numeric type or below its minimum is ignored. The table is generated from the declarations (`python3 -m substrate.settings`, from `code/agentic_core`).
+These variables share the wrapper environment and use the `BRIQUE_AGENTIC_<NAME>` prefix. They are declared in the settings registry of the library (`substrate/settings.py`), with **exactly the same defaults** as the former constants, so behavior is unchanged until configured. A value of the wrong numeric type or below its minimum is ignored. The table is generated from the declarations (`python3 -m substrate.settings`, from `code/agentic_core_python`).
 
 | Variable | Default | Min. | Invalid value | What it sets |
 |---|---|---|---|---|
@@ -99,11 +99,11 @@ The block retries a call refused as `busy`: sending a message, starting a conver
 
 | Option | Default | Min. | Controls |
 |---|---:|---:|---|
-| `LocalWebSocketRelay.maxRetries` | **12**, formerly 5 or about 6 s | 0 | reconnection attempts after interruption before giving up. The count resets after every successful connection; 12 attempts with delays starting at 0.2 s and doubling to 30 s tolerate about 2 min 45 s of engine unavailability |
+| `LocalWebSocketRelay.maxRetries` | **no limit** (formerly 12, about 2 min 45 s) | 0 | reconnection attempts after interruption before giving up. The count resets after every successful connection. A send after the relay gave up resolves the engine's address again and starts a new series (review H-02) |
 | `baseRetryDelayMs`, `maxRetryDelayMs` | 200; 30,000 | 0; 0 | delay before first attempt, doubled and capped |
-| `WebSocketTransport` in direct Pulse mode outside Spark: same settings | 5; 200; 30,000 | | unchanged, because the architect selected only the Spark relay increase |
+| `WebSocketTransport` in direct Pulse mode outside Spark: same settings | **no limit** (formerly 5); 200; 30,000 | | `resolveUrl`, when given, is read again before each attempt (review I-06) |
 
-Neither reconnects after close code **4001**, meaning the route was taken by another client. Invalid settings are ignored.
+Neither reconnects by itself after close code **4001**, meaning the route was taken by another client: the state is **`replaced`**, the window says so and offers **Take back control**, which calls `reconnect()` (decision A, review H-10). Invalid settings are ignored.
 
 ## 5. Test infrastructure
 

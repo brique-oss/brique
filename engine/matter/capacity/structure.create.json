@@ -54,8 +54,9 @@
           "Successful creation writes the structure JSON file and registers the new structure in the local runtime catalog."
         ],
         "failure": [
-          "The capacity refuses creation when the designated or generated structure_id already exists in the runtime catalog.",
-          "The capacity fails when the supplied structure cannot be marshaled or committed to disk."
+          "code invalid, reason \"payload is invalid\": the supplied structure cannot be encoded.",
+          "code refused, reason \"element already exist\": the target identifier already exists in the runtime catalog.",
+          "code internal, reason \"failure during IO operation\": the structure cannot be written."
         ],
         "notes": [
           "Structure content is treated as opaque by the engine.",

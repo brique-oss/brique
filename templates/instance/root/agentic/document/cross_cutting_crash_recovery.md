@@ -67,15 +67,13 @@ No additional hidden state must be needed to understand what was in progress.
 
 ## Who triggers the recovery
 
-Recovery is **explicit**. Nothing restarts a continuity by itself at wrapper restart: a `running` or `waiting` continuity whose run is dead resumes when a message arrives for it (the wake-up of `mailbox.send` detects the orphan), or when the architect calls `pilot.recover`. This capacity asks `continuity.stranded` which continuities cannot continue by themselves, and wakes them with `pilot.activate` (`wake`), without creating a message or replaying an intention. A restart therefore incurs no inference cost that nobody asked for.
+Recovery is **explicit**. Nothing restarts a continuity by itself at wrapper restart: a `running` or `waiting` continuity whose run is dead resumes when a message arrives for it (the wake-up of `mailbox.send` detects the orphan), or when `pilot.recover` is called: by the architect, or by the interface when the person presses **Resume** on a conversation shown interrupted. This capacity asks `continuity.stranded` which continuities cannot continue by themselves, and wakes them with `pilot.activate` (`wake`), without creating a message or replaying an intention. A restart therefore incurs no inference cost that nobody asked for.
 
 ## Detection of an orphan run
 
-After a restart, a `runtime` can contain `status = running` or `status = waiting` with a `run_id` that no longer really exists.
+After a restart, a `runtime` can contain `status = running` or `status = waiting` with a `run_id` that no longer exists in its owning wrapper. The run identity carries the wrapper name (`run_<hex>@<wrapper_name>`). If the owner differs from the wrapper examining the run, the latter asks `/root/agentic/runtime/liveness.<wrapper_name>` for that Continuity and run. The owner checks its local live-run table. A busy response, timeout or other refusal leaves the run considered alive; an explicit `live: false` or a typed `not_found` permits recovery. Legacy run identifiers without an owner use the local table.
 
-This run is then considered **orphan**.
-
-Recovery must first establish this situation before modifying anything.
+Recovery establishes that the run is orphaned before acquiring its runtime with a new `run_id` under `expected_revision`. See [the concurrency model](agentic_core_concurrency_model.md) for the scope of process-local guards.
 
 ## Reconstruction of the current message
 

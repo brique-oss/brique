@@ -408,3 +408,30 @@ func TestFailuresAreAnsweredAsInEveryRuntime(t *testing.T) {
 	side.stop(t)
 	waitDone(t, done, 5*time.Second)
 }
+
+// A handler waiting for the response of an outbound call must not hold the process once the connection is lost: the
+// pending calls are cancelled before the handlers are waited for (as in Python and Rust).
+func TestALostConnectionFreesAHandlerWaitingForACall(t *testing.T) {
+	started := make(chan struct{})
+	failed := make(chan error, 1)
+	side, done := startRuntime(t, BindingsFragment{Capacities: []CapacityBinding{{Name: "ask", Handler: func(p *Params) (any, error) {
+		close(started)
+		_, err := p.Outbound().EmitAndWait(OutboundParams{ToContext: "/root/other", ToCap: "never", ToType: TypeUser, AwaitResponse: true})
+		failed <- err
+		return nil, err
+	}}}}, map[string]string{"BRIQUE_CALL_SILENCE_MS": "20000"})
+	side.call(t, "i1", "ask", Address{})
+	<-started
+	time.Sleep(100 * time.Millisecond) // the call is sent and waits
+	_ = side.conn.Close()
+	waitDone(t, done, 5*time.Second)
+	var refused *CallError
+	if err := <-failed; !errors.As(err, &refused) || refused.Code != "cancelled" {
+		t.Fatalf("the waiting call ended with %v, want a cancelled CallError", err)
+	}
+	correlator := NewAwaitCorrelator()
+	correlator.CancelAll("stopped")
+	if _, err := correlator.Register("late"); !errors.As(err, &refused) || refused.Code != "cancelled" {
+		t.Fatalf("a wait registered after CancelAll = %v, want a cancelled CallError", err)
+	}
+}

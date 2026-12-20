@@ -156,7 +156,7 @@ func TestRefusalByTheActorIsJournaledAsSuch(t *testing.T) {
 		}
 		return context, message.Intention
 	}
-	context, intention := asAlice("/root/catalog/alice")
+	context, _ := asAlice("/root/catalog/alice")
 	if context.ActorID() != "alice" {
 		t.Fatalf("actor = %q", context.ActorID())
 	}
@@ -166,7 +166,7 @@ func TestRefusalByTheActorIsJournaledAsSuch(t *testing.T) {
 	}
 
 	journal := &audit.Memory{}
-	context, intention = asAlice("/root/other")
+	context, intention := asAlice("/root/other")
 	if context.AuthorizeResource(fixture.runtime, "/root/other", "matter", "m", "read") {
 		t.Fatal("alice reads outside her scope although the principal may")
 	}

@@ -12,6 +12,7 @@ import (
 	"brique_engine/engine/circulation"
 )
 
+//brique:covers matter.read | Byte coordinates are canonical; line coordinates exist only for LF-delimited lines framing.
 func TestMatterReadByteAndLineRanges(t *testing.T) {
 	l, comm, _, _ := createAppendFixture(t, circulation.ValueFramingLines, "one\ntwo\nthree\n")
 
@@ -62,6 +63,7 @@ func TestLineRangeHandlesRecordsLargerThanScannerBuffer(t *testing.T) {
 	}
 }
 
+//brique:covers matter.read | Byte coordinates are canonical
 func TestParseMatterDataRangeRejectsAmbiguity(t *testing.T) {
 	_, err := parseMatterDataRange(map[string]any{circulation.KeyDataRange: map[string]any{
 		circulation.KeyUnit: circulation.ValueFramingBytes, circulation.KeyTail: 1, circulation.KeyOffset: 0,

@@ -17,6 +17,7 @@
 package reflexive
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -174,8 +175,42 @@ func TestReflexiveSQLiteTrace_N1_RST_01_Helpers(t *testing.T) {
 	if !isAllowedTraceOrderBy("ts_ns DESC") || isAllowedTraceOrderBy("id desc") {
 		t.Fatalf("isAllowedTraceOrderBy mismatch")
 	}
-	if !isSQLiteBusy(fmt.Errorf("database is locked")) || isSQLiteBusy(nil) {
-		t.Fatalf("isSQLiteBusy mismatch")
+	if isSQLiteBusy(fmt.Errorf("database is locked")) || isSQLiteBusy(nil) {
+		t.Fatalf("isSQLiteBusy read the words of an error")
+	}
+}
+
+// A database held by another writer is known by its SQLite result code.
+func TestReflexiveSQLiteTrace_ABusyDatabaseIsKnownByItsResultCode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "busy.sqlite")
+	holder, err := sql.Open(traceSQLiteDriverName, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	holder.SetMaxOpenConns(1)
+	if _, err := holder.Exec("CREATE TABLE t (x INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := holder.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO t VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open(traceSQLiteDriverName, path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	_, err = other.Exec("INSERT INTO t VALUES (2)")
+	if err == nil {
+		t.Fatal("a second writer was not refused")
+	}
+	if !isSQLiteBusy(err) {
+		t.Fatalf("a busy database was not recognised: %v", err)
 	}
 }
 
@@ -360,6 +395,7 @@ func TestReflexiveSQLiteTrace_RootFilterIncludesUnstampedResponses(t *testing.T)
 	}
 }
 
+//brique:covers trace.inspect | scope=context reads only the addressed Context
 func TestTraceInspect_InstanceScopeReadsChildJSONLAndOrdersGlobally(t *testing.T) {
 	l, commCh, rootDir := newReflexiveReadHarness(t)
 	l.frame.CtxId = "/root"
@@ -526,6 +562,8 @@ func TestReflexiveSQLiteTrace_N1_RST_05_ListTraceSegments(t *testing.T) {
 
 // An instance-wide read shares one budget across every Context's trace: once it is spent, the folders left are not
 // read and the answer says it is partial, so a caller waiting a few seconds gets an answer rather than a timeout.
+//
+//brique:covers trace.inspect | scope=instance shares one duration budget
 func TestTraceInstanceReadSharesOneBudget(t *testing.T) {
 	sources := make([]traceFolderSource, 0, 3)
 	base := time.Now().UTC().Add(-time.Minute)

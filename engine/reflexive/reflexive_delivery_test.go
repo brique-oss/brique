@@ -27,7 +27,7 @@ import (
 func TestReflexiveDeliveryIngressRunsValidLocalIntention(t *testing.T) {
 	loop, _, _ := newReflexiveLoopHarness(t)
 	called := make(chan circulation.Message, 1)
-	loop.caps["test.local"] = func(_ *ReflexiveLoop, msg circulation.Message) {
+	loop.testCapTable()["test.local"] = func(_ *ReflexiveLoop, msg circulation.Message) {
 		called <- msg
 	}
 	msg := circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
@@ -50,7 +50,7 @@ func TestReflexiveDeliveryIngressRunsValidLocalIntention(t *testing.T) {
 func TestReflexiveDeliveryIngressRejectsZeroValue(t *testing.T) {
 	loop, _, _ := newReflexiveLoopHarness(t)
 	called := make(chan struct{}, 1)
-	loop.caps["test.invalid"] = func(_ *ReflexiveLoop, _ circulation.Message) {
+	loop.testCapTable()["test.invalid"] = func(_ *ReflexiveLoop, _ circulation.Message) {
 		called <- struct{}{}
 	}
 

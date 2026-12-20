@@ -21,7 +21,10 @@ MODES = ("strict", "subtree")
 WORLD = "world"
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
 # <brique:capacity name="requirement.perceive">
+# <brique:section id="#root">
 async def requirement_perceive(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="requirement"), await resolve_params(params))
 # </brique:capacity>
@@ -76,6 +79,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """A situated encounter, or the explicit browsing of the world, becomes a bounded view of the accessible Requirements of the requested
     status, as evocations with the reasons they were found."""
     # --- #situation --------------------------------------------------------------------------------------------------
+    # <brique:section id="#situation">
     contexts, mode, elements, filters, world, statuses, excluded, limit, size = _situation(params)
     element_ids = [memory.element_id(e) for e in elements]
     situated_search = bool(contexts or elements)
@@ -99,13 +103,18 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             unavailable.append({"kind": kind, "ref": ref, "reason": exc.reason})
             return []
 
+    # <brique:section id="#search">
+    # <brique:section id="#situated">
     searches = [guarded("context", c, query(c, mode, [])) for c in contexts]
     if element_ids:
+        # <brique:section id="#associative">
         searches.append(guarded("element", element_ids, query("/root", "subtree", [{"path": ASSOCIATED, "op": "EQ", "value": element_ids, "match": "any"}])))
     if filters:
+        # <brique:section id="#semantic">
         searches.append(guarded("semantic", filters, query("/root", "subtree", [dict(f, op=str(f["op"]).upper()) for f in filters])))
     browse = world and not situated_search and not filters
     if browse:
+        # <brique:section id="#world">
         searches.append(guarded("world", WORLD, query("/root", "subtree", [])))
     found = await asyncio.gather(*searches)
     keys = lambda rows: {(r["ctx_id"], r["name"]) for r in rows}                    # noqa: E731
@@ -115,18 +124,23 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     browsed = keys(found[-1]) if browse else set()
 
     # --- #aggregate: #merge, #exclude, #select ---------------------------------------------------------------------------
+    # <brique:section id="#aggregate">
+    # <brique:section id="#merge">
     if situated_search:
         matches = situated | associated
         if filters:
             matches &= semantic
     else:
         matches = set(semantic) if filters else browsed
+    # <brique:section id="#exclude">
     matches = {m for m in matches if memory.element_id(memory.ref_of(*m)) not in excluded}
     group = lambda m: 0 if m in associated else (1 if m in situated else 2)          # noqa: E731
+    # <brique:section id="#select">
     ordered = sorted(matches, key=lambda m: (group(m), m[0], m[1]))
     selected, truncated = ordered[:limit], len(ordered) > limit or cut[0]
 
     # #reasons: which encountered elements each selected Requirement is associated with: its own descriptor says it
+    # <brique:section id="#reasons">
     holds: Dict[tuple, List[Dict[str, str]]] = {}
     for ctx_id in sorted({m[0] for m in selected if m in associated}):
         names = [m[1] for m in selected if m[0] == ctx_id and m in associated]
@@ -139,6 +153,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
             holds[(ctx_id, name)] = [e for e in elements if memory.element_id(e) in ids]
 
     # --- #evoke: the evocations and current statuses through requirement.read, within the size bound -----------------------
+    # <brique:section id="#evoke">
     requirements: List[Dict[str, Any]] = []
     if selected:
         read = await port.call_capacity(requirement.READ, {"requirements": [memory.ref_of(*m) for m in selected], "depth": "evocation"})

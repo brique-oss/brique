@@ -347,7 +347,7 @@ class RaceAndRecovery(Base):
                 state["done"] = True
                 # a send that read "running" just before idle was published: it did not wake anything
                 await mailbox_send.run(ctx.port, {"continuity_id": "c1", "message": {"id": "late", "from": "u", "kind": "user", "content": "late"}})
-                self.e.calls[:] = [c for c in self.e.calls if c != "fire:/root/agentic/pilot.activate"]
+                self.e.calls[:] = [c for c in self.e.calls if c != "fire:/root/agentic/runtime/pilot.activate"]
             return result
         pilot_activate._publish_idle = racing
         try:

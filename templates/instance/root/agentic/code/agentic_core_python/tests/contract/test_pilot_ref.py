@@ -7,7 +7,7 @@ from substrate.errors import InvalidRequest
 class PilotRefPolicyAndLimits(unittest.TestCase):
     def test_a_pilot_definition_may_live_in_any_context(self):
         self.assertEqual(pilot_ref.normalize({"matter_id": "pilot_x"}), {"context": "/root/agentic", "matter_id": "pilot_x"})        # the default
-        self.assertEqual(pilot_ref.normalize({"context": "/root/agentic/test/", "matter_id": " it_pilot "}), {"context": "/root/agentic/test", "matter_id": "it_pilot"})
+        self.assertEqual(pilot_ref.normalize({"context": "/root/atelier/validation_agentic/scenarios/", "matter_id": " it_pilot "}), {"context": "/root/atelier/validation_agentic/scenarios", "matter_id": "it_pilot"})
         for bad in ("agentic", "/root/*", "/root/../x", 3):
             with self.assertRaises(InvalidRequest):
                 pilot_ref.normalize({"context": bad, "matter_id": "pilot_x"})

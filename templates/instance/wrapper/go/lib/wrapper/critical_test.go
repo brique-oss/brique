@@ -67,10 +67,8 @@ func TestCriticalSectionsTakeTheirKeysInOrder(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("sections that name the same keys in a different order waited for each other")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.critical) != 0 {
-		t.Fatalf("locks leaked: %d", len(s.critical))
+	if locks := s.Stats().Locks; locks != 0 {
+		t.Fatalf("locks leaked: %d", locks)
 	}
 }
 

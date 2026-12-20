@@ -9,6 +9,7 @@ DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS = 5000, 60000
 
 
 # <brique:capacity name="constraint.solve">
+# <brique:section id="#root">
 async def constraint_solve(params) -> dict:
     """A constraint_problem becomes what can be established about it (capacity/constraint.solve.json)."""
     from wrapper.errors import CapacityCallError
@@ -21,6 +22,7 @@ async def constraint_solve(params) -> dict:
         raise CapacityCallError("invalid", str(exc), {"reason": "invalid_params"}) from exc
 
     # --- #validate: independently, even after a preparation ---------------------------------------------------------
+    # <brique:section id="#validate">
     report = checks.check(problem)
     if not report["valid"]:
         return solve.result(None, "invalid_problem", errors=report["errors"])

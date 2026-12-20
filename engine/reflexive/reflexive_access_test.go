@@ -339,7 +339,7 @@ func TestReflexiveExternalAuthorizationUsesExactResourcesAndDispatchesReviewedHa
 	}
 
 	called := make(chan struct{}, 1)
-	loop.caps["read.document"] = func(*ReflexiveLoop, circulation.Message) { called <- struct{}{} }
+	loop.testCapTable()["read.document"] = func(*ReflexiveLoop, circulation.Message) { called <- struct{}{} }
 	loop.handleInboxDelivery(allowed)
 	select {
 	case <-called:

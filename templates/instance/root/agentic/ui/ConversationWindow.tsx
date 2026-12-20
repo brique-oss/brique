@@ -149,7 +149,7 @@ function Composer({ placeholder, disabled, note, onSend }: { placeholder: string
 }
 
 /** A conversation that exists: its journal, its state, and where to write. */
-export function Conversation({ pulse, context, node, state, reader = READER, onDeleted }: { pulse: PulseRuntime; context: string; node: LineageNode; state: StateKey; reader?: string; onDeleted?: () => void }) {
+export function Conversation({ pulse, context, node, state, reader = READER, onDeleted, onResumed }: { pulse: PulseRuntime; context: string; node: LineageNode; state: StateKey; reader?: string; onDeleted?: () => void; onResumed?: () => void }) {
   const settings = useSettings();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -157,14 +157,26 @@ export function Conversation({ pulse, context, node, state, reader = READER, onD
   const control = async (action: "suspend" | "resume" | "delete") => {
     setBusy(true); setFailure(null);
     try {
-      await call(pulse, settings, context, "mailbox.send", "user", {
+      await call(pulse, settings, `${context}/mailbox`, "mailbox.send", "user", {
         continuity_id: node.head,
         message: { id: newId("ctl"), from: reader, kind: "control", content: action === "delete" ? { action, cascade: true } : { action } },
       });
       if (action === "delete") onDeleted?.();
     } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
+  // An interrupted run is not restarted by itself (decision J2-02): the person resumes it. pilot.recover wakes it without creating a message or
+  // replaying an intention; the awaited tool calls the stopped process held are answered lost, and the pilot goes on from there.
+  const resume = async () => {
+    setBusy(true); setFailure(null);
+    try {
+      const result = await call(pulse, settings, `${context}/runtime`, "pilot.recover", "user", { continuity_ids: [node.head] });
+      const skipped: Array<{ error?: string }> = result.skipped ?? [];
+      if (skipped.length) setFailure(skipped.map((s) => s.error ?? "could not be resumed").join("; "));
+      onResumed?.();
+    } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
   const suspended = state === "suspended";
+  const interrupted = state === "stranded";
   const specs = node.generations.map((id) => ({ matterId: `journal_${id}`, tail: settings.journalTailBytes, live: id === node.head, ...(id === node.head ? { watchdogMs: settings.watchdogMs } : {}) }));
   const snaps = useMatters(pulse, context, [...specs, { matterId: "reading_cursors", live: true }], settings);
   // the live window is the end of each journal; what is before it is read by pages, so the conversation is whole
@@ -196,7 +208,7 @@ export function Conversation({ pulse, context, node, state, reader = READER, onD
     if (last <= cursor || last <= marked.current) return;
     const timer = setTimeout(() => {
       marked.current = last;
-      void call(pulse, settings, context, "reading.mark", "user", { lineage_id: node.head, seq: last, reader }).catch(() => { marked.current = 0; });
+      void call(pulse, settings, `${context}/continuity`, "reading.mark", "user", { lineage_id: node.head, seq: last, reader }).catch(() => { marked.current = 0; });
     }, 300);
     return () => clearTimeout(timer);
   }, [last, cursor, node.head]);
@@ -205,9 +217,10 @@ export function Conversation({ pulse, context, node, state, reader = READER, onD
   // what the person is waiting for: the pilot works, a tool works, or their last message has not been answered yet
   const lastVisible = [...items].reverse().find((item) => item.type !== "control");
   const asked = openRequests(headItems).length > 0;       // the window under the stream says what is awaited: the person, not a tool
-  const waiting = asked ? null : state === "waiting" ? "Waiting for a tool response…"
+  const waiting = asked ? null : interrupted ? "Interrupted: the agentic wrapper stopped during this run. Resume to go on."
+    : state === "waiting" ? "Waiting for a tool response…"
     : state === "running" ? "The pilot is working…"
-    : lastVisible?.type === "user" && state !== "suspended" && state !== "stranded" ? "Message received, waiting for the response…" : null;
+    : lastVisible?.type === "user" && state !== "suspended" ? "Message received, waiting for the response…" : null;
   useEffect(() => { if (stream.current) stream.current.scrollTop = stream.current.scrollHeight; }, [waiting]);
   return (
     <div style={styles.main}>
@@ -216,7 +229,9 @@ export function Conversation({ pulse, context, node, state, reader = READER, onD
         <span style={styles.tag}>{workflow ? "workflow" : "conversation"}</span>
         <span style={styles.rowMeta}>{STATE_LABELS[state]}</span>
         <button style={styles.buttonQuiet} onClick={() => setShowMetrics((v) => !v)}>{METRIC_LABELS.button}</button>
-        <button style={{ ...styles.buttonQuiet, ...(busy ? styles.buttonDisabled : undefined) }} disabled={busy} onClick={() => void control(suspended ? "resume" : "suspend")}>{suspended ? "Resume" : "Stop"}</button>
+        {interrupted
+          ? <button style={{ ...styles.buttonQuiet, ...(busy ? styles.buttonDisabled : undefined) }} disabled={busy} onClick={() => void resume()}>Resume</button>
+          : <button style={{ ...styles.buttonQuiet, ...(busy ? styles.buttonDisabled : undefined) }} disabled={busy} onClick={() => void control(suspended ? "resume" : "suspend")}>{suspended ? "Resume" : "Stop"}</button>}
         <button style={{ ...styles.buttonQuiet, ...(busy ? styles.buttonDisabled : undefined) }} disabled={busy} onClick={() => { if (window.confirm("Delete this conversation" + (node.children?.length ? " and its sub-Continuities" : "") + "? Its history will be lost.")) void control("delete"); }}>Delete</button>
       </div>
       {failure && <div style={styles.error}>{failure}</div>}
@@ -230,14 +245,14 @@ export function Conversation({ pulse, context, node, state, reader = READER, onD
       </div>
       <InputPanel
         requests={openRequests(headItems)}
-        onAnswer={async (request, answer) => { await call(pulse, settings, context, "input.answer", "user", { continuity_id: node.head, request_id: request.id, answer }); }}
+        onAnswer={async (request, answer) => { await call(pulse, settings, `${context}/input`, "input.answer", "user", { continuity_id: node.head, request_id: request.id, answer }); }}
       />
       <Composer
         placeholder="Write here… (Enter to send, Shift+Enter for a new line)"
         disabled={workflow}
         note="A workflow is not conversational; it reports to whoever launched it."
         onSend={async (text) => {
-          await call(pulse, settings, context, "mailbox.send", "user", { continuity_id: node.head, message: { id: newId("msg"), from: reader, kind: "user", content: text } });
+          await call(pulse, settings, `${context}/mailbox`, "mailbox.send", "user", { continuity_id: node.head, message: { id: newId("msg"), from: reader, kind: "user", content: text } });
         }}
       />
       </div>

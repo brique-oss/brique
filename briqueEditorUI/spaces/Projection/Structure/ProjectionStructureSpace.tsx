@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { useBriqueSubstrate } from "../../../React_Substrate_Adapter/context.js";
+import { useBriqueSubstrate, useReconnectEpoch } from "../../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../../Brique_Substrate/capability/index.js";
 import type { InspectionTarget } from "../../Inspection/contracts.js";
 import { ContextMapFloatingWindow } from "./ContextMap/ContextMapFloatingWindow.js";
@@ -95,7 +95,7 @@ export function ProjectionStructureSpace({
   const readHierarchy = useCallback(async () => {
     setHierarchyState((current) => ({ ...current, loading: true, error: undefined }));
     try {
-      const result = await capabilityClient.read.structure("/root", { depth: 0 });
+      const result = await capabilityClient.read.structure("/root", { depth: 0, max_per_path: 1000 });
       if (!result.ok || !result.payload) {
         setHierarchyState((current) => ({
           ...current,
@@ -150,6 +150,12 @@ export function ProjectionStructureSpace({
     void readHierarchy();
     refreshStructure();
   }, [readHierarchy, refreshStructure]);
+
+  // I-02: anything held may have moved while the link was down.
+  const reconnectEpoch = useReconnectEpoch();
+  useEffect(() => {
+    if (reconnectEpoch > 0) refreshAll();
+  }, [reconnectEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const focusWidth = focusedSpace === "focus" ? 504 : 260;
   const focusSpaceExpanded = focusedSpace === "focus";

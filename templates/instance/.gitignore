@@ -1,8 +1,6 @@
 node_modules/
-envs/**
-!envs/
-!envs/*/
-!envs/*/requirements.txt
+envs/*/venv/
+envs/*/.venv/
 .DS_Store
 *.log
 *.pyc

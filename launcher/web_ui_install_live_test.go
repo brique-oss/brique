@@ -14,9 +14,18 @@ import (
 	"time"
 )
 
+// TestLiveLauncherDeployment deploys an instance over SSH to a Linux host with Docker, named qualification in the ssh
+// configuration, through the web API, then drives the remote. The launcher finds the Linux runtime it carries next to
+// its bin/ (launcherDirectory), so the test binary is built into such a directory, beside runtime/linux-<arch>:
+//
+//	node scripts/build-runtime.mjs --output "$dir/runtime/linux-arm64" --prebuilt --target linux/arm64
+//	go test -c -o "$dir/bin/launcher.test" ./launcher
+//	cd launcher && BRIQUE_TEST_SOURCE=<instance>/root BRIQUE_TEST_TARGET=/srv/<new> \
+//	    "$dir/bin/launcher.test" -test.run '^TestLiveLauncherDeployment$' -test.timeout 30m -test.v
 func TestLiveLauncherDeployment(t *testing.T) {
-	root, directory, image := os.Getenv("BRIQUE_TEST_SOURCE"), os.Getenv("BRIQUE_TEST_TARGET"), os.Getenv("BRIQUE_TEST_IMAGE")
-	if root == "" || directory == "" || image == "" {
+	// The image is built on the destination from the instance's deploy/ definition, the one path of the web API.
+	root, directory := os.Getenv("BRIQUE_TEST_SOURCE"), os.Getenv("BRIQUE_TEST_TARGET")
+	if root == "" || directory == "" {
 		t.Skip("requires the isolated SSH and Docker qualification fixture")
 	}
 	store := Store{Directory: t.TempDir()}
@@ -62,15 +71,11 @@ func TestLiveLauncherDeployment(t *testing.T) {
 	var check deploymentTargetReview
 	call("POST", "/api/instances/fixture/deploy-target", target, &check)
 	var job deployJob
-	request := deployRequest{deploymentTarget: target, Alias: "launcher-fixture", Platform: check.Platform, Image: image}
-	if runtime := os.Getenv("BRIQUE_TEST_LINUX_RUNTIME"); runtime != "" {
-		request.Image = ""
-		request.Build = &deploymentBuild{Runtime: runtime, BuilderImage: image,
-			BaseImage: os.Getenv("BRIQUE_TEST_BASE_IMAGE"), Tag: os.Getenv("BRIQUE_TEST_IMAGE_TAG")}
-	}
+	request := deployRequest{deploymentTarget: target, Alias: "launcher-fixture", Platform: check.Platform}
 	call("POST", "/api/instances/fixture/deployment", request, &job)
 	var previousStep string
-	deadline := time.Now().Add(2 * time.Minute)
+	// The first build on a destination compiles the Wrappers there and takes minutes.
+	deadline := time.Now().Add(20 * time.Minute)
 	for job.Running && time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
 		call("GET", "/api/instances/fixture/deployment", nil, &job)
@@ -88,15 +93,34 @@ func TestLiveLauncherDeployment(t *testing.T) {
 	if len(list.Remotes) != 1 || list.Remotes[0].ID != job.Remote.ID {
 		t.Fatalf("remote was not registered: %+v", list.Remotes)
 	}
-	var current Status
-	call("GET", remotePath+"/status", nil, &current)
-	if current.State != StateReady {
+	status := func() Status {
+		t.Helper()
+		var current Status
+		call("GET", remotePath+"/status", nil, &current)
+		return current
+	}
+	// Start and restart run as a job (review F-15): the POST answers the job, which is followed to its end.
+	runJob := func(action string) {
+		t.Helper()
+		var job deployJob
+		call("POST", remotePath+"/"+action, struct{}{}, &job)
+		for deadline := time.Now().Add(3 * time.Minute); job.Running && time.Now().Before(deadline); {
+			time.Sleep(500 * time.Millisecond)
+			job = deployJob{}
+			call("GET", remotePath+"/"+action, nil, &job)
+		}
+		if job.Running || job.Error != "" {
+			t.Fatalf("%s did not complete: %+v", action, job)
+		}
+	}
+	if current := status(); current.State != StateReady {
 		t.Fatalf("remote not ready: %+v", current)
 	}
-	call("POST", remotePath+"/restart", struct{}{}, &current)
-	if current.State != StateReady {
+	runJob("restart")
+	if current := status(); current.State != StateReady {
 		t.Fatalf("remote not ready after restart: %+v", current)
 	}
+	var current Status
 	call("POST", remotePath+"/stop", struct{}{}, &current)
 	if current.State != StateStopped {
 		t.Fatalf("remote did not stop: %+v", current)
@@ -112,8 +136,8 @@ func TestLiveLauncherDeployment(t *testing.T) {
 		t.Fatalf("no policy review: %s", output.Output)
 	}
 	call("POST", remotePath+"/security/apply", securityForm{Digest: output.Digest}, &output)
-	call("POST", remotePath+"/start", struct{}{}, &current)
-	if current.State != StateReady {
+	runJob("start")
+	if current := status(); current.State != StateReady {
 		t.Fatalf("remote not ready with reviewed security policy: %+v", current)
 	}
 	var logs map[string]string
@@ -121,6 +145,10 @@ func TestLiveLauncherDeployment(t *testing.T) {
 	if _, ok := logs["output"]; !ok {
 		t.Fatal("missing logs")
 	}
+	current = Status{}
 	call("POST", remotePath+"/stop", struct{}{}, &current)
+	if current.State != StateStopped {
+		t.Fatalf("remote did not stop at the end: %+v", current)
+	}
 	t.Log(fmt.Sprintf("verified %s in %s", check.Platform, check.Directory))
 }

@@ -72,6 +72,7 @@ def bound(values, kind: str) -> Any:
     return value
 
 
+# <brique:section id="#serialize">
 def result(mode: Optional[str], status: str, *, model=None, values=None, bounds=None, core=None, reason=None, errors=None) -> Dict[str, Any]:
     return {"mode": mode, "status": status, "model": model, "objective_values": values or [], "objective_bounds": bounds or [],
             "unsat_core": core or [], "reason": reason, "errors": errors or []}
@@ -105,6 +106,7 @@ def _unknown(mode: str, reason: str) -> Dict[str, Any]:
     return result(mode, "unknown", reason=reason)
 
 
+# <brique:section id="#feasibility">
 def feasibility(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
     solver, labels = _solver(c, deadline, tracked=True)
     outcome = solver.check()
@@ -115,6 +117,7 @@ def feasibility(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
     return _unknown("satisfiability", solver.reason_unknown())
 
 
+# <brique:section id="#verification">
 def verification(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
     solver, labels = _solver(c, deadline, tracked=True)                 # the constraints alone first: never verified on inconsistent ones
     outcome = solver.check()
@@ -133,6 +136,7 @@ def verification(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
     return _unknown("verification", negated.reason_unknown())
 
 
+# <brique:section id="#optimization">
 def optimization(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
     """Lexicographic: each objective under the attained values of the earlier ones; never past an unbounded or unattained one."""
     fixed: List[Any] = []
@@ -184,6 +188,7 @@ def optimization(c: Compiled, deadline: Deadline) -> Dict[str, Any]:
 
 def _resolve(problem: Dict[str, Any], timeout_ms: int) -> Dict[str, Any]:
     deadline = Deadline(timeout_ms)
+    # <brique:section id="#compile">
     compiled = compile_problem(problem)                                  # #compile, inside the deadline
     mode = compiled.mode
     if deadline.remaining_ms() <= 0:

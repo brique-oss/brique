@@ -1,0 +1,417 @@
+{
+  "brique": {
+    "cap_name": "inference.decide",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "cognition",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "inference.decide",
+    "description": "Infer and validate a decision from a canonical cognitive request, with one correction if needed."
+  },
+  "functional": {
+    "#root": {
+      "role": "Infer and validate a decision from a canonical cognitive request, with one correction if needed.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "pilot": {
+            "type": "object"
+          },
+          "pilot_ref": {
+            "type": "object"
+          },
+          "capacity_ref": {
+            "type": "any"
+          },
+          "request": {
+            "type": "object"
+          },
+          "used_intention_ids": {
+            "type": "array"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "output": {
+            "type": "any"
+          },
+          "said": {
+            "type": "any"
+          },
+          "measured_tokens": {
+            "type": "any"
+          },
+          "measured_estimated": {
+            "type": "boolean"
+          },
+          "measured_detail": {
+            "type": "object"
+          },
+          "last_finish": {
+            "type": "any"
+          },
+          "last_tool_output": {
+            "type": "any"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A canonical cognitive request becomes one validated executable decision, a native tool turn or an explicit failure.",
+        "invariants": [
+          "Only one correction inference is allowed.",
+          "Mechanical repairs are traced before validation; the result of decision.validate is the decision available for application.",
+          "An execution-failure stimulus is processed by the same inference and validation transformation.",
+          "Only the current pilot run may infer a decision from its canonical request."
+        ],
+        "failure": [
+          "An invocation from outside pilot.activate or without the current run ownership is refused before inference.",
+          "A second invalid decision fails explicitly after the single correction."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#infer": {
+                "role": "Delegate cognition to the configured LLM subsystem.",
+                "inputs": {
+                  "params": {
+                    "request": {
+                      "type": "object"
+                    },
+                    "provider": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "pilot_output": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A canonical cognitive request becomes a structured pilot decision."
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "/root/llm/infer",
+                          "as": "pilot_inference",
+                          "with": {
+                            "request": "$input.request",
+                            "provider": "$input.provider"
+                          }
+                        }
+                      },
+                      {
+                        "#extract_pilot_output": {
+                          "inputs": {
+                            "params": {
+                              "response": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "pilot_output": {
+                                "type": "object"
+                              }
+                            }
+                          },
+                          "role": "Extract the structured pilot_output from the canonical inference response.",
+                          "transformation_contract": {
+                            "invariants": [
+                              "The pilot_output is read from response.output.content according to the effective output format.",
+                              "The runtime never infers missing actions from free text.",
+                              "A response whose content is not a structured pilot_output is a validation failure, not an implicit action.",
+                              "The provider-facing projection is reversed here: nulls of absent optional values are dropped and free JSON text is decoded, so that validation always applies to the canonical pilot_output. A textual answer is read tolerantly (plain JSON, fenced JSON, or the JSON object it contains)."
+                            ],
+                            "morphing": "The response read from $pilot_inference.payload.response becomes a structured pilot_output."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "#validation": {
+                "role": "Normalize and validate pilot output through the Capacities of /root/agentic/decision; trace mechanical repairs and perform at most one correction inference when necessary.",
+                "inputs": {
+                  "params": {
+                    "pilot_output": {
+                      "type": "any"
+                    },
+                    "request": {
+                      "type": "object"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "pilot": {
+                      "type": "object"
+                    },
+                    "used_intention_ids": {
+                      "type": "array"
+                    },
+                    "instances": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "validated_output": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A raw pilot decision becomes one validated executable decision or an explicit failure.",
+                  "invariants": [
+                    "Only one correction inference is allowed.",
+                    "Mechanical repairs are traced before validation; the result of decision.validate is the decision available for application."
+                  ]
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/decision/decision.normalize",
+                          "as": "normalized_decision",
+                          "with": {
+                            "pilot": "$input.pilot",
+                            "output": "$input.pilot_output",
+                            "used_intention_ids": "$input.used_intention_ids"
+                          }
+                        }
+                      },
+                      {
+                        "#trace_repairs": {
+                          "role": "Trace the repairs returned by decision.normalize before validation.",
+                          "inputs": {
+                            "params": {
+                              "repairs": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "transformation_contract": {
+                            "morphing": "Mechanical normalization repairs become diagnostic journal events of the current continuity."
+                          }
+                        }
+                      },
+                      {
+                        "invoke": {
+                          "@capacity": "/root/agentic/decision/decision.validate",
+                          "as": "validated_decision",
+                          "with": {
+                            "output": "$normalized_decision.payload.output",
+                            "used_intention_ids": "$input.used_intention_ids",
+                            "instances": "$input.instances"
+                          },
+                          "on_error": "collect"
+                        }
+                      },
+                      {
+                        ">if": {
+                          "when": {
+                            "left": "$validated_decision.payload.collected_error.code",
+                            "op": "eq",
+                            "right": "invalid"
+                          },
+                          ">then": {
+                            "#correct_if_invalid": {
+                              "role": "Return validation errors to the same pilot context for one structured correction attempt, then apply the same normalization and validation to the corrected pilot output.",
+                              "inputs": {
+                                "params": {
+                                  "request": {
+                                    "type": "object"
+                                  },
+                                  "provider": {
+                                    "type": "string"
+                                  },
+                                  "validation_error": {
+                                    "type": "object"
+                                  },
+                                  "pilot": {
+                                    "type": "object"
+                                  },
+                                  "used_intention_ids": {
+                                    "type": "array"
+                                  },
+                                  "instances": {
+                                    "type": "array"
+                                  }
+                                }
+                              },
+                              "outputs": {
+                                "payload": {
+                                  "pilot_output": {
+                                    "type": "object"
+                                  }
+                                }
+                              },
+                              "transformation_contract": {
+                                "morphing": "An invalid pilot decision and its validation errors become one corrected pilot decision."
+                              },
+                              "resolution": {
+                                ">sequence": {
+                                  "items": [
+                                    {
+                                      "invoke": {
+                                        "@capacity": "/root/llm/infer",
+                                        "as": "correction_inference",
+                                        "with": {
+                                          "request": "$input.request",
+                                          "provider": "$input.provider"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "#extract_pilot_output": {
+                                        "inputs": {
+                                          "params": {
+                                            "response": {
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "outputs": {
+                                          "payload": {
+                                            "pilot_output": {
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "role": "Extract the corrected structured pilot_output from the canonical inference response.",
+                                        "transformation_contract": {
+                                          "invariants": [
+                                            "The pilot_output is read from response.output.content according to the effective output format.",
+                                            "The runtime never infers missing actions from free text.",
+                                            "A response whose content is not a structured pilot_output is a validation failure, not an implicit action."
+                                          ],
+                                          "morphing": "The response read from $correction_inference.payload.response becomes a structured pilot_output."
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "#validate_corrected": {
+                                        "role": "Normalize the corrected output, trace its repairs and validate it without a second correction.",
+                                        "inputs": {
+                                          "params": {
+                                            "pilot_output": {
+                                              "type": "any"
+                                            },
+                                            "pilot": {
+                                              "type": "object"
+                                            },
+                                            "used_intention_ids": {
+                                              "type": "array"
+                                            },
+                                            "instances": {
+                                              "type": "array"
+                                            }
+                                          }
+                                        },
+                                        "outputs": {
+                                          "payload": {
+                                            "validated_output": {
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "transformation_contract": {
+                                          "morphing": "The corrected raw decision becomes one validated executable decision or a final invalid request."
+                                        },
+                                        "resolution": {
+                                          ">sequence": {
+                                            "items": [
+                                              {
+                                                "invoke": {
+                                                  "@capacity": "/root/agentic/decision/decision.normalize",
+                                                  "as": "corrected_normalized",
+                                                  "with": {
+                                                    "pilot": "$input.pilot",
+                                                    "output": "$input.pilot_output",
+                                                    "used_intention_ids": "$input.used_intention_ids"
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "invoke": {
+                                                  "@capacity": "/root/agentic/decision/decision.validate",
+                                                  "as": "corrected_validated",
+                                                  "with": {
+                                                    "output": "$corrected_normalized.payload.output",
+                                                    "used_intention_ids": "$input.used_intention_ids",
+                                                    "instances": "$input.instances"
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "output": {
+                                                  "validated_output": "$corrected_validated.payload.output"
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          ">else": {
+                            "#settle_validation": {
+                              "role": "Return the validated decision, or propagate a non-validation failure unchanged.",
+                              "inputs": {
+                                "params": {
+                                  "result": {
+                                    "type": "object"
+                                  }
+                                }
+                              },
+                              "outputs": {
+                                "payload": {
+                                  "validated_output": {
+                                    "type": "object"
+                                  }
+                                }
+                              },
+                              "transformation_contract": {
+                                "morphing": "The successful validation result becomes the decision applied by the activation; a non-validation failure remains a failure."
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

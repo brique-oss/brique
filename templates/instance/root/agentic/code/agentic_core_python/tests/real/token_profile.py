@@ -1,6 +1,6 @@
 """What the plumbing of Brique and agentic costs, in tokens, in a real run.
 
-The formalism is root/agentic/document/token_measurement.md. The input is the list of recorded inferences (`real_calls`): the canonical
+The formalism is root/agentic/cognition/document/token_measurement.md. The input is the list of recorded inferences (`real_calls`): the canonical
 request, the usage the provider billed and the output. Nothing here changes what a pilot does.
 
 Absolute tokens only: nothing is compared with the amount of information of a test. Each distinct text is counted once by the provider

@@ -410,6 +410,112 @@ func TestReflexiveEdit_N1_RED_05_CapEditGetElementTemplate(t *testing.T) {
 	}
 }
 
+func TestContextResourceProfileDiscoveryAndCreation(t *testing.T) {
+	l, commCh, ctxDir := newReflexiveEditHarness(t)
+	if err := os.WriteFile(filepath.Join(ctxDir, ContextDescriptorFilename), []byte(`{"brique":{"children_list":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][6]float64{
+		"light": {16, 16, 16, 32, 8, 8}, "standard": {256, 16, 128, 128, 32, 16}, "intensive": {4096, 16, 1024, 512, 64, 16},
+	}
+	limits := func(object map[string]any) [6]float64 {
+		t.Helper()
+		cfg := object["brique"].(map[string]any)["engine_config"].(map[string]any)
+		c := cfg["communication"].(map[string]any)
+		e := cfg["execution"].(map[string]any)
+		m := cfg["matter"].(map[string]any)
+		r := cfg["reflexive"].(map[string]any)
+		if cfg["trace"].(map[string]any)["enabled"] != false {
+			t.Fatal("the default template enables Trace")
+		}
+		return [6]float64{c["ingress_buffer"].(float64), c["egress_buffer"].(float64), e["max_concurrent_jobs"].(float64), m["max_handlers"].(float64), r["max_handlers"].(float64), r["inbox_capacity"].(float64)}
+	}
+	for _, profile := range []string{"light", "standard", "intensive"} {
+		params := map[string]any{circulation.KeyItemType: circulation.ValueContext, circulation.KeyIncludeRaw: true}
+		item := map[string]any{circulation.KeyType: circulation.ValueContext, circulation.KeyName: profile}
+		if profile != "light" {
+			params["resource_profile"], item["resource_profile"] = profile, profile
+		}
+		l.capEditGetElementTemplate(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{IntentionID: "template-" + profile, Params: params}})
+		resp := recvReflexiveMsg(t, commCh, "context template").Response
+		if resp.Status != circulation.ValueStatusOK || resp.Payload["resource_profile"] != profile || len(resp.Payload["resource_profiles"].([]string)) != 3 {
+			t.Fatalf("profile discovery failed: %#v", resp)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(resp.Payload[circulation.KeyDescriptorJSON].(string)), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if structured, rawLimits := limits(resp.Payload[circulation.KeyTemplate].(map[string]any)), limits(raw); structured != want[profile] || rawLimits != want[profile] {
+			t.Fatalf("profile %s limits = %v / %v", profile, structured, rawLimits)
+		}
+		l.capEditCreate(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{IntentionID: "create-" + profile, Params: map[string]any{circulation.KeyItems: []any{item}}}})
+		resp = recvReflexiveMsg(t, commCh, "create context").Response
+		if result := firstResultItem(t, resp.Payload); result[circulation.KeyOK] != true {
+			t.Fatalf("creating %s failed: %#v", profile, result)
+		}
+		data, err := os.ReadFile(filepath.Join(ctxDir, profile, ContextDescriptorFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created map[string]any
+		if err := json.Unmarshal(data, &created); err != nil {
+			t.Fatal(err)
+		}
+		if got := limits(created); got != want[profile] {
+			t.Fatalf("profile %s stored limits = %v", profile, got)
+		}
+	}
+	l.capEditCreate(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{IntentionID: "invalid-profile", Params: map[string]any{
+		circulation.KeyItems: []any{map[string]any{circulation.KeyType: circulation.ValueContext, circulation.KeyName: "bad", "resource_profile": "unknown"}},
+	}}})
+	resp := recvReflexiveMsg(t, commCh, "invalid profile").Response
+	if result := firstResultItem(t, resp.Payload); result[circulation.KeyOK] != false {
+		t.Fatalf("invalid profile was accepted: %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(ctxDir, "bad")); !os.IsNotExist(err) {
+		t.Fatalf("invalid profile changed the tree: %v", err)
+	}
+}
+
+func TestContextResourceProfileLeavesCustomPolicyAndTraceIntact(t *testing.T) {
+	l, commCh, ctxDir := newReflexiveEditHarness(t)
+	if err := os.WriteFile(filepath.Join(ctxDir, ContextDescriptorFilename), []byte(`{"brique":{"children_list":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const seed = `{"brique":{"ctx_name":"example","ctx_version":"1","engine_version":"0.0.0","engine_config":{"communication":{"ingress_buffer":71},"execution":{},"matter":{"min_free_disk_mib":2048},"reflexive":{},"trace":{"enabled":true,"level":"debug","payloads":false}}},"objective":{"name":"example"}}`
+	for _, profile := range []string{"", "light"} {
+		name := "custom"
+		item := map[string]any{circulation.KeyType: circulation.ValueContext, circulation.KeyName: name, circulation.KeyContentJSON: seed}
+		wantIngress := float64(71)
+		if profile != "" {
+			name += "_profile"
+			item[circulation.KeyName], item["resource_profile"], wantIngress = name, profile, 16
+		}
+		l.capEditCreate(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
+			IntentionID: name, Params: map[string]any{circulation.KeyItems: []any{item}},
+		}})
+		resp := recvReflexiveMsg(t, commCh, "create custom context").Response
+		if result := firstResultItem(t, resp.Payload); result[circulation.KeyOK] != true {
+			t.Fatalf("creating %s failed: %#v", name, result)
+		}
+		data, err := os.ReadFile(filepath.Join(ctxDir, name, ContextDescriptorFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created map[string]any
+		if err := json.Unmarshal(data, &created); err != nil {
+			t.Fatal(err)
+		}
+		cfg := created["brique"].(map[string]any)["engine_config"].(map[string]any)
+		if cfg["communication"].(map[string]any)["ingress_buffer"] != wantIngress ||
+			cfg["matter"].(map[string]any)["min_free_disk_mib"] != float64(2048) ||
+			cfg["trace"].(map[string]any)["enabled"] != true ||
+			cfg["trace"].(map[string]any)["payloads"] != false {
+			t.Fatalf("custom descriptor %s unexpectedly changed: %v", name, cfg)
+		}
+	}
+}
+
 // A malformed content_json (a trailing comma, in this case) previously
 // produced only "content must be a json object" — a generic message with no
 // indication of where in a large inline string the syntax error actually

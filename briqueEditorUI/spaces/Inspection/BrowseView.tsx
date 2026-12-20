@@ -21,7 +21,9 @@ import type { CapabilityMeaningQueryFilter } from "../../Brique_Substrate/capabi
 import type { CurrentSemanticFilter } from "../Projection/Semantic/contracts.js";
 import type { InspectionTarget, SemanticBrowseItem, SemanticBrowseState } from "./contracts.js";
 import { usePreview } from "../Overlay/PreviewContext.js";
+import { isModKey } from "../shared/platformKeys.js";
 import { useOpen } from "../Overlay/OpenContext.js";
+import { BROWSE_QUERY_LIMIT, mergeBrowseAnswers, type BrowseResult } from "./browseResults.js";
 
 const ROOT_CONTEXT = "/root";
 
@@ -37,6 +39,7 @@ export function BrowseView({ semanticFilter, onTargetSelect, onActivateContext, 
   const capabilityClient = useRef(createCapabilityClient(substrate.current));
   const querySeq = useRef(0);
   const [browseState, setBrowseState] = useState<SemanticBrowseState>({ kind: "idle" });
+  const [notices, setNotices] = useState<string[]>([]);
 
   useEffect(() => {
     if (!semanticFilter) {
@@ -46,10 +49,12 @@ export function BrowseView({ semanticFilter, onTargetSelect, onActivateContext, 
 
     const seq = ++querySeq.current;
     setBrowseState({ kind: "loading" });
+    setNotices([]);
 
     void runBrowseQuery(capabilityClient.current, semanticFilter).then(
-      (items) => {
+      ({ items, notices: found }) => {
         if (seq !== querySeq.current) return;
+        setNotices(found);
         setBrowseState({ kind: "ready", items });
       },
       (err: unknown) => {
@@ -76,7 +81,10 @@ export function BrowseView({ semanticFilter, onTargetSelect, onActivateContext, 
       {browseState.kind === "error" && (
         <p style={{ ...styles.status, ...styles.statusError }}>{browseState.message}</p>
       )}
-      {browseState.kind === "ready" && browseState.items.length === 0 && (
+      {browseState.kind === "ready" && notices.length > 0 && (
+        <p role="status" style={{ ...styles.status, ...styles.statusWarning }}>{notices.join(" · ")}</p>
+      )}
+      {browseState.kind === "ready" && browseState.items.length === 0 && notices.length === 0 && (
         <p style={styles.status}>No elements match the current filter.</p>
       )}
       {browseState.kind === "ready" && browseState.items.length > 0 && (
@@ -107,7 +115,7 @@ function BrowseItem({
   onActivateContext: (contextPath: string) => void;
   onOpenInNewTab?: (target: InspectionTarget) => void;
 }) {
-  const { requestPreview } = usePreview();
+  const { requestPreview, dismissPreview } = usePreview();
   const { requestOpen } = useOpen();
   const ctxId = (item.ctx_id ?? "") || ROOT_CONTEXT;
   const elementName = item.element_type === "context" ? ctxId : item.name;
@@ -124,7 +132,7 @@ function BrowseItem({
         style={styles.itemButton}
         type="button"
         onClick={(e) => {
-          if (e.metaKey) { onActivateContext(ctxId); return; }
+          if (isModKey(e)) { dismissPreview(); onActivateContext(ctxId); return; }
           if (e.shiftKey && (target.elementKind === "document" || target.elementKind === "matter")) requestOpen({ elementKind: target.elementKind, elementName: target.elementName, context: target.context });
           else onSelect(target);
         }}
@@ -157,7 +165,7 @@ type CapabilityClient = ReturnType<typeof createCapabilityClient>;
 async function runBrowseQuery(
   client: CapabilityClient,
   filter: CurrentSemanticFilter
-): Promise<SemanticBrowseItem[]> {
+): Promise<BrowseResult> {
   const filters: CapabilityMeaningQueryFilter[] = filter.windows
     .filter((w) => w.selectedKeys.length > 0 && w.activePath.length > 0)
     .flatMap((w): CapabilityMeaningQueryFilter[] => {
@@ -183,22 +191,19 @@ async function runBrowseQuery(
         ...(kind ? { element_kind: kind } : {}),
         ...(filter.context ? { ctx_id: filter.context.ctxId, ctx_mode: filter.context.mode } : {}),
         ...(filters.length > 0 ? { filters } : {}),
-        limit: 200,
+        limit: BROWSE_QUERY_LIMIT,
         offset: 0,
       })
     )
   );
 
-  const merged = new Map<string, SemanticBrowseItem>();
-  for (const r of results) {
-    if (!r.ok) continue;
-    const rows = (r.payload as { result?: unknown[] } | undefined)?.result ?? [];
-    for (const row of rows) {
-      const item = row as SemanticBrowseItem;
-      if (item.element_id) merged.set(item.element_id, item);
-    }
-  }
-  return [...merged.values()];
+  return mergeBrowseAnswers(results.map((r, i) => ({
+    kind: kinds[i],
+    ok: r.ok,
+    rows: r.payload?.result ?? [],
+    truncated: r.payload?.truncated,
+    error: r.error?.message,
+  })));
 }
 
 const styles: Record<string, React.CSSProperties> = {
@@ -217,6 +222,11 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 11,
     fontStyle: "italic",
     lineHeight: 1.6,
+  },
+  statusWarning: {
+    color: "var(--syn-feedback-warning)",
+    fontStyle: "normal",
+    padding: "6px 14px",
   },
   statusError: {
     color: "var(--syn-feedback-error)",

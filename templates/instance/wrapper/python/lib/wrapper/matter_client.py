@@ -131,13 +131,18 @@ def guarded_write_pause_ms(attempt: int, rnd: float, base_ms: int | None = None,
     return rnd * min(cap, base * (2 ** min(attempt, 30)))
 
 
+# A lease is served by the engine and its URL carries a one-shot token: it goes straight there, never through a proxy of
+# the environment (Wrapper.md section 14.1, vector V13).
+LEASE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class _StaleLease(Exception):
     """The substance changed between matter.read and its HTTP fetch: read the Matter again."""
 
 
 def _http_get(url: str, timeout_s: float) -> str:
     try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as response:       # one-shot read lease
+        with LEASE_OPENER.open(url, timeout=timeout_s) as response:       # one-shot read lease
             return response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         if exc.code == 409:
@@ -150,7 +155,7 @@ def _http_get(url: str, timeout_s: float) -> str:
 def _http_put(url: str, body: bytes, timeout_s: float) -> None:
     request = urllib.request.Request(url, data=body, method="PUT")
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s):
+        with LEASE_OPENER.open(request, timeout=timeout_s):
             return
     except urllib.error.HTTPError as exc:
         if exc.code == 409:

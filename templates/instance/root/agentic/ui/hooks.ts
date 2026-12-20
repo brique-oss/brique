@@ -142,6 +142,37 @@ export function useContinuityIds(pulse: PulseRuntime, context: string, identity:
 }
 
 /**
+ * The continuities among `candidates` whose run died: nothing wakes them by itself (decision J2-02: no automatic restart), the person resumes them.
+ * The runtime Matter does not change when the wrapper process stops, so `continuity.stranded` is asked when the candidates change and every `everyMs`.
+ */
+export function useStranded(pulse: PulseRuntime, context: string, identity: { id: string; kind: string }, candidates: string[], everyMs = DEFAULT_SETTINGS.watchdogMs, busy: BusySettings = DEFAULT_SETTINGS): { stranded: Set<string>; recheck: () => void } {
+  const [stranded, setStranded] = useState<Set<string>>(() => new Set());
+  const [tick, setTick] = useState(0);
+  const signature = candidates.join("|");
+
+  useEffect(() => {
+    let alive = true;
+    const keep = (next: string[]) => setStranded((previous) => (previous.size === next.length && next.every((id) => previous.has(id)) ? previous : new Set(next)));
+    if (candidates.length === 0) { keep([]); return; }
+    const read = async () => {
+      try {
+        const response: any = await sendWithBusyRetry(() => pulse.emitUIIntentionAndWait({
+          to: { context: `${context}/continuity`, cap: "continuity.stranded", type: "user" }, targetPathUI: "/agentic/list", identity,
+          params: { continuity_ids: candidates },
+        } as any), busy);
+        if (!alive || response.status === "error") return;          // a refused or failed examination changes nothing shown; the next pass asks again
+        keep((response.payload?.continuity_ids ?? []).map(String));
+      } catch { /* the link is down: the next pass asks again */ }
+    };
+    void read();
+    const timer = setInterval(read, everyMs);
+    return () => { alive = false; clearInterval(timer); };
+  }, [pulse, context, signature, everyMs, tick, busy.busyAttempts, busy.busyBaseMs, busy.busyCapMs]);
+
+  return { stranded, recheck: () => setTick((n) => n + 1) };
+}
+
+/**
  * The lines of the journals that the live window (the end of each journal) does not reach: the conversation is whole. `windows` says, for each
  * journal, the first seq its window holds; what is before it is read backwards by pages (model/earlier.ts) and kept.
  */

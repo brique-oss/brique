@@ -97,3 +97,57 @@ func TestItemErrorsAreFoldedAndLoseTheirPath(t *testing.T) {
 		t.Fatal("IsNonexistenceReason")
 	}
 }
+
+// An unknown capacity is answered not_found/unknown_cap by every family (review X3-09); for an external caller it
+// stays the same refusal as a capacity not granted (D06), whatever family answered, never the not-found of an
+// absent element.
+func TestAnUnknownCapacityIsTheRefusalOfACapacityNotGranted(t *testing.T) {
+	for _, origin := range []string{circulation.ValueOriginExecution, circulation.ValueOriginMatter, circulation.ValueOriginReflexive} {
+		response := circulation.Response{Status: circulation.ValueStatusError, Error: &circulation.ResponseProblem{
+			Origin: origin, Code: circulation.ValueCodeNotFound, Message: "capacity is unknown",
+			Details: map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap},
+		}}
+		Canonicalize(&response)
+		denied := CapabilityDenied(origin)
+		if response.Error.Code != denied.Code || response.Error.Message != denied.Message || response.Error.Details[circulation.KeyReason] != ReasonCapabilityDenied {
+			t.Fatalf("%s: an unknown capacity became %+v, want the refusal of a capacity not granted", origin, response.Error)
+		}
+	}
+}
+
+// An external caller learns the code, the reason and the outcome of a failure,
+// never the engine's own error text: it names files of the machine.
+func TestAnExternalFailureLosesTheEngineErrorText(t *testing.T) {
+	details := map[string]any{
+		circulation.KeyReason:    circulation.ValueReasonIOFailure,
+		circulation.KeyOutcome:   circulation.ValueOutcomeUnknown,
+		circulation.KeyErrorText: "open /Users/someone/brique/ctx/matter/notes.matter.json: permission denied",
+	}
+	response := &circulation.Response{Status: circulation.ValueStatusError, Error: &circulation.ResponseProblem{
+		Origin: circulation.ValueOriginMatter, Code: circulation.ValueCodeInternal, Message: "failed to read matter descriptor", Details: details}}
+	Canonicalize(response)
+	got := response.Error
+	if _, kept := got.Details[circulation.KeyErrorText]; kept {
+		t.Fatalf("error text reached the external caller: %v", got.Details)
+	}
+	if got.Code != circulation.ValueCodeInternal || got.Details[circulation.KeyReason] != circulation.ValueReasonIOFailure ||
+		got.Details[circulation.KeyOutcome] != circulation.ValueOutcomeUnknown || got.Message != "failed to read matter descriptor" {
+		t.Fatalf("the failure itself changed: %+v", got)
+	}
+	if _, untouched := details[circulation.KeyErrorText]; !untouched {
+		t.Fatal("the family's own details map was mutated")
+	}
+}
+
+func TestScrubItemHidesEngineFailuresAndKeepsValidationMessages(t *testing.T) {
+	failed := map[string]any{circulation.KeyError: map[string]any{circulation.KeyCode: circulation.ValueCodeReadFail,
+		circulation.KeyMessage: "open /Users/someone/x.json: permission denied"}}
+	if !ScrubItem(failed) || failed[circulation.KeyError].(map[string]any)[circulation.KeyMessage] != "the element cannot be read" {
+		t.Fatalf("engine failure kept its text: %v", failed)
+	}
+	invalid := map[string]any{circulation.KeyError: map[string]any{circulation.KeyCode: circulation.ValueCodeInvalid,
+		circulation.KeyMessage: "sections must be an array", circulation.KeyDetails: map[string]any{circulation.KeyReason: "invalid params"}}}
+	if ScrubItem(invalid) || invalid[circulation.KeyError].(map[string]any)[circulation.KeyMessage] != "sections must be an array" {
+		t.Fatalf("a validation message was changed: %v", invalid)
+	}
+}

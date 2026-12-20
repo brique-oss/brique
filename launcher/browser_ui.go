@@ -48,15 +48,30 @@ func browserDescriptor(name string) (BrowserDescriptor, bool) {
 // with the letters a to p. It is an expectation to check in the browser's extensions page, not a proof;
 // a page can always be given the real identifier.
 func ExpectedChromiumExtensionID(folder string) string {
-	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
-		folder = resolved
-	}
+	folder = resolveExistingPrefix(folder)
 	sum := sha256.Sum256([]byte(folder))
 	id := make([]byte, 0, 32)
 	for _, b := range sum[:16] {
 		id = append(id, 'a'+(b>>4), 'a'+(b&0x0f))
 	}
 	return string(id)
+}
+
+// resolveExistingPrefix resolves the symbolic links of the longest existing part of a path and keeps the rest as it
+// is: the identifier of a folder is then the same before and after the folder is created (/var is /private/var on macOS).
+func resolveExistingPrefix(path string) string {
+	path = filepath.Clean(path)
+	rest := ""
+	for current := path; ; current = filepath.Dir(current) {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(current), rest)
+	}
 }
 
 // extensionFolder is where the launcher keeps the extension files one browser loads: a fixed folder per

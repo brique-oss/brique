@@ -201,10 +201,8 @@ async def append(port, cid: str, entries: Iterable[Dict[str, Any]]) -> List[Dict
     """
     wanted = list(entries)
     journal_id = matter_ids(cid).journal
-    if inference_window.closed_for(cid):      # waits while an inference holds the window; BEFORE the lock, the holder needs it to write
-        async with port.yielding():
-            await inference_window.door(cid)
-    async with critical(cid, yielding=port.yielding):
+    # Keep the FIFO turn through the append, before taking the journal lock.
+    async with inference_window.write_guard(cid, yielding=port.yielding), critical(cid, yielding=port.yielding):
         for _ in range(MAX_ATTEMPTS):
             obj = await get(port, cid)
             fresh: List[Dict[str, Any]] = []

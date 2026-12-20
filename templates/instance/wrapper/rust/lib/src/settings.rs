@@ -32,7 +32,7 @@ pub struct SettingState {
     pub source: &'static str,
 }
 
-const BUILT_IN: [(&str, i64, i64, bool); 13] = [
+const BUILT_IN: [(&str, i64, i64, bool); 15] = [
     ("BRIQUE_MAX_CONCURRENCY", 16, 1, true),
     ("BRIQUE_QUEUE_LIMIT", 256, 1, true),
     ("BRIQUE_TRANSIT_MAX_BYTES", 64 * 1024 * 1024, 1, true),
@@ -45,7 +45,9 @@ const BUILT_IN: [(&str, i64, i64, bool); 13] = [
     ("BRIQUE_CAS_ATTEMPTS", 12, 1, false),
     ("BRIQUE_CAS_PAUSE_BASE_MS", 2, 0, false),
     ("BRIQUE_CAS_PAUSE_CAP_MS", 50, 0, false),
-    ("BRIQUE_HEARTBEAT_MS", 10000, 50, false),
+    ("BRIQUE_HEARTBEAT_MS", 3000, 50, false),
+    ("BRIQUE_CALL_SILENCE_MS", 10000, 50, false),
+    ("BRIQUE_MAX_DURATION_MS", 120000, 1000, false),
 ];
 
 static DECLARED: Mutex<Vec<Setting>> = Mutex::new(Vec::new());

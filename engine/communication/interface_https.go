@@ -38,6 +38,8 @@ package comm
 // - path: "/brique" (default)
 // - read_limit, req_timeout, write_timeout, read_timeout, idle_timeout
 // - address_rate: requests a second one remote address may send to the signed listener (default 2000, burst twice that)
+// - trusted_proxy: exact IP addresses of reverse proxies whose X-Brique-Client-Address names the client
+//   for that budget (a deployment lists 127.0.0.1: Caddy); a header from anyone else is ignored
 // - targets: map["ext_<pubkey>"] => "https://host:8443/brique"
 //
 // TLS config keys (suggested; add to configuration package as constants if you want):
@@ -87,12 +89,14 @@ type HttpsInterface struct {
 	addr           string // ":8443"
 	path           string // "/brique"
 
-	readLimit    int64
-	addressRate  int
-	writeTimeout time.Duration
-	readTimeout  time.Duration
-	idleTimeout  time.Duration
-	reqTimeout   time.Duration // client timeout per request
+	readLimit   int64
+	addressRate int
+	// trustedProxies are the reverse proxies whose X-Brique-Client-Address names the client.
+	trustedProxies map[string]bool
+	writeTimeout   time.Duration
+	readTimeout    time.Duration
+	idleTimeout    time.Duration
+	reqTimeout     time.Duration // client timeout per request
 
 	// TLS
 	certFile string
@@ -107,6 +111,7 @@ type HttpsInterface struct {
 	// trustedFile is the machine's trusted.pem when the configuration names no tls_ca_file.
 	trustedFile   string
 	clientMu      sync.Mutex
+	signedPeers   signedPeerWriters // one writer per peer for signed messages (interface_https_peers.go)
 	clientStamp   time.Time
 	clientChecked time.Time
 	targets       map[string]string // key: "ext_<pubkey>" -> baseURL (e.g. "https://host:8443/brique")
@@ -131,7 +136,7 @@ type browserWSSConfig struct {
 	authority    string
 }
 
-// NewHTTPSInterfaceRuntime
+// newHTTPSInterfaceRuntimeIn
 //
 // Functional role (Brique DSL):
 // - build HTTPS interface runtime shell and attach parsed concrete HTTPS implementation.
@@ -170,11 +175,7 @@ type browserWSSConfig struct {
 // Contract:
 // - Allocates runtime and implementation state only; socket bind and loop startup happen later.
 
-func NewHTTPSInterfaceRuntime(ic InterfaceCfg) (*InterfaceRuntime, error) {
-	return newHTTPSInterfaceRuntimeIn(ic, "")
-}
-
-// newHTTPSInterfaceRuntimeIn is NewHTTPSInterfaceRuntime for an engine that has a machine
+// newHTTPSInterfaceRuntimeIn builds an HTTPS interface for an engine that may have a machine
 // security directory: a certificate, a key or trusted certificates the configuration does not
 // name are looked for in <machine>/tls.
 func newHTTPSInterfaceRuntimeIn(ic InterfaceCfg, machineDirectory string) (*InterfaceRuntime, error) {
@@ -308,6 +309,25 @@ func newHTTPSInterfaceImpl(rt *InterfaceRuntime, ic InterfaceCfg) (*HttpsInterfa
 		addressRate = int(v)
 	}
 
+	var proxyList []string
+	if raw, present := cfg[configuration.KeyIntTrustedProxy]; present {
+		items, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("https interface %s: trusted_proxy must be a list of IP addresses", rt.Name)
+		}
+		for _, item := range items {
+			value, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("https interface %s: trusted_proxy must be a list of IP addresses", rt.Name)
+			}
+			proxyList = append(proxyList, value)
+		}
+	}
+	trustedProxies, err := TrustedProxySet(proxyList)
+	if err != nil {
+		return nil, fmt.Errorf("https interface %s: %w", rt.Name, err)
+	}
+
 	reqTimeout := 5 * time.Second
 	if v, ok := cfg[configuration.KeyIntRqTO].(float64); ok && v > 0 {
 		reqTimeout = time.Duration(v) * time.Millisecond
@@ -379,6 +399,7 @@ func newHTTPSInterfaceImpl(rt *InterfaceRuntime, ic InterfaceCfg) (*HttpsInterfa
 		path:           path,
 		readLimit:      readLimit,
 		addressRate:    addressRate,
+		trustedProxies: trustedProxies,
 		reqTimeout:     reqTimeout,
 		writeTimeout:   writeTimeout,
 		readTimeout:    readTimeout,
@@ -672,7 +693,7 @@ func (h *HttpsInterface) Start() error {
 
 	msgPath := h.path + "/msg"
 	if h.rt.SignedExternalIngress != nil {
-		mux.HandleFunc(msgPath, signedExternalIngressHandler(h.rt, h.done, h.readLimit, h.addressRate))
+		mux.HandleFunc(msgPath, signedExternalIngressHandler(h.rt, h.done, h.readLimit, h.addressRate, h.trustedProxies))
 	} else {
 		mux.HandleFunc(msgPath, controlIngressHandler(h.rt, h.done, h.readLimit))
 	}
@@ -826,10 +847,7 @@ func (h *HttpsInterface) WriteLoop() error {
 			if !ok {
 				return nil
 			}
-			outcome := h.sendSignedExternal(item)
-			if h.rt.ReportSignedExternalOutcome != nil {
-				h.rt.ReportSignedExternalOutcome(item, outcome)
-			}
+			h.dispatchSignedExternal(item)
 		case msg, ok := <-h.rt.Egress:
 			if !ok {
 				return nil
@@ -895,8 +913,8 @@ func (h *HttpsInterface) sendSignedExternal(item signedExternalEgressItem) Inter
 	}, signedRetryBackoff, h.done)
 	if outcome.StatusCode == http.StatusNotFound {
 		// A neutral 404 deliberately carries no Brique admission information. It
-		// is indistinguishable from an ordinary proxy route miss and therefore
-		// cannot be turned into a terminal response for the local intention.
+		// is indistinguishable from an ordinary proxy route miss: it is not a
+		// refusal, and the local caller is told only that the outcome is unknown.
 		outcome.Definitive = false
 	}
 	return outcome
@@ -907,7 +925,8 @@ func (h *HttpsInterface) sendSignedExternal(item signedExternalEgressItem) Inter
 // now gets the neutral 404 of D-23, which is not retried, 429 stays handled for a peer behind a proxy
 // that answers it), so a retry cannot run a request twice, and a second answer for the same call is rejected by the registry
 // of awaited answers. Without a retry, an answer refused for a moment is lost and its caller waits for
-// the silence timeout. The loop is sequential: the pauses add up to 375 ms at most.
+// the silence timeout. Each peer has its own writer (interface_https_peers.go): the pauses, 375 ms at most in
+// total, delay only the messages to that peer.
 var signedRetryBackoff = []time.Duration{25 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond}
 
 // sendWithRetry runs send, and again after each pause while the peer answers 429 or 503.

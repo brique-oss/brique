@@ -72,6 +72,9 @@ type journalRecord struct {
 	LatestRunning    []byte `json:"latest_running,omitempty"`
 	TerminalEnvelope []byte `json:"terminal_envelope,omitempty"`
 	RefusalOnly      bool   `json:"refusal_only,omitempty"`
+	// Expiring marks the request of an envelope that expires: once its entry is dropped nothing
+	// needs to be remembered, an expired envelope is refused anyway. Absent on older records.
+	Expiring bool `json:"expiring,omitempty"`
 }
 
 func recordFromEntry(entry Entry) journalRecord {
@@ -83,6 +86,7 @@ func recordFromEntry(entry Entry) journalRecord {
 		LatestRunning:    append([]byte(nil), entry.LatestRunning...),
 		TerminalEnvelope: append([]byte(nil), entry.TerminalEnvelope...),
 		RefusalOnly:      entry.refusalOnly,
+		Expiring:         entry.expiring,
 	}
 }
 
@@ -199,7 +203,7 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 	}
 	switch record.Operation {
 	case operationRemember:
-		if !validHash(record.RequestHash, "bmr1_") || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || record.RefusalOnly ||
+		if !validHash(record.RequestHash, "bmr1_") || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || record.RefusalOnly || record.Expiring ||
 			len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 {
 			return fmt.Errorf("invalid historical admission record")
 		}
@@ -216,7 +220,7 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 		ledger.remembered[key] = record.RequestHash
 		return nil
 	case operationDelete:
-		if record.RequestHash != "" || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 || record.RefusalOnly {
+		if record.RequestHash != "" || record.State != "" || record.ExpiresAtMS != "" || record.RetainUntilMS != "" || len(record.LatestRunning) != 0 || len(record.TerminalEnvelope) != 0 || record.RefusalOnly || record.Expiring {
 			return fmt.Errorf("delete record contains state")
 		}
 		if previous, exists := ledger.entries[key]; exists {
@@ -239,7 +243,7 @@ func (ledger *Ledger) applyRecovered(record journalRecord) error {
 			if record.Operation == operationCheckpoint {
 				return fmt.Errorf("checkpoint repeats an existing key")
 			}
-			if previous.RequestHash != entry.RequestHash || previous.refusalOnly != entry.refusalOnly || !allowedTransition(previous.State, entry.State) {
+			if previous.RequestHash != entry.RequestHash || previous.refusalOnly != entry.refusalOnly || previous.expiring != entry.expiring || !allowedTransition(previous.State, entry.State) {
 				return fmt.Errorf("invalid recovered transition %s -> %s", previous.State, entry.State)
 			}
 			ledger.cachedBytes -= cachedSize(previous)
@@ -289,6 +293,7 @@ func entryFromRecord(record journalRecord, maxEnvelope int) (Entry, error) {
 		LatestRunning:    append([]byte(nil), record.LatestRunning...),
 		TerminalEnvelope: append([]byte(nil), record.TerminalEnvelope...),
 		refusalOnly:      record.RefusalOnly,
+		expiring:         record.Expiring,
 	}, nil
 }
 

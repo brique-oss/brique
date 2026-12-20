@@ -69,9 +69,21 @@ func (a LocalAuthority) Source() string {
 // Delivery is the transport-neutral internal envelope. Its security fields
 // are private so they cannot be supplied through decoded JSON. The zero value
 // is invalid and must be rejected by every protected internal route.
+//
+// The message is held by pointer so a Delivery stays two words wide: every
+// family queue reserves its places as Deliveries, and a by-value message
+// would make each empty place cost the full envelope. The pointed message is
+// a private copy made by messageRef and never written after construction;
+// Message returns a copy, so no holder can change what another one reads.
 type Delivery struct {
-	message  circulation.Message
+	message  *circulation.Message
 	security *deliverySecurity
+}
+
+// messageRef gives a new Delivery its own copy of the message. It is the only
+// way a message enters a Delivery.
+func messageRef(message circulation.Message) *circulation.Message {
+	return &message
 }
 
 type deliverySecurity struct {
@@ -119,7 +131,7 @@ func NewLocalDelivery(authority LocalAuthority, message circulation.Message) (De
 		return Delivery{}, fmt.Errorf("invalid local authority")
 	}
 	return Delivery{
-		message:  message,
+		message:  messageRef(message),
 		security: authority.security,
 	}, nil
 }
@@ -150,7 +162,7 @@ func admitExternalIntention(verified *wire.Verified, routeID string) (Delivery, 
 	if context.AwaitResponse() {
 		security.responses = newResponseState(context, routeID)
 	}
-	return Delivery{message: message, security: security}, nil
+	return Delivery{message: messageRef(message), security: security}, nil
 }
 
 // AdmitRestrictedLocal is the constructor of the delivery of an intention emitted
@@ -162,7 +174,7 @@ func AdmitRestrictedLocal(message circulation.Message, context *admission.Contex
 		message.Kind != circulation.ValueKindIntention || message.Intention.IntentionID != context.RootIntentionID() {
 		return Delivery{}, fmt.Errorf("a valid restricted local admission is required")
 	}
-	return Delivery{message: message, security: &deliverySecurity{external: context, restricted: true, chain: &chainState{}}}, nil
+	return Delivery{message: messageRef(message), security: &deliverySecurity{external: context, restricted: true, chain: &chainState{}}}, nil
 }
 
 // AdmitPublicWeb is the sole constructor for an anonymous browser root. The
@@ -173,7 +185,7 @@ func AdmitPublicWeb(admitted trust.Admission, channelID, uiName string, message 
 	if err != nil {
 		return Delivery{}, err
 	}
-	return Delivery{message: projected, security: &deliverySecurity{external: context, public: true, chain: &chainState{}}}, nil
+	return Delivery{message: messageRef(projected), security: &deliverySecurity{external: context, public: true, chain: &chainState{}}}, nil
 }
 
 // AdmitLocalUI constructs a browser request to its own instance under the
@@ -184,7 +196,7 @@ func AdmitLocalUI(admitted trust.Admission, channelID, uiName string, message ci
 	if err != nil {
 		return Delivery{}, err
 	}
-	return Delivery{message: projected, security: &deliverySecurity{external: context, localUI: true, chain: &chainState{}}}, nil
+	return Delivery{message: messageRef(projected), security: &deliverySecurity{external: context, localUI: true, chain: &chainState{}}}, nil
 }
 
 // RestrictedLocal returns the admission of a restricted internal component, when
@@ -265,7 +277,7 @@ func DeriveExternalAudited(parent Delivery, child circulation.Message, runtime *
 	}
 	// Derived work keeps the admission and root response state, but never
 	// inherits transport-only response or wrapper-dispatch metadata.
-	return Delivery{message: child, security: &deliverySecurity{
+	return Delivery{message: messageRef(child), security: &deliverySecurity{
 		external: context, externalRoute: parent.security.externalRoute, responses: parent.security.responses, restricted: parent.security.restricted, public: parent.security.public, localUI: parent.security.localUI, chain: parent.security.chain,
 	}}, nil
 }
@@ -292,7 +304,7 @@ func DeriveAsOwner(request Delivery, runtime *trust.Runtime) (Delivery, error) {
 	}
 	security := *request.security
 	security.external = owned
-	return Delivery{message: message, security: &security}, nil
+	return Delivery{message: messageRef(message), security: &security}, nil
 }
 
 // DispatchExternalToWrapper marks an admitted intention for one wrapper
@@ -319,7 +331,7 @@ func DispatchExternalToWrapper(request Delivery, wrapperName string) (Delivery, 
 		route := *request.security.wrapperBack
 		security.wrapperBack = &route
 	}
-	return Delivery{message: message, security: security}, nil
+	return Delivery{message: messageRef(message), security: security}, nil
 }
 
 // BeginExternalResponse converts a root request Delivery into a response-only
@@ -347,7 +359,7 @@ func BeginExternalResponse(request Delivery, response circulation.Message) (Deli
 	response.Response.To = requestMessage.Intention.From
 	response.Response.From = requestMessage.Intention.To
 	security := &deliverySecurity{external: context, response: &reservation}
-	return Delivery{message: response, security: security}, reservation, nil
+	return Delivery{message: messageRef(response), security: security}, reservation, nil
 }
 
 // BindExternalResponse binds a family response to an admitted external
@@ -359,6 +371,12 @@ func BindExternalResponse(request Delivery, response circulation.Message) (Deliv
 	requestMessage, valid := request.Message()
 	if !valid || !external || requestMessage.Kind != circulation.ValueKindIntention {
 		return Delivery{}, ResponseReservation{}, fmt.Errorf("external request delivery is required")
+	}
+	// A child invoked through a wrapper delegation must return to the exact
+	// original connection, including when its root caller is a browser.
+	if request.security.wrapperBack != nil {
+		delivery, err := ReplyExternalDerived(request, response)
+		return delivery, ResponseReservation{}, err
 	}
 	if request.security.restricted || request.security.public || request.security.localUI {
 		return replyKeyless(request, response)
@@ -389,7 +407,7 @@ func replyKeyless(request Delivery, response circulation.Message) (Delivery, Res
 	} else if request.security.localUI {
 		source = "local-ui:"
 	}
-	return Delivery{message: response, security: &deliverySecurity{localSource: source + request.security.external.PrincipalID()}}, ResponseReservation{}, nil
+	return Delivery{message: messageRef(response), security: &deliverySecurity{localSource: source + request.security.external.PrincipalID()}}, ResponseReservation{}, nil
 }
 
 // ReplyExternalDerived constructs the internal response to one derived
@@ -442,7 +460,7 @@ func replyExternalDelegated(request Delivery, response circulation.Message) (Del
 		route := *request.security.wrapperBack
 		security.wrapperBack = &route
 	}
-	return Delivery{message: response, security: security}, nil
+	return Delivery{message: messageRef(response), security: security}, nil
 }
 
 // MustLocalDelivery is intended for sends made with a runtime-issued fixed
@@ -468,10 +486,10 @@ func (d Delivery) Valid() bool {
 // Message returns the ordinary application envelope. Security state remains
 // attached only to Delivery and cannot leak through serialization.
 func (d Delivery) Message() (circulation.Message, bool) {
-	if !d.Valid() {
+	if !d.Valid() || d.message == nil {
 		return circulation.Message{}, false
 	}
-	return d.message, true
+	return *d.message, true
 }
 
 // Forward carries an existing authority across an internal routing step.
@@ -486,7 +504,7 @@ func Forward(delivery Delivery, message circulation.Message) (Delivery, error) {
 	if _, external := delivery.ExternalAdmission(); external && !reflect.DeepEqual(original, message) {
 		return Delivery{}, fmt.Errorf("externally admitted message cannot be rewritten by generic routing")
 	}
-	return Delivery{message: message, security: delivery.security}, nil
+	return Delivery{message: messageRef(message), security: delivery.security}, nil
 }
 
 // LocalAuthoritySource exposes diagnostic provenance without exposing a

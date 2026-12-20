@@ -37,8 +37,9 @@ impl std::error::Error for HttpStatus {}
 
 pub(crate) struct Ureq;
 
+/// A lease URL carries a one-shot token: straight to the engine, never through a proxy of the environment (vector V13).
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+    ureq::AgentBuilder::new().timeout(timeout).try_proxy_from_env(false).build()
 }
 
 fn refused(err: ureq::Error, what: &'static str) -> Error {

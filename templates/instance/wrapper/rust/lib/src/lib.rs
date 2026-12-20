@@ -39,10 +39,13 @@ mod call_error;
 mod constants;
 mod correlator;
 mod diagnostic;
+mod duration;
 mod errors;
+mod files;
 mod frame;
 mod http;
 mod ids;
+mod locks;
 mod matter_client;
 mod matters;
 mod models;
@@ -64,18 +67,22 @@ mod tests;
 pub use serde_json::{self, json, Map, Value};
 
 pub use call_error::{
-    is_busy, is_concurrency_exhausted, is_line_count_mismatch, is_not_found, is_outcome_unknown, is_revision_mismatch, CallError, ErrorKind,
+    is_busy, is_concurrency_exhausted, is_line_count_mismatch, is_not_found, is_outcome_unknown, is_revision_mismatch, CallError,
+    ErrorKind,
 };
 pub use constants::*;
 pub use diagnostic::dump_state;
-pub use errors::{Error, HandlerResult, PublicError, Timeout};
-pub use matter_client::{LinesView, MatterClient, MatterView, INLINE_APPEND_MAX};
+pub use errors::{is_connection_refused, Error, HandlerResult, PublicError, Timeout};
+pub use files::write_atomic;
+pub use ids::new_id;
+pub use locks::{CriticalSection, KeyedLocks};
+pub use matter_client::{guarded_write_pause, retry_on_conflict, LinesView, MatterClient, MatterView, INLINE_APPEND_MAX};
 pub use models::{Address, Correlation, Envelope, Intention, Response, ResponseError};
 pub use outbound::{Outbound, OutboundParams, RunningFn};
 pub use params::{CallOptions, Params};
 pub use registry::{BindingsFragment, CapacityBinding, MatterBinding, MatterReadFn, MatterWriteFn};
 pub use running::Keepalive;
 pub use runtime::{Runtime, RuntimeConfig};
-pub use scheduler::{CriticalSection, Scheduler, SchedulerStats, YieldGuard};
+pub use scheduler::{Job, Scheduler, SchedulerStats, YieldGuard};
 pub use settings::{declare_setting, describe_settings, settings_not_default, Setting, SettingState};
 pub use transit::{Arg, Args, MatterRef, TransitError, TransitValue, TRANSIT_INLINE_LIMIT};

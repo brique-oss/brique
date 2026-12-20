@@ -23,22 +23,3 @@ pub fn float(name: &str, default: f64, minimum: f64, _what: &str) -> f64 {
         Err(_) => default,
     }
 }
-
-use std::collections::HashMap;
-use std::sync::Mutex;
-
-/// The constants a test of the Python implementation changed (`module.NAME`): the replay of the corpus sets them for each run.
-static TUNED: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
-
-/// The value of a constant of a module: its default, or the value the replay gives it.
-pub fn tuned(key: &str, default: f64) -> f64 {
-    TUNED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(key).copied()).unwrap_or(default)
-}
-
-pub fn tuned_int(key: &str, default: i64) -> i64 {
-    tuned(key, default as f64) as i64
-}
-
-pub fn set_tuned(values: HashMap<String, f64>) {
-    *TUNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(values);
-}

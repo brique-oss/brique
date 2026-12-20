@@ -44,17 +44,10 @@ def _find_lib() -> Path:
 sys.path.insert(0, str(_find_lib()))
 
 from wrapper.runtime import WrapperRuntime  # noqa: E402
-from model_configuration import load_configuration  # noqa: E402
-
-
-class LLMRuntime(WrapperRuntime):
-    async def load(self) -> None:
-        await super().load()
-        self.model_configuration = asyncio.create_task(load_configuration(self))
 
 
 async def _amain() -> int:
-    runtime = LLMRuntime()
+    runtime = WrapperRuntime()
     return await runtime.run()
 
 

@@ -1,9 +1,11 @@
 # Docker deployment qualification
 
-Run this recipe on a disposable Linux host for each target, `linux/amd64` and
-`linux/arm64`. Use a second host for the client and a separate, disposable Git remote
-for the Git cases. Use the same architecture and comparable resources for the native and
-Docker performance runs. Record the source revision, whether the checkout is modified,
+Run this recipe on one disposable Linux server, either `linux/amd64` or `linux/arm64`.
+No project code depends on the architecture: the binaries are cross-compiled from the
+same sources and the image is built on the destination, so one architecture qualifies
+both. Run the clients from another machine, such as the operator's computer, and use a
+separate, disposable Git remote for the Git cases. Run the native and Docker performance
+runs on the same server, one after the other. Record the source revision, whether the checkout is modified,
 kernel, CPU, memory, Go, Node, Python, Caddy, Docker Engine, Compose and Buildx versions.
 Keep the evidence and any local CA public certificate separate from private keys, backups,
 credentials and Matter bearer handles.
@@ -23,7 +25,7 @@ nested optional `lightningcss` dependencies in the existing lockfile.
 
 ```sh
 set -eu
-platform=linux/arm64    # Use linux/amd64 on the other host.
+platform=linux/arm64    # Or linux/amd64: the platform of the server.
 work=$(mktemp -d)
 BASE_IMAGE='registry.example/python@sha256:<base-digest>'
 IMAGE_TAG='registry.example/qualification/brique:<unique-tag>'
@@ -61,7 +63,7 @@ On the deployment host, work as the instance maintenance account, UID/GID 10001,
 access to Docker and the native Launcher. Set `BRIQUE_HOST_LAUNCHER` to the matching
 native Launcher. Use a fresh canonical deployment directory owned by the account.
 Set `BRIQUE_BIND_IP` to the host IPv4 on the private test network. Set
-`BRIQUE_PROXY_IMAGE` to the locally installed Caddy digest reference. The second host
+`BRIQUE_PROXY_IMAGE` to the locally installed Caddy digest reference. The client machine
 must reach the bind IP on port 443.
 
 ```sh
@@ -130,7 +132,7 @@ client and fixture with the native engine, web host and proxy.
 node scripts/campaign/matter-proxy-m4.mjs --runtime "$work/runtime" --profile-q > "$work/q-native.json"
 ```
 
-On the second host run the client against the private Docker deployment. Use the CA
+On the client machine run the client against the private Docker deployment. Use the CA
 delivered over SSH and the exact declared origin.
 
 ```sh
@@ -153,7 +155,7 @@ alongside the verdict.
 ## 4. Complete the acceptance matrix
 
 Use the [engine operating commands](../engine/README.md#docker-deployment-contract)
-and retain a verdict and evidence path for every row on each architecture. Extend a
+and retain a verdict and evidence path for every row. Extend a
 copy of the prepared fixture with the named prerequisites when a row needs an optional
 route, a second identity or a different signed runtime.
 
@@ -161,11 +163,11 @@ route, a second identity or a different signed runtime.
 |---|---|
 | Construction | Compare repeat seals and package manifests, prove both Wrapper calls on the installed image and verify the four negative checks from step 1. Run the calls with the dependency registries disabled. |
 | Lifecycle | Test ordinary restart, process SIGTERM, engine and supervisor crashes, live process with failed readiness, replacement of the container and reboot of a stopped host. Verify one Launcher owner, the same image and mounts, identity and replay continuity, no orphan and a closed proxy until ready. Attempt a second project on the same durable volumes. |
-| Network and UI | Test loopback-only, LAN TLS and a test DNS name with a public CA separately. From the second host check UI catalog navigation and a public Intention, reject bad Host and Origin, verify CSP, incorrect or absent Matter bearer and resumable ranges. Repeat with parallel clients and verify channel isolation. A profile with the prepared `mcp_remote` Wrapper and a second Brique identity is needed for MCP, signed ingress and identified-browser checks. Test route switches in both states. |
+| Network and UI | Test loopback-only, LAN TLS and a test DNS name with a public CA separately. From the client machine check UI catalog navigation and a public Intention, reject bad Host and Origin, verify CSP, incorrect or absent Matter bearer and resumable ranges. Repeat with parallel clients and verify channel isolation. A profile with the prepared `mcp_remote` Wrapper and a second Brique identity is needed for MCP, signed ingress and identified-browser checks. Test route switches in both states. |
 | Security | Substitute an incorrect fingerprint and weaken file ownership or permissions in a copy. Verify refusal and restore via SSH with `security --offline doctor` and `apply`. Verify online activation and the effective generation. Rotate and revoke a throwaway Wrapper secret, then restart its process. Inspect sanitized evidence and the isolation of machine and Git mounts. |
 | Git | Provision the exact HTTPS and SSH remotes on separate test deployments. Verify clean fast-forward, dirty refusal, divergence and local commit retained after rejected push. Pull a new DSL with existing bindings, verify it after restart, then try changing the Wrapper launch, adding a dependency, and invoking an absent Wrapper. Confirm a policy source change remains pending and an invalid prebuilt publication cannot be selected. |
 | Backup and runtime | Back up cold, fence the source and restore to a fresh host with the current source checkpoint. Check state and identity, then offer a backup older than a signed exchange, an altered backup and a wrong identity. Test compatible and incompatible runtime switches. Interrupt a switch after stop and after selection, then exercise recovery. Perform low-space tests on a disposable filesystem. |
 | Performance | Collect the native and Docker Q outputs, resource samples, disk footprint and stop timing. Recheck under Matter back-pressure and stalled clients. Record the maximum qualified workload and the tested CPU, memory and storage envelope. |
 
-Record each unavailable prerequisite as pending. The [qualification report](qualification-report.md)
-records the results and limits of the first campaign.
+Record each unavailable prerequisite as pending. Write the results and limits of a campaign in a qualification report next to
+this file; none is published yet.

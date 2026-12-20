@@ -84,3 +84,25 @@ func ValidElementNamePattern(pattern string) error {
 	}
 	return nil
 }
+
+// MaxContextNameBytes bounds a context name: it is one segment of a context id, and the security layer reads each
+// segment as an identifier of at most 64 bytes.
+const MaxContextNameBytes = 64
+
+// contextNameRule is the identifier rule the security layer applies to each segment of a context id (access,
+// policies, trust ceilings). A context created under a name outside it could exist on disk yet never be named by a
+// policy.
+var contextNameRule = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+
+// ValidContextName accepts the name of a new child context: a portable element name (ValidElementName) that is
+// also an identifier the security layer accepts: it starts with a lowercase letter and is at most 64 bytes. Loading
+// an existing instance does not apply it, so contexts created before the rule keep working.
+func ValidContextName(name string) error {
+	if err := ValidElementName(name); err != nil {
+		return err
+	}
+	if len(name) > MaxContextNameBytes || !contextNameRule.MatchString(name) {
+		return fmt.Errorf("context name %q must start with a lowercase letter and use at most %d lowercase letters, digits, '.', '_' or '-'", name, MaxContextNameBytes)
+	}
+	return nil
+}

@@ -48,6 +48,7 @@ function installIPC() {
     return view.relay().send(data);
   });
   listen("transport:open", (view) => view.relay().open());
+  listen("transport:reconnect", (view) => view.relay().reconnect());
   listen("transport:close", (view) => view.closeRelay());
   listen("ready", (view) => view.ready());
   listen("failed", (view) => view.failed());

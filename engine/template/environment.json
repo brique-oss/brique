@@ -1,0 +1,9 @@
+{
+  "prepare": {
+    "type": "python-venv",
+    "_type_note": "Preparation procedure. Use python-venv for a Python virtual environment, or commands for an ordered list of executable commands.",
+    "requirements": "requirements.txt",
+    "_requirements_note": "For python-venv: the requirements file relative to this environment directory. The Launcher creates or updates venv/.",
+    "_commands_note": "For commands: replace requirements with commands, an array of argument arrays, e.g. [[\"npm\", \"ci\"]]. Each command runs in the environment directory."
+  }
+}

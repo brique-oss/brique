@@ -56,6 +56,7 @@ func TestDurableSubscriptionPersistsDeliversAndAcknowledges(t *testing.T) {
 	}
 }
 
+//brique:covers matter.subscribe | Durable delivery is at-least-once
 func TestDurableEventMarkerReconcilesCommittedMutationAfterRestart(t *testing.T) {
 	l, comm, root, revision := createAppendFixture(t, circulation.ValueFramingBytes, "base")
 	l.capMatterSubscribe(circulation.Message{Kind: circulation.ValueKindIntention, Intention: circulation.Intention{
@@ -71,7 +72,7 @@ func TestDurableEventMarkerReconcilesCommittedMutationAfterRestart(t *testing.T)
 		t.Fatalf("prepare marker=%#v err=%v", marker, err)
 	}
 	markerPath := filepath.Join(root, matterDirName, matterEventDirName, "event-"+marker.ID+".json")
-	if err := l.reconcileMatterEventMarkers(false); err != nil {
+	if _, err := l.reconcileMatterEventMarkers(false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(markerPath); err != nil || len(l.outbox) != 0 {
@@ -96,7 +97,7 @@ func TestDurableEventMarkerReconcilesCommittedMutationAfterRestart(t *testing.T)
 	if err := reloaded.loadMatterEventState(); err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.reconcileMatterEventMarkers(true); err != nil {
+	if _, err := reloaded.reconcileMatterEventMarkers(true); err != nil {
 		t.Fatal(err)
 	}
 	event := recvMatterLoopMsg(t, replayComm, "reconciled durable event")

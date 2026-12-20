@@ -274,6 +274,63 @@ fn a_delegated_call_keeps_its_frame_and_forces_its_children() {
 }
 
 #[test]
+fn background_and_one_way_calls_choose_transit_and_keep_delegation() {
+    let data = "x".repeat(crate::TRANSIT_INLINE_LIMIT + 1);
+    let sent_data = data.clone();
+    let engine = Engine::start(move |_| {
+        BindingsFragment::new().capacity("", "rust.relay", move |params| {
+            let outbound = params.outbound();
+            let wait = params.get("wait") == Some(&Value::Bool(true));
+            let args = json!({"data": sent_data});
+            std::thread::spawn(move || {
+                let result = outbound.emit_with_transit(
+                    OutboundParams {
+                        to_context: "/root/boundary".into(),
+                        to_cap: "rust.relay".into(),
+                        to_type: TYPE_USER.into(),
+                        from_cap: "rust.relay".into(),
+                        await_response: wait,
+                        ..OutboundParams::default()
+                    },
+                    args,
+                )?;
+                if wait {
+                    return Ok(json!({"size": result.string("echo").len()}));
+                }
+                Ok(json!({"sent": true}))
+            })
+            .join()
+            .unwrap()
+        })
+    });
+    let frame = |message: Value| json!({"brique_wrapper_frame": "brique.wrapper/1", "message": message, "delegation": HANDLE});
+
+    engine.send(frame(intention("notify", "@wrapper_w:/", "rust.relay", TYPE_USER, json!({"wait": false}), true)));
+    let outbound = engine.next();
+    assert_eq!(outbound["delegation"], HANDLE);
+    let child = &outbound["message"]["intention"];
+    assert_eq!(child["await_response"], false);
+    assert_eq!(child["correlation"]["parent_intention_id"], "notify");
+    let path = child["params"]["data"]["@file"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), data);
+    assert_eq!(engine.next()["message"]["response"]["payload"]["sent"], true);
+    std::fs::remove_file(path).unwrap();
+
+    engine.send(frame(intention("background", "@wrapper_w:/", "rust.relay", TYPE_USER, json!({"wait": true}), true)));
+    let outbound = engine.next();
+    assert_eq!(outbound["delegation"], HANDLE);
+    let child = &outbound["message"]["intention"];
+    assert_eq!(child["await_response"], true);
+    assert_eq!(child["correlation"]["parent_intention_id"], "background");
+    let reference = &child["params"]["data"];
+    let object = reference["@object"].as_str().unwrap();
+    assert!(object.starts_with("obj_"));
+    engine.send(frame(response_to(child, "ok", json!({"echo": reference}), Value::Null)));
+    assert_eq!(engine.next()["message"]["response"]["payload"]["size"], data.len());
+    assert_eq!(engine.stop(), Ok(()));
+}
+
+#[test]
 fn outbound_calls_retry_busy_and_renew_on_running() {
     let (results, collected) = channel::<String>();
     let results = Arc::new(Mutex::new(results));
@@ -560,4 +617,55 @@ fn a_call_sends_matters_apart_and_releases_what_it_posted_on_an_error_only() {
     assert!(!returned.exists(), "an unread reference of a result is released with it");
     let _answer = engine.next();
     assert_eq!(engine.stop(), Ok(()));
+}
+
+/// A capacity bounds its own run (Wrapper.md §9.1): past its maximum duration the caller is answered `timeout` at once, its
+/// heartbeat stops, and the result it returns later is dropped. A capacity within its bound answers as ever.
+#[test]
+fn a_capacity_past_its_maximum_duration_is_answered_timeout_once() {
+    crate::duration::set_durations(r#"{"sub/rust.slow": 150, "rust.quick": 5000, "bad": "x"}"#);
+    let (release, released) = channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let engine = Engine::start(move |_| {
+        BindingsFragment::new()
+            .capacity("sub", "rust.slow", move |params| {
+                // says running every 20 ms until released, past its maximum duration
+                let released = released.lock().unwrap();
+                while released.recv_timeout(Duration::from_millis(20)).is_err() {
+                    params.notify_running()?;
+                }
+                Ok(json!({"late": true}))
+            })
+            .capacity("", "rust.quick", |_| Ok(json!({"ok": true})))
+    });
+    engine.send(intention("slow", "@wrapper_w:/sub", "rust.slow", TYPE_USER, json!({}), true));
+    let final_answer = loop {
+        let message = engine.next();
+        if message["response"]["status"] != "running" {
+            break message;
+        }
+    };
+    let response = &final_answer["response"];
+    assert_eq!(response["intention_id"], "slow");
+    assert_eq!(response["status"], "error");
+    assert_eq!(response["error"]["code"], "timeout");
+    assert_eq!(response["error"]["details"]["reason"], "max_duration_exceeded");
+    engine.nothing_for(Duration::from_millis(120)); // the heartbeat of the handler still runs: nothing may follow the final answer
+    release.send(()).unwrap();
+    engine.nothing_for(Duration::from_millis(100)); // the late result is dropped
+
+    engine.call("quick", "rust.quick", json!({}), true);
+    let response = &engine.next()["response"];
+    assert_eq!((response["intention_id"].as_str(), response["status"].as_str()), (Some("quick"), Some("ok")));
+    assert_eq!(engine.stop(), Ok(()));
+}
+
+#[test]
+fn the_maximum_duration_of_a_capacity_comes_from_the_engine_or_the_default() {
+    let durations = crate::duration::capacity_durations(r#"{"finance/invoice.check": 1800000, "solve": 0, "x": -5, "y": "7"}"#);
+    assert_eq!(durations.get("finance/invoice.check"), Some(&Duration::from_secs(1800)));
+    assert_eq!(durations.len(), 1, "{durations:?}");
+    assert_eq!(crate::duration::capacity_key("/finance/", "invoice.check"), "finance/invoice.check");
+    assert_eq!(crate::duration::capacity_key("", "solve"), "solve");
+    assert!(crate::duration::capacity_durations("not json").is_empty());
 }

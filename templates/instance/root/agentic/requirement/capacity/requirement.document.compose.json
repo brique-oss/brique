@@ -1,0 +1,154 @@
+{
+  "brique": {
+    "cap_name": "requirement.document.compose",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "requirement",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "requirement.document.compose",
+    "description": "Build the canonical descriptor and the substance of the Requirement Document."
+  },
+  "functional": {
+    "#root": {
+      "role": "Build the canonical descriptor and the substance of the Requirement Document.",
+      "inputs": {
+        "params": {
+          "candidate": {
+            "type": "object"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "descriptor": {
+            "type": "object",
+            "_comment": "A requirement_document with state pending and status open."
+          },
+          "substance": {
+            "type": "object",
+            "_comment": "A requirement_substance."
+          },
+          "candidate_hash": {
+            "type": "string"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "A valid candidate becomes the descriptor and substance of one Requirement Document.",
+        "invariants": [
+          "The architectural fields (brique, objective.requirement.state, status, associated_element_id, candidate_hash) are built by requirement.document.compose, never taken from the candidate.",
+          "The meanings are written under objective.requirement.meaning, never under objective.cognition: a missing resource is never advertised as available."
+        ],
+        "failure": [
+          "invalid: the candidate does not conform to requirement_candidate (missing, empty or mistyped property, invalid id, expected_results empty, an association that is not an element_ref of an admitted kind, semantic that is not a nested object of short values)."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#canonical_associations": {
+                "role": "Turn each element_ref into the engine identity ctx:<ctx_id>:<element_kind>:<name>, deduplicated and sorted.",
+                "inputs": {
+                  "params": {
+                    "associations": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "associated_element_id": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "Structured references become canonical, indexable identities.",
+                  "invariants": [
+                    "The same function builds these identities in requirement.perceive and requirement.resolve, and the same as memory.memorize: emission, perception and resolution agree by construction."
+                  ]
+                }
+              }
+            },
+            {
+              "#fingerprint": {
+                "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted), with the canonicalisation of memory.memorize.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "candidate_hash": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A candidate becomes the fingerprint that recognises its repetition."
+                }
+              }
+            },
+            {
+              "#descriptor": {
+                "role": "Build the requirement_document descriptor: brique.file document/<id>.requirement, objective.name id, objective.description the evocation, objective.requirement { state pending, status open, associated_element_id, candidate_hash, meaning: semantic }; functional { content_kind json, source_kind local, mime_type application/json }.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    },
+                    "associated_element_id": {
+                      "type": "array"
+                    },
+                    "candidate_hash": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "descriptor": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "A candidate becomes a Requirement Document descriptor."
+                }
+              }
+            },
+            {
+              "#substance": {
+                "role": "Build the requirement_substance { evocation, description, requirement } from the candidate, unchanged.",
+                "inputs": {
+                  "params": {
+                    "candidate": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "substance": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "transformation_contract": {
+                  "morphing": "The expressions and the need of a candidate become the content of the Requirement."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

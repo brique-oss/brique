@@ -39,7 +39,7 @@ def final(text="done"):
 class McpScenarios:
 
     async def mcp_setup(self, *, section=None, call=None, tools_error=None):
-        key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))      # a fixed key: the conformance corpus replays the signed envelopes
+        key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))      # deterministic test key for signed envelopes
         seed = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         self.mcp_public = key.public_key()
         os.environ[mcp.KEY_VARIABLE] = base64.urlsafe_b64encode(seed).rstrip(b"=").decode()

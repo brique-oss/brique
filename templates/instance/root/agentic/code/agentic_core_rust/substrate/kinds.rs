@@ -9,8 +9,6 @@
 /// The thread of the LLM: kept by default in the continuity.
 pub const THREAD_KINDS: &[&str] =
     &["framework", "user", "pilot", "capacity_intention", "capacity_response", "memory_evocation", "continuity", "summary", "prompt", "completion"];
-/// The follow-up of the machinery: kept in the journal, outside the continuity by default.
-pub const FOLLOW_UP_KINDS: &[&str] = &["event", "projection", "error", "control"];
 /// Written only by agentic_core: never accepted from outside, never reach a mailbox.
 pub const HISTORY_ONLY_KINDS: &[&str] = &["framework", "summary", "prompt", "completion", "memory_evocation", "event", "projection", "error"];
 /// The cognitive frame of the continuity: never dropped, never compacted.

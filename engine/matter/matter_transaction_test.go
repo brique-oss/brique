@@ -14,6 +14,11 @@ import (
 	"brique_engine/engine/circulation"
 )
 
+//brique:covers matter.write | code internal, reason "failure during IO operation" or "error with file system"
+//brique:covers matter.create | code internal, reason "failure during IO operation"
+//brique:covers matter.derive | code internal, reason "failure during IO operation"
+//brique:covers matter.clone | code internal, reason "failure during IO operation"
+//brique:covers matter.truncate | code internal, reason "failure during IO operation"
 func TestMatterTransactionCommitAndRecovery(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "m.data.tmp"), []byte("new"), 0o644); err != nil {
@@ -69,6 +74,8 @@ func TestSubstanceStateLines(t *testing.T) {
 	}
 }
 
+//brique:covers matter.delete | Once the deletion journal is written
+//brique:covers matter.delete | code internal, reason "failure during IO operation"
 func TestMatterDeleteTransactionCommitAndRecovery(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"m.matter.json", "m.data", "m.data.line-index.json"} {
@@ -107,6 +114,7 @@ func TestMatterDeleteTransactionCommitAndRecovery(t *testing.T) {
 	}
 }
 
+//brique:covers matter.append | code internal, reason "failure during IO operation"
 func TestAppendTransactionRecoversPartialBlockWrite(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "m.data"), []byte("basepa"), 0o600); err != nil {
@@ -124,6 +132,7 @@ func TestAppendTransactionRecoversPartialBlockWrite(t *testing.T) {
 	}
 }
 
+//brique:covers MG-2
 func TestMatterMutationRefusesRecoveryPendingJournal(t *testing.T) {
 	l, comm, root, _ := createAppendFixture(t, circulation.ValueFramingBytes, "base")
 	matterRoot := filepath.Join(root, matterDirName)

@@ -24,6 +24,7 @@ import {
 import type { SparkHostInput } from "../types.js";
 import { LocalWebSocketRelay, type SparkTransportRelay } from "../LocalWebSocketRelay.js";
 import type { VsCodeHostConfig, VsCodeHostHandle } from "./types.js";
+import { LeaseGrants, isLeaseFetchRequest, relayLeaseFetch } from "../leaseGrants.js";
 
 export type VsCodeWebviewPanel = {
   webview: {
@@ -97,7 +98,11 @@ export function startVsCodeHost(
 
   const relay = deps.createTransportRelay?.(input.uiTransportUrl) ??
     new LocalWebSocketRelay(input.uiTransportUrl);
+  // H-04: the webview cannot reach the engine (connect-src 'none'); the leases
+  // the engine grants on this relay are fetched here and answered by message.
+  const leases = new LeaseGrants();
   const relayUnsubscribeMessage = relay.subscribe((data) => {
+    leases.remember(data);
     void panel.webview.postMessage?.({ kind: "spark.transport.message", data });
   });
   const relayUnsubscribeState = relay.subscribeToConnectionState((state) => {
@@ -113,6 +118,10 @@ export function startVsCodeHost(
     ? panel.webview.onDidReceiveMessage((message) => {
         const respond = (response: unknown) => { void panel.webview.postMessage?.(response); };
         if (handleTransportMessage(message, relay, respond)) return;
+        if (isLeaseFetchRequest(message)) {
+          void relayLeaseFetch(message, leases).then(respond);
+          return;
+        }
         deps.onWebviewMessage?.(message, respond);
       })
     : undefined;
@@ -124,6 +133,7 @@ export function startVsCodeHost(
       relayUnsubscribeMessage();
       relayUnsubscribeState();
       relay.close();
+      leases.clear();
       panel.dispose();
     },
     onExit: (callback) => {
@@ -215,6 +225,25 @@ ${escapeScriptJson({ imports: payload.adapterImportMap })}
       const sparkTransportMessageSubscribers = new Set();
       const sparkTransportStateSubscribers = new Set();
       const sparkTransportPending = new Map();
+      const sparkLeasePending = new Map();
+      // H-04: Pulse's Matter lease fetch, carried by the extension host.
+      window.__SPARK_VSCODE_LEASE_FETCH__ = async (input, init = {}) => {
+        const headers = new Headers(init.headers || {});
+        const body = init.body == null ? undefined : new Uint8Array(await new Response(init.body).arrayBuffer());
+        return new Promise((resolve, reject) => {
+          const requestId = crypto.randomUUID();
+          sparkLeasePending.set(requestId, { resolve, reject });
+          init.signal?.addEventListener("abort", () => {
+            if (sparkLeasePending.delete(requestId)) reject(new DOMException("Aborted", "AbortError"));
+          }, { once: true });
+          sparkVsCodeApi?.postMessage({
+            kind: "spark.lease.fetch", requestId, url: String(input),
+            method: (init.method || "GET").toUpperCase(),
+            authorization: headers.get("Authorization") || undefined,
+            body,
+          });
+        });
+      };
       let sparkTransportState = "disconnected";
       window.addEventListener("message", (event) => {
         const message = event.data;
@@ -222,9 +251,17 @@ ${escapeScriptJson({ imports: payload.adapterImportMap })}
           for (const subscriber of sparkTransportMessageSubscribers) subscriber(message.data);
           return;
         }
-        if (message?.kind === "spark.transport.state" && (message.state === "connected" || message.state === "disconnected")) {
+        if (message?.kind === "spark.transport.state" && (message.state === "connected" || message.state === "disconnected" || message.state === "replaced")) {
           sparkTransportState = message.state;
           for (const subscriber of sparkTransportStateSubscribers) subscriber(message.state);
+          return;
+        }
+        if (message?.kind === "spark.lease.result" && typeof message.requestId === "string") {
+          const pending = sparkLeasePending.get(message.requestId);
+          if (!pending) return;
+          sparkLeasePending.delete(message.requestId);
+          const headers = message.contentType ? { "Content-Type": message.contentType } : {};
+          pending.resolve(new Response(message.status === 204 ? null : (message.body ?? null), { status: message.status, headers }));
           return;
         }
         if (message?.kind === "spark.transport.result" && typeof message.requestId === "string") {
@@ -249,6 +286,7 @@ ${escapeScriptJson({ imports: payload.adapterImportMap })}
       }
       window.__SPARK_TRANSPORT_BRIDGE__ = {
         open() { sparkVsCodeApi?.postMessage({ kind: "spark.transport.open" }); },
+        reconnect() { sparkVsCodeApi?.postMessage({ kind: "spark.transport.reconnect" }); },
         send(data) { return sparkTransportRequest("spark.transport.send", data); },
         subscribe(callback) {
           sparkTransportMessageSubscribers.add(callback);
@@ -328,6 +366,10 @@ function handleTransportMessage(
   }
   if (message.kind === "spark.transport.close") {
     relay.close();
+    return true;
+  }
+  if (message.kind === "spark.transport.reconnect") {
+    relay.reconnect();
     return true;
   }
   if (message.kind !== "spark.transport.send") return false;

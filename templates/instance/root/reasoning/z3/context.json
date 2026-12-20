@@ -6,8 +6,11 @@
     "ctx_ext_name": "",
     "children_list": [],
     "engine_config": {
+        "matter": {
+          "max_handlers": 32
+        },
       "communication": {
-        "ingress_buffer": 4096,
+        "ingress_buffer": 16,
         "egress_buffer": 16,
         "egress_wait_ms": 5000,
         "external_call_silence_ms": 120000,
@@ -29,7 +32,7 @@
       },
       "execution": {
         "default_invoke_timeout_ms": 0,
-        "max_concurrent_jobs": 0,
+        "max_concurrent_jobs": 16,
         "wrappers": [
           {
             "wrapper_name": "z3_core_python",
@@ -69,7 +72,10 @@
         "max_segments": 0,
         "max_total_bytes": 0
       },
-      "reflexive": {}
+      "reflexive": {
+        "max_handlers": 8,
+        "inbox_capacity": 8
+      }
     }
   },
   "objective": {

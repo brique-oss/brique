@@ -45,9 +45,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"brique/wrapper/wrapper"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
 
@@ -87,6 +89,25 @@ type tokenStore struct {
 
 func newTokenStore(storeDir string) *tokenStore {
 	return &tokenStore{path: filepath.Join(storeDir, tokensFile), now: time.Now}
+}
+
+// enabled says whether the operator turned the tokens on: the list file exists (or cannot be looked at, which counts
+// as on, so that a doubt refuses rather than opens). It is the switch of the optional mode: without the file the
+// local server stays open as before; once a token is added, every request needs one; removing the file opens it
+// again. An empty list keeps it closed.
+func (s *tokenStore) enabled() bool {
+	_, err := os.Lstat(s.path)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// authorizeBearer checks the Authorization header of a request against the list.
+func (s *tokenStore) authorizeBearer(r *http.Request) bool {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	_, err := s.verify(r.Context(), strings.TrimSpace(token), r)
+	return err == nil
 }
 
 func (s *tokenStore) current() []tokenEntry {
@@ -290,15 +311,12 @@ func runTokenCommand(args []string, stdout io.Writer) error {
 	return fmt.Errorf("unknown token command %q", verb)
 }
 
-// writeTokenFile replaces the list atomically, owner-only.
+// writeTokenFile replaces the list atomically, owner-only and flushed, through the
+// library's single atomic write (review X7-05).
 func writeTokenFile(dir, path string, file *tokenFile) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, _ := json.MarshalIndent(file, "", "  ")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return wrapper.WriteAtomic(path, append(raw, '\n'))
 }

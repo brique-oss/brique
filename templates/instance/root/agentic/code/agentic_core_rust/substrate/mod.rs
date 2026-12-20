@@ -11,7 +11,6 @@ pub mod cas;
 pub mod continuity_store;
 pub mod controls;
 pub mod conversation;
-pub mod disposition;
 pub mod errors;
 pub mod event;
 pub mod evocation;
@@ -39,11 +38,3 @@ pub mod py;
 pub mod schemas;
 pub mod settings;
 pub mod states;
-
-/// The process-local state, as when the wrapper starts (the replay of the corpus starts every scenario from it).
-pub fn reset() {
-    liveness::reset();
-    inference_window::reset();
-    continuity_store::reset();
-    input_state::reset();
-}

@@ -1,4 +1,4 @@
-"""A real model plays the guide of the Brique world (prompt/matter/guide_brique): it finds an element by its meaning, and only reads.
+"""A real model plays the guide of the Brique world (pilot/matter/guide_brique): it finds an element by its meaning, and only reads.
 
 Exact: every intention of the guide is one of its read-only tools, it searched with the vocabulary before it queried the meaning, nothing was refused by
 its policy, the chain ended with an answer. Reported, not judged: the text of the answer."""
@@ -8,7 +8,7 @@ import unittest
 from .harness import REAL, SKIP_REASON, RealDriver, pilot_texts
 
 CID = "real_guide"
-GUIDE = {"context": "/root/agentic/prompt", "matter_id": "guide_brique"}
+GUIDE = {"context": "/root/agentic/pilot", "matter_id": "guide_brique"}
 READ_ONLY = ("/vocabulary.query", "/meaning.query", "/read.capacity", "/read.meaning", "/read.structure")
 
 
@@ -16,6 +16,7 @@ READ_ONLY = ("/vocabulary.query", "/meaning.query", "/read.capacity", "/read.mea
 class RealGuideBrique(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.d = await RealDriver().__aenter__()
+        self.addAsyncCleanup(self.d.__aexit__)
         await self.d.cleanup(CID, *[f"{CID}_g{n}" for n in range(2, 5)])
 
     async def asyncTearDown(self):
@@ -54,7 +55,7 @@ class RealGuideBrique(unittest.IsolatedAsyncioTestCase):
         cid = f"{CID}_short"
         await d.cleanup(cid)
         try:
-            out = await d.call("/root/agentic", "pilot.launch", "user", {"continuity_id": cid, "pilot_ref": GUIDE, "initial_intention": "test",
+            out = await d.call("/root/agentic/runtime", "pilot.launch", "user", {"continuity_id": cid, "pilot_ref": GUIDE, "initial_intention": "test",
                                                                           "message": {"content": "test"}}, timeout=60)
             self.assertFalse(out.get("treated"))                        # a root launch answers at once
             await d.quiet(cid, timeout=150)
@@ -72,7 +73,7 @@ class RealGuideBrique(unittest.IsolatedAsyncioTestCase):
         await d.cleanup(child)
         try:
             await d.create(CID, intention="Guide a person in the Brique world.", pilot_ref=GUIDE)
-            await d.send(CID, f"{CID}_m1", "Launch another guide pilot (the Matter pilot guide_brique of /root/agentic/prompt) as a sub-continuity named "
+            await d.send(CID, f"{CID}_m1", "Launch another guide pilot (the Matter pilot guide_brique of /root/agentic/pilot) as a sub-continuity named "
                                            f"{child}, and ask it to find which capacity follows the tracking of a shipment.")
             try:
                 await d.quiet(CID, timeout=240)

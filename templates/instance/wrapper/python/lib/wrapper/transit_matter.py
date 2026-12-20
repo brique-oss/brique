@@ -15,6 +15,7 @@ from typing import Any
 
 from .constants import STATUS_ERROR, TYPE_MATTER
 from .execution import current_delegation, current_intention
+from .matter_client import LEASE_OPENER
 from .transit import MARK_MATTER, TransitError, TransitTarget, _decode
 
 
@@ -313,7 +314,7 @@ class TransientMatterClient:
     def _http_put(cls, handle: dict[str, Any], data: bytes) -> dict[str, Any]:
         request = urllib.request.Request(cls._lease_url(handle), data=data, method="PUT")
         try:
-            with urllib.request.urlopen(request) as response:
+            with LEASE_OPENER.open(request) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception as exc:
             raise TransitError("unreadable", f"Matter upload failed: {exc}") from exc
@@ -325,7 +326,7 @@ class TransientMatterClient:
     def _http_get(cls, handle: dict[str, Any], expected_size: int) -> bytes:
         request = urllib.request.Request(cls._lease_url(handle), method="GET")
         try:
-            with urllib.request.urlopen(request) as response:
+            with LEASE_OPENER.open(request) as response:
                 data = response.read(expected_size + 1)
         except Exception as exc:
             raise TransitError("unreadable", f"Matter download failed: {exc}") from exc

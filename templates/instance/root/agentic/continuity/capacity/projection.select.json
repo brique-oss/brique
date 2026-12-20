@@ -1,0 +1,296 @@
+{
+  "brique": {
+    "cap_name": "projection.select",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "continuity",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "projection.select",
+    "description": "Select and reduce ordered source messages using a deterministic projection definition and character budget."
+  },
+  "functional": {
+    "#root": {
+      "role": "Select and reduce ordered source messages using a deterministic projection definition and character budget.",
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "_comment": "Ordered [continuity_id, messages] pairs; each group is in journal order."
+          },
+          "effective_projection": {
+            "type": "object"
+          },
+          "budget": {
+            "type": "any"
+          },
+          "sizes": {
+            "type": "object",
+            "_comment": "Cached message sizes by id for the local group, or group id followed by NUL and message id for related groups."
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "messages": {
+            "type": "array",
+            "_comment": "Selected messages grouped by source, with the same pair representation."
+          },
+          "omitted_count": {
+            "type": "integer"
+          }
+        }
+      },
+      "transformation_contract": {
+        "morphing": "Authorized source messages become the deterministic subset selected by projection rules and budget.",
+        "invariants": [
+          "Selection may use explicit kind, origin, destination, seq, correlation, message-id, continuity, and deterministic first/last/all criteria.",
+          "Filtering performs no semantic interpretation of content.",
+          "The relative canonical order of selected messages is preserved.",
+          "Budget reduction removes or narrows structural selections rather than cognitively summarizing content.",
+          "Message text is not blindly truncated mid-content.",
+          "The same input and budget produce the same reduced result.",
+          "Framework messages are excluded from the selection; the caller carries its local pinned frame separately.",
+          "Summary messages are counted but protected from budget reduction."
+        ],
+        "success": [
+          "A projection selecting no messages is a valid result."
+        ],
+        "failure": [
+          "Invalid source group, projection definition, character budget, or size index is refused."
+        ]
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#select_messages": {
+                "inputs": {
+                  "params": {
+                    "effective_projection": {
+                      "type": "object"
+                    },
+                    "sources": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "messages": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#filter": {
+                          "inputs": {
+                            "params": {
+                              "definition": {
+                                "type": "object"
+                              },
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "role": "Apply all explicit inclusion and exclusion constraints.",
+                          "transformation_contract": {
+                            "morphing": "Source messages become the subset satisfying explicit deterministic projection predicates."
+                          }
+                        }
+                      },
+                      {
+                        "#order": {
+                          "inputs": {
+                            "params": {
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "role": "Preserve canonical message ordering across the selected source set.",
+                          "transformation_contract": {
+                            "invariants": [
+                              "Within each continuity, seq defines canonical order.",
+                              "Any cross-continuity ordering rule must be deterministic and explicit."
+                            ],
+                            "morphing": "A filtered message set becomes a canonically ordered projected stream."
+                          }
+                        }
+                      },
+                      {
+                        "#select": {
+                          "inputs": {
+                            "params": {
+                              "definition": {
+                                "type": "object"
+                              },
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "messages": {
+                                "type": "array"
+                              },
+                              "selected_message_ids": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "role": "Apply deterministic all, first, last, explicit-id, and limit selection rules.",
+                          "transformation_contract": {
+                            "morphing": "A filtered ordered stream becomes the exact message subset requested by the projection definition."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "role": "Apply deterministic projection filters and selectors to the authorized source message streams.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Selection may use explicit kind, origin, destination, seq, correlation, message-id, continuity, and deterministic first/last/all criteria.",
+                    "Filtering performs no semantic interpretation of content.",
+                    "The relative canonical order of selected messages is preserved."
+                  ],
+                  "morphing": "Authorized source messages become the deterministic subset selected by projection rules."
+                }
+              }
+            },
+            {
+              "#fit_budget": {
+                "inputs": {
+                  "params": {
+                    "budget": {
+                      "type": "any"
+                    },
+                    "effective_projection": {
+                      "type": "object"
+                    },
+                    "messages": {
+                      "type": "array"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "sizes": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "messages": {
+                      "type": "array"
+                    },
+                    "omitted_count": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">sequence": {
+                    "items": [
+                      {
+                        "#measure": {
+                          "inputs": {
+                            "params": {
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "cost": {
+                                "type": "any"
+                              }
+                            }
+                          },
+                          "role": "Measure the representation cost of the current projected view under the configured budget convention.",
+                          "transformation_contract": {
+                            "morphing": "A projected message set becomes an explicit deterministic context cost."
+                          }
+                        }
+                      },
+                      {
+                        "#reduce": {
+                          "inputs": {
+                            "params": {
+                              "budget": {
+                                "type": "any"
+                              },
+                              "messages": {
+                                "type": "array"
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "payload": {
+                              "messages": {
+                                "type": "array"
+                              },
+                              "omitted_count": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "role": "Apply deterministic projection reduction rules until the view fits the allowed budget.",
+                          "transformation_contract": {
+                            "invariants": [
+                              "Reduction remains non-cognitive.",
+                              "No LLM is invoked."
+                            ],
+                            "morphing": "An oversized projected message set becomes a budget-conforming structural subset."
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "role": "Reduce the selected projection deterministically when its representation exceeds the allowed budget.",
+                "transformation_contract": {
+                  "invariants": [
+                    "Budget reduction removes or narrows structural selections rather than cognitively summarizing content.",
+                    "Message text is not blindly truncated mid-content.",
+                    "The same input and budget produce the same reduced result."
+                  ],
+                  "morphing": "A selected projection becomes a deterministic reduction according to its budget and protected kinds.",
+                  "success": [
+                    "The remaining ordinary messages fit the budget when possible; protected summary messages may exceed it."
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "subjective": {}
+}

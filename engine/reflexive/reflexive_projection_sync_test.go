@@ -200,6 +200,192 @@ func TestSyncProjection_InitialThenIdempotent(t *testing.T) {
 	}
 }
 
+func TestSyncProjection_ExclusionAndHintsAfterInPlaceChange(t *testing.T) {
+	s := newSyncTree(t)
+	s.writeCtx("workshop")
+	s.writeCtx("workshop/child")
+	s.writeCtx("workshop-other")
+	s.write("workshop/child/capacity/example.json", capDoc("example", "hidden capability"))
+	s.write("workshop-other/capacity/example.json", capDoc("example", "visible sibling"))
+	s.age()
+	s.sync(false)
+	s.writeInPlace("workshop/context.json", `{"brique":{"ctx_name":"workshop","projection":{"enable":false}}}`)
+	r := s.sync(false)
+	if r.Removed != 1 {
+		t.Fatalf("exclusion must drop the descendant despite unchanged parent directory mtime: %+v", r)
+	}
+	s.write("workshop/child/capacity/new.json", capDoc("new", "excluded new capability"))
+	if _, ok, err := s.l.syncHints([]junction.ProjectionHint{hint("/root/workshop/child", "capacity", "new")}); !ok || err != nil {
+		t.Fatalf("excluded hint: ok=%v err=%v", ok, err)
+	}
+	eq(t, s.elements(), []string{"/root/workshop-other:capacity:example"})
+	s.writeInPlace("workshop/context.json", `{"brique":{"ctx_name":"workshop","projection":{"enable":true}}}`)
+	s.sync(false)
+	eq(t, s.elements(), []string{"/root/workshop-other:capacity:example", "/root/workshop/child:capacity:example", "/root/workshop/child:capacity:new"})
+}
+
+//brique:covers meaning.rebuild | code internal, with the failing step as reason
+func TestSyncProjection_RepairsInterruptedVocabularyFinalization(t *testing.T) {
+	s := newSyncTree(t)
+	s.writeCtx("workshop")
+	s.write("workshop/capacity/example.json", `{"brique":{"cap_name":"example"},"objective":{"topic":["test observation"]},"functional":{},"subjective":{}}`)
+	s.sync(false)
+	db, err := s.l.projection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := readVocabularySources(s.root, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(sources.Observed, "/root/workshop")
+	if err := writeVocabularyFiles(s.root, sources.merged(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := markVocabularyPending(db, true); err != nil {
+		t.Fatal(err)
+	}
+	s.sync(false)
+	sources, err = readVocabularySources(s.root, db)
+	if err != nil || len(sources.Observed["/root/workshop"]) == 0 {
+		t.Fatalf("lost observation was not recovered: %v, %v", sources, err)
+	}
+	if pending, err := vocabularyNeedsRepair(s.root, db); err != nil || pending {
+		t.Fatalf("repair marker remains: %v, %v", pending, err)
+	}
+	vocabulary, err := loadVocabulary(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := vocabularyTerminals(vocabulary)[vocabularyTerminal{path: "objective.topic", kind: "text", value: "test observation"}]; !present {
+		t.Fatal("committed vocabulary was not exported again")
+	}
+}
+
+func TestSyncProjection_MigratesLegacyVocabularyBeforeExcluding(t *testing.T) {
+	s := newSyncTree(t)
+	s.writeCtx("workshop")
+	s.write("workshop/capacity/example.json", `{"brique":{"cap_name":"example"},"objective":{"topic":["test observation","shared observation"]},"functional":{},"subjective":{}}`)
+	s.write("capacity/visible.json", `{"brique":{"cap_name":"visible"},"objective":{"topic":["shared observation"]},"functional":{},"subjective":{}}`)
+	s.sync(false)
+	db, err := s.l.projection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the old projection format, with only the merged vocabulary.
+	if _, err := db.Exec(`DROP TABLE vocab_source_nodes; DROP TABLE vocab_sources`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := loadVocabulary(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addVocabularyLeafValue(legacy, []string{"objective", "topic"}, "old unassigned enrichment")
+	if err := writeVocabularyFiles(s.root, legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.writeInPlace("workshop/context.json", `{"brique":{"ctx_name":"workshop","projection":{"enable":false}}}`)
+	s.sync(false)
+	eq(t, s.query(`SELECT v_text FROM vocab_nodes WHERE v_text IN ('test observation','shared observation','old unassigned enrichment') ORDER BY v_text`), []string{"old unassigned enrichment", "shared observation"})
+	sources, err := readVocabularySources(s.root, db)
+	if err != nil || len(sources.Observed["/root/workshop"]) != 0 || len(sources.Legacy) == 0 {
+		t.Fatalf("legacy sources after exclusion: %v, %v", sources, err)
+	}
+}
+
+func TestSyncProjection_MigratesJSONProvenanceAndPrunesOnlyOrphans(t *testing.T) {
+	s := newSyncTree(t)
+	s.writeCtx("workshop")
+	s.writeCtx("workshop-other")
+	s.write("workshop/capacity/example.json", `{"brique":{"cap_name":"example"},"objective":{"topic":["exclusive","shared","historical"],"nested":{"exclusive_path":["word"]}},"functional":{},"subjective":{}}`)
+	s.write("workshop-other/capacity/visible.json", `{"brique":{"cap_name":"visible"},"objective":{"topic":["shared"],"nested":{}},"functional":{},"subjective":{}}`)
+	s.sync(false)
+	db, err := s.l.projection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := normalizedVocabularySources(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources.Manual = map[string]any{"objective": map[string]any{"topic": []any{"exclusive", "manual"}}}
+	if err := atomicWriteJSON(vocabularySourcesPath(s.root), sources, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeVocabularyFiles(s.root, sources.merged(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE vocab_source_nodes; DROP TABLE vocab_sources`); err != nil {
+		t.Fatal(err)
+	}
+	// The historical contribution exists only in the retained JSON snapshot.
+	s.write("workshop/capacity/example.json", `{"brique":{"cap_name":"example"},"objective":{"topic":["exclusive","shared"]},"functional":{},"subjective":{}}`)
+	s.sync(false)
+	if _, err := os.Stat(vocabularySourcesPath(s.root)); !os.IsNotExist(err) {
+		t.Fatalf("legacy snapshot was not removed: %v", err)
+	}
+	eq(t, s.query(`SELECT v_text FROM vocab_nodes WHERE v_text IN ('exclusive','shared','historical','manual') ORDER BY v_text`), []string{"exclusive", "historical", "manual", "shared"})
+	var sharedID int64
+	if err := db.QueryRow(`SELECT node_id FROM vocab_nodes WHERE v_text='shared'`).Scan(&sharedID); err != nil {
+		t.Fatal(err)
+	}
+	s.writeInPlace("workshop/context.json", `{"brique":{"ctx_name":"workshop","projection":{"enable":false}}}`)
+	s.sync(false)
+	eq(t, s.query(`SELECT v_text FROM vocab_nodes WHERE v_text IN ('exclusive','shared','historical','manual') ORDER BY v_text`), []string{"exclusive", "manual", "shared"})
+	var actualID int64
+	if err := db.QueryRow(`SELECT node_id FROM vocab_nodes WHERE v_text='shared'`).Scan(&actualID); err != nil || actualID != sharedID {
+		t.Fatalf("shared node was rebuilt: %d != %d, err=%v", actualID, sharedID, err)
+	}
+	eq(t, s.query(`SELECT seg FROM vocab_nodes WHERE seg IN ('nested','exclusive_path') ORDER BY seg`), []string{"nested"})
+	info, err := os.Stat(vocabularyPath(s.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sync(false)
+	unchanged, err := os.Stat(vocabularyPath(s.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameVocabularyFile(info, unchanged) {
+		t.Fatal("unchanged excluded Context rewrote vocabulary")
+	}
+	if rows := s.query(`PRAGMA foreign_key_check`); len(rows) != 0 {
+		t.Fatalf("broken associations: %v", rows)
+	}
+}
+
+func TestSyncProjection_IndexesContextDescriptorsFromAnEmptyProjection(t *testing.T) {
+	s := newSyncTree(t)
+	contextDoc := func(name, description string) string {
+		return fmt.Sprintf(`{"brique":{"ctx_name":%q},"objective":{"name":%q,"description":%q},"functional":{},"subjective":{}}`, name, name, description)
+	}
+	s.write("context.json", contextDoc("root", "root Context"))
+	s.write("kid/context.json", contextDoc("kid", "child Context"))
+	s.write("kid/capacity/a.json", capDoc("a", "child Capacity"))
+	s.age()
+	if r := s.sync(false); r.Added != 3 {
+		t.Fatalf("initial sync: %+v", r)
+	}
+	eq(t, s.elements(), []string{"/root/kid:capacity:a", "/root/kid:context:kid", "/root:context:"})
+	if r := s.sync(false); r.Added+r.Changed+r.Removed != 0 {
+		t.Fatalf("unchanged Contexts were reindexed: %+v", r)
+	}
+	s.writeInPlace("kid/context.json", contextDoc("kid", "revised child Context"))
+	if r := s.sync(false); r.Changed != 1 {
+		t.Fatalf("Context descriptor change was not indexed: %+v", r)
+	}
+	if got := s.query(`SELECT v_text FROM kv k JOIN elements e ON e.row_id=k.element_row WHERE e.ctx_id='/root/kid' AND e.element_type='context' AND k.v_text='revised child Context'`); len(got) != 1 {
+		t.Fatalf("revised Context meaning was not indexed: %v", got)
+	}
+	if err := os.RemoveAll(s.abs("kid")); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.sync(false); r.Removed != 2 {
+		t.Fatalf("deleted Context and Capacity must leave the projection: %+v", r)
+	}
+	eq(t, s.elements(), []string{"/root:context:"})
+}
+
 func TestSyncProjection_ChangeAddRemove(t *testing.T) {
 	s := newSyncTree(t)
 	s.write("capacity/a.json", capDoc("a", "v1"))
@@ -227,6 +413,8 @@ func TestSyncProjection_ChangeAddRemove(t *testing.T) {
 
 // A touched file whose content is identical is not reindexed (git checkout,
 // editors rewriting the same bytes).
+//
+//brique:covers meaning.update | A file whose size or mtime moved but whose SHA-256 is unchanged is not reindexed
 func TestSyncProjection_SameContentNewMtimeIsNotReindexed(t *testing.T) {
 	s := newSyncTree(t)
 	s.write("capacity/a.json", capDoc("a", "v1"))

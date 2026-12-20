@@ -27,14 +27,6 @@ import (
 	"brique_engine/engine/shared"
 )
 
-func (l *ExecutionLoop) invokeAndAwait(in circulation.Intention) (circulation.Response, error) {
-	return l.invokeAndAwaitWithTimeout(in, 0)
-}
-
-func (l *ExecutionLoop) invokeAndAwaitWithTimeout(in circulation.Intention, timeout time.Duration) (circulation.Response, error) {
-	return l.invokeAndAwaitUnder(in, timeout, nil)
-}
-
 // invokeAndAwaitUnder emits one child and waits for its answer. When parent is
 // the externally admitted delivery of the calling capacity, the child is derived
 // under the caller's admission (D13): it is authorized at every door like the
@@ -84,7 +76,7 @@ func (l *ExecutionLoop) invokeAndAwaitUnder(in circulation.Intention, timeout ti
 	if parent != nil {
 		if !l.emitDeliveryToComm(derived) {
 			return errorResp(in, circulation.ValueCodeRefused,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonContextStopped}, "Context has been stopped").Response, nil
+				circulation.ReasonDetails(circulation.ValueReasonContextStopped, circulation.ValueOutcomeNotRun), "Context has been stopped").Response, nil
 		}
 	} else {
 		l.emitToComm(message)
@@ -99,13 +91,14 @@ func (l *ExecutionLoop) invokeAndAwaitUnder(in circulation.Intention, timeout ti
 		case <-l.done:
 			return errorResp(in,
 				circulation.ValueCodeRefused,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonContextStopped},
+				// Sent, then the context stopped before the answer: it may have run.
+				circulation.ReasonDetails(circulation.ValueReasonContextStopped, circulation.ValueOutcomeUnknown),
 				"Context has been stopped",
 			).Response, nil
 		default:
 			return errorResp(in,
 				circulation.ValueCodeRefused,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonTimeoutWaitingAnswer},
+				circulation.ReasonDetails(circulation.ValueReasonTimeoutWaitingAnswer, circulation.ValueOutcomeUnknown),
 				"timeout waiting answer",
 			).Response, nil
 		}
@@ -114,10 +107,6 @@ func (l *ExecutionLoop) invokeAndAwaitUnder(in circulation.Intention, timeout ti
 		return circulation.Response{}, fmt.Errorf("unexpected awaited message kind: %s", msg.Kind)
 	}
 	return msg.Response, nil
-}
-
-func (l *ExecutionLoop) invokeNoWait(in circulation.Intention) error {
-	return l.invokeNoWaitUnder(in, nil)
 }
 
 func (l *ExecutionLoop) invokeNoWaitUnder(in circulation.Intention, parent *junction.Delivery) error {

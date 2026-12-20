@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use brique_wrapper::{json, Map, Value};
+use brique_wrapper::{json, Value};
 
 use super::errors::{concurrency, consistency, not_found, Res};
 use super::ids::{matter_ids, new_id, now};
@@ -24,24 +24,21 @@ use super::{conversation, inference_window, settings};
 
 fn max_objects() -> usize {
     static V: OnceLock<i64> = OnceLock::new();
-    let _ = *V.get_or_init(|| {
+    *V.get_or_init(|| {
         settings::int("MAX_OBJECTS", 512, 1, "continuities kept in memory by one wrapper; the least recently used goes first, archived ones included")
-    });
-    settings::tuned_int("continuity_store.MAX_OBJECTS", *V.get().unwrap_or(&512)) as usize
+    }) as usize
 }
 
 fn chunk_lines() -> i64 {
     static V: OnceLock<i64> = OnceLock::new();
-    let v = *V.get_or_init(|| settings::int("CHUNK_LINES", 200, 1, "lines read per matter.read while (re)building the object"));
-    settings::tuned_int("continuity_store.CHUNK_LINES", v)
+    *V.get_or_init(|| settings::int("CHUNK_LINES", 200, 1, "lines read per matter.read while (re)building the object"))
 }
 
 fn max_attempts() -> i64 {
     static V: OnceLock<i64> = OnceLock::new();
-    let _ = *V.get_or_init(|| {
+    *V.get_or_init(|| {
         settings::int("STORE_MAX_ATTEMPTS", 12, 1, "attempts of a journal append that keeps finding the journal moved on, before it fails")
-    });
-    settings::tuned_int("continuity_store.MAX_ATTEMPTS", *V.get().unwrap_or(&12))
+    })
 }
 
 /// What the line costs the conversation, in characters: the text it says to the model (zero for a line the conversation does not say).
@@ -293,12 +290,9 @@ pub fn all_messages(port: &dyn Port, cid: &str) -> Res<Vec<Value>> {
 /// existing message is returned. On a refused guard the object is completed from the tail of the journal and the lines recomputed.
 pub fn append(port: &dyn Port, cid: &str, wanted: &[Value]) -> Res<Vec<Value>> {
     let journal_id = matter_ids(cid)?.journal;
-    if inference_window::closed_for(cid) {
-        // waits while an inference holds the window; BEFORE the lock, the holder needs it to write
-        let _slot = port.yielding();
-        inference_window::door(cid);
-    }
     let yielding = || port.yielding();
+    // Keep the FIFO turn through the append, before taking the journal lock.
+    let _window = inference_window::write_guard(cid, Some(&yielding));
     let _lock = critical(&[cid], Some(&yielding));
     let attempts = max_attempts();
     for _ in 0..attempts {
@@ -365,34 +359,4 @@ pub fn append(port: &dyn Port, cid: &str, wanted: &[Value]) -> Res<Vec<Value>> {
         format!("journal append conflicts on {journal_id} exhausted {attempts} attempts"),
         crate::details! {"matter_id": journal_id, "attempts": attempts},
     ))
-}
-
-/// The continuities kept in memory: id -> lines of the journal each reflects, the least recently used first (what the corpus records).
-pub fn snapshot() -> Map<String, Value> {
-    with_home(|h| h.order.iter().filter_map(|c| h.objects.get(c).map(|o| (c.clone(), json!(lock(o).line_count)))).collect())
-}
-
-/// Keep only the objects the corpus says the process held (the replay of a run starts with the recorded cache).
-pub fn retain(cids: &Map<String, Value>) {
-    with_home(|h| {
-        h.objects.retain(|c, _| cids.contains_key(c));
-        let kept: Vec<String> = h.order.iter().filter(|c| h.objects.contains_key(*c)).cloned().collect();
-        h.order = kept;
-    });
-}
-
-/// Put in memory the continuity of these journal lines (the replay of the corpus: a continuity a test built itself).
-pub fn seed(cid: &str, lines: &[Value]) {
-    let mut obj = Continuity::new(cid);
-    for line in lines {
-        let _ = obj.apply(line);
-    }
-    with_home(|h| {
-        h.objects.insert(cid.into(), Arc::new(Mutex::new(obj)));
-        touch(h, cid);
-    });
-}
-
-pub fn reset() {
-    *home() = None;
 }

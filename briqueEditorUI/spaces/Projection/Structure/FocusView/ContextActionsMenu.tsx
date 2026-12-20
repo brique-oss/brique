@@ -190,23 +190,58 @@ type DialogBaseProps = {
   onCancel: () => void;
 };
 
+// A new context name is a segment of a context id: the engine (shared.ValidContextName) refuses it unless it is
+// an identifier the security layer can name in a policy. The engine folds the name to lowercase first.
+const CONTEXT_NAME_RULE = /^[a-z][a-z0-9._-]{0,63}$/;
+
+function contextNameProblem(raw: string): string | undefined {
+  const name = raw.trim().toLowerCase();
+  if (!name) return undefined;
+  if (!CONTEXT_NAME_RULE.test(name) || name.includes("..") || name.endsWith(".")) {
+    return "Use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter.";
+  }
+  return undefined;
+}
+
 function CreateContextDialog({ activeContext, capabilityClient, onDone, onCancel }: DialogBaseProps) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
+  const [profiles, setProfiles] = useState<string[]>([]);
+  const [profile, setProfile] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void capabilityClient.edit.getElementTemplate(activeContext, { item_type: "context" }).then((result) => {
+      if (active && result.ok && result.payload?.resource_profiles?.length) {
+        setProfiles(result.payload.resource_profiles);
+        setProfile(result.payload.resource_profile ?? result.payload.resource_profiles[0]);
+      }
+    }).catch(() => {
+      // Creation still works with engines that do not expose profiles.
+    });
+    return () => { active = false; };
+  }, [activeContext, capabilityClient]);
+
+  const nameProblem = contextNameProblem(name);
 
   async function handleSubmit() {
-    if (!name.trim()) return;
+    if (!name.trim() || nameProblem) return;
     setLoading(true);
     setError(undefined);
     try {
       const result = await capabilityClient.edit.create(activeContext, {
-        items: [{ ctx_id: activeContext, element_kind: "context", name: name.trim() }],
+        items: [{
+          ctx_id: activeContext, element_kind: "context", name: name.trim(),
+          ...(profile ? { resource_profile: profile } : {}),
+        }],
       });
-      if (!result.ok) {
-        setError(result.error?.message ?? "Failed to create context.");
+      const item = result.payload?.result?.[0];
+      if (!result.ok || !item?.ok) {
+        const detail = item?.error as { message?: string } | undefined;
+        setError(result.error?.message ?? detail?.message ?? "Failed to create context.");
       } else {
-        onDone(`${activeContext}/${name.trim()}`);
+        onDone(`${activeContext}/${name.trim().toLowerCase()}`);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed.");
@@ -226,10 +261,19 @@ function CreateContextDialog({ activeContext, capabilityClient, onDone, onCancel
         autoFocus
         placeholder="my_context"
       />
+      {nameProblem && <div style={styles.dialogError}>{nameProblem}</div>}
+      {profiles.length > 0 && (
+        <label style={styles.dialogLabel}>
+          Resource profile
+          <select style={styles.dialogInput} value={profile} onChange={(e) => setProfile(e.target.value)}>
+            {profiles.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+      )}
       {error && <div style={styles.dialogError}>{error}</div>}
       <div style={styles.dialogActions}>
         <button style={styles.dialogCancel} onClick={onCancel}>Cancel</button>
-        <button style={styles.dialogConfirm} onClick={() => void handleSubmit()} disabled={loading || !name.trim()}>
+        <button style={styles.dialogConfirm} onClick={() => void handleSubmit()} disabled={loading || !name.trim() || Boolean(nameProblem)}>
           {loading ? "Creating…" : "Create"}
         </button>
       </div>
@@ -285,9 +329,10 @@ function CloneContextDialog({ activeContext, capabilityClient, onDone, onCancel 
   const [name, setName] = useState(label);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const nameProblem = contextNameProblem(name);
 
   async function handleSubmit() {
-    if (!destination.trim() || !name.trim()) return;
+    if (!destination.trim() || !name.trim() || nameProblem) return;
     setLoading(true);
     setError(undefined);
     try {
@@ -300,8 +345,10 @@ function CloneContextDialog({ activeContext, capabilityClient, onDone, onCancel 
           destination_ctx_id: destination.trim(),
         }],
       });
-      if (!result.ok) {
-        setError(result.error?.message ?? "Failed to clone context.");
+      const item = result.payload?.result?.[0];
+      if (!result.ok || (item && !item.ok)) {
+        const detail = item?.error as { message?: string } | undefined;
+        setError(result.error?.message ?? detail?.message ?? "Failed to clone context.");
       } else {
         onDone();
       }
@@ -331,10 +378,11 @@ function CloneContextDialog({ activeContext, capabilityClient, onDone, onCancel 
         onKeyDown={(e) => e.key === "Enter" && void handleSubmit()}
         placeholder="my_context"
       />
+      {nameProblem && <div style={styles.dialogError}>{nameProblem}</div>}
       {error && <div style={styles.dialogError}>{error}</div>}
       <div style={styles.dialogActions}>
         <button style={styles.dialogCancel} onClick={onCancel}>Cancel</button>
-        <button style={styles.dialogConfirm} onClick={() => void handleSubmit()} disabled={loading || !destination.trim() || !name.trim()}>
+        <button style={styles.dialogConfirm} onClick={() => void handleSubmit()} disabled={loading || !destination.trim() || !name.trim() || Boolean(nameProblem)}>
           {loading ? "Cloning…" : "Clone"}
         </button>
       </div>

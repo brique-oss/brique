@@ -175,14 +175,14 @@ func TestReflexiveLoop_N1_RLO_02_RunJobGuards(t *testing.T) {
 		},
 	})
 	m = recvReflexiveLoopMsg(t, commCh, "unknown cap")
-	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeInvalid || m.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
+	if m.Response.Error == nil || m.Response.Error.Code != circulation.ValueCodeNotFound || m.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonUnknownCap {
 		t.Fatalf("unknown cap branch mismatch: %#v", m)
 	}
 }
 
 func TestReflexiveLoop_N1_RLO_03_RunJobSuccess(t *testing.T) {
 	l, commCh, _ := newReflexiveLoopHarness(t)
-	l.caps["cap_test_ok"] = func(loop *ReflexiveLoop, msg circulation.Message) {
+	l.testCapTable()["cap_test_ok"] = func(loop *ReflexiveLoop, msg circulation.Message) {
 		loop.emitResponseOK(msg.Intention, map[string]any{"ok": true})
 	}
 

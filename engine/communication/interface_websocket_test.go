@@ -125,7 +125,7 @@ func TestWebSocket_N1_WS_06_StartRegistersRoute(t *testing.T) {
 	if err := reg.ConfigureWebSocketListener(junction.WebSocketListenerConfig{Addr: "127.0.0.1:0", AllowAnyOrigin: true}); err != nil {
 		t.Fatalf("configure listener: %v", err)
 	}
-	ing := make(chan IngressItem, 1)
+	ing := make(chan *IngressItem, 1)
 	rt, err := NewWebSocketRuntimeWithFrame(&junction.ContextRegistry{
 		CtxId:      shared.RootContextID,
 		CtxCommReg: reg,
@@ -166,7 +166,7 @@ func TestWebSocket_N1_WS_07_NonRootAddrRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("constructor error: %v", err)
 	}
-	rt.Ingress = make(chan IngressItem, 1)
+	rt.Ingress = make(chan *IngressItem, 1)
 	err = rt.Impl.Start()
 	if err == nil || err.Error() != "ws: non-root interface cannot configure addr" {
 		t.Fatalf("unexpected error: %v", err)

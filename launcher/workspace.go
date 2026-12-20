@@ -73,8 +73,17 @@ func (ui *WebUI) openWorkspace(r *http.Request) (any, int, error) {
 	if !validAlias(alias) {
 		return nil, http.StatusBadRequest, errors.New("invalid alias")
 	}
-	lock := ui.engineLock(alias)
-	lock.Lock()
+	lock, busy := ui.tryEngineLock(alias)
+	if busy != nil {
+		// The workspace being prepared holds the lock itself: answer with its progress, as a second click did.
+		ui.workspaceMu.Lock()
+		job := ui.workspaces[alias]
+		ui.workspaceMu.Unlock()
+		if job.State == "running" {
+			return job, http.StatusAccepted, nil
+		}
+		return nil, http.StatusLocked, busy
+	}
 	defer lock.Unlock()
 	instance, err := ui.options.Store.Get(alias)
 	if err != nil {
@@ -89,7 +98,7 @@ func (ui *WebUI) openWorkspace(r *http.Request) (any, int, error) {
 		return job, http.StatusAccepted, nil
 	}
 	if ui.publisher.status(alias).State == "running" {
-		return nil, http.StatusConflict, errors.New("wait for publication to finish")
+		return nil, http.StatusConflict, inProgress("wait for publication to finish")
 	}
 	job := workspaceStatus{State: "running", Host: request.Host, Step: "engine"}
 	ui.workspaces[alias] = job
@@ -311,6 +320,23 @@ func architectEndpoint(contextDir string) (string, error) {
 
 var errOtherArchitect = errors.New("the MCP address is serving another Context; give this instance a separate MCP port")
 
+// protectedArchitect is true when the endpoint answers an MCP initialize with 401: a server that asks for a token.
+func protectedArchitect(ctx context.Context, client *http.Client, endpoint string) bool {
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"brique-launcher","version":"1"}}}`
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := client.Do(request)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
+	return response.StatusCode == http.StatusUnauthorized
+}
+
 func checkArchitect(ctx context.Context, contextDir, endpoint string) error {
 	client := mcp.NewClient(&mcp.Implementation{Name: "brique-launcher", Version: "1"}, nil)
 	httpClient := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -321,6 +347,12 @@ func checkArchitect(ctx context.Context, contextDir, endpoint string) error {
 		Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true, MaxRetries: -1,
 	}, nil)
 	if err != nil {
+		// The owner may have turned the Architect's optional tokens on (root/mcp/document/mcp_server_security.md):
+		// the server then answers 401 to the Launcher, which holds no token. It is running, and the client the owner
+		// configured carries the token; its Context cannot be checked without one.
+		if protectedArchitect(ctx, httpClient, endpoint) {
+			return nil
+		}
 		return err
 	}
 	defer session.Close()

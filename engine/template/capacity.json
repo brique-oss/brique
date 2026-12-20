@@ -7,11 +7,13 @@
     "kind": "dsl",
     "_kind_note": "Required. 'dsl' = engine executes the resolution plan. 'interpreted' or 'compiled' = wrapper executes; resolution is declarative guidance only.",
     "wrapper": "",
-    "_wrapper_note": "Required when kind='interpreted' or 'compiled'. Must match a wrapper_name declared in THIS capacity's OWN context.json engine_config.execution.wrappers — resolution is strictly local per context, never inherited from a parent context's execution.wrappers, however architecturally close. A capacity cannot reference a wrapper declared one level up; fails with reason=wrapper_not_configured otherwise. To share one wrapper process across several contexts, declare the capacity itself in the wrapper-owning context's own tree and aggregate the contributing code there (see Wrapper.md §11.1) — do not expect a cross-context wrapper reference to work. Empty for kind='dsl'.",
+    "_wrapper_note": "Required when kind='interpreted' or 'compiled'. Names a wrapper declared in a Context execution.wrappers and registered as a wrapper boundary in the instance. A descendant Context may declare a Capacity served by that ancestor wrapper. Set rel_ctx to the declaring Context path relative to the wrapper boundary and register the matching binding (see Wrapper.md §11.1). An unresolved wrapper fails with reason=wrapper_not_configured. Empty for kind='dsl'.",
     "rel_ctx": "",
     "_rel_ctx_note": "Optional. Logical sub-context inside the wrapper domain. Leave empty when not needed.",
     "lang": "brique_dsl",
-    "_lang_note": "Informational. 'brique_dsl' for kind='dsl'. Actual language (e.g. 'python', 'go') for kind='interpreted' or 'compiled'."
+    "_lang_note": "Informational. 'brique_dsl' for kind='dsl'. Actual language (e.g. 'python', 'go') for kind='interpreted' or 'compiled'.",
+    "max_duration_s": 120,
+    "_max_duration_s_note": "Optional. Longest run of the capacity in seconds, an integer from 1 to 172800 (48 h); absent or out of range: 120 (2 min). The capacity itself enforces it (wrapper/Wrapper.md §9.1): past it the caller is answered timeout (reason max_duration_exceeded) and a later result is dropped. Declare a longer bound only for work known to last (inference, build, solver, agentic pilot, a wait for a person). A capacity that works says running every 3 s; its caller gives up after 10 s of silence."
   },
 
   "objective": {
@@ -65,6 +67,11 @@
         }
       },
 
+      "invocation_notes": [
+        "What a caller needs to know to call this capacity well and that inputs and outputs do not say."
+      ],
+      "_invocation_notes_note": "Optional. Notes for whoever invokes this capacity: when to call it, how to choose or combine parameters, what to do with the answer. They are returned with role, inputs and outputs by read.meaning and read.capacity in their default 'invoke' detail, so keep them short and about the call. Notes about how the capacity works or is implemented belong in transformation_contract.notes, which is returned only with detail 'full'.",
+
       "effects": {
         "<surface_name>": "One sentence describing what happens to this surface."
       },
@@ -85,7 +92,7 @@
           "Conditions under which this section fails."
         ],
         "notes": [
-          "Optional implementation constraints not captured elsewhere."
+          "Optional implementation constraints not captured elsewhere. Notes for callers go in invocation_notes."
         ]
       },
 

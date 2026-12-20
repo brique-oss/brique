@@ -34,7 +34,7 @@ func FuzzSignedIngressHandler(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body string) {
 		queue := make(chan signedExternalIngressItem, 1)
 		runtime := &InterfaceRuntime{Name: "secure", SignedExternalIngress: queue}
-		handler := signedExternalIngressHandler(runtime, make(chan struct{}), limit, 0)
+		handler := signedExternalIngressHandler(runtime, make(chan struct{}), limit, 0, nil)
 		response := httptest.NewRecorder()
 		handler(response, httptest.NewRequest(http.MethodPost, "/msg", strings.NewReader(body)))
 		if response.Code != http.StatusNotFound {

@@ -23,6 +23,7 @@ import (
 	"brique_engine/engine/shared"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -110,321 +111,351 @@ import (
 // Contract:
 // - Returns `false` only when wrapper is ready to use; all failure paths emit an error response before returning `true`.
 // - A build/start failure records readiness failure in wrapper state and unblocks current waiters best effort.
+// - A call is told ready only when the process runs and is ready: a start ended by wrapper.stop or restart refuses,
+//   reason wrapper_stopped, the call that started it and every call that waited for it.
 // - Already-ready wrappers return immediately without rebuilding or restarting.
 
 func (l *ExecutionLoop) ensureWrapperReady(wrapper string, in circulation.Intention) bool {
-	parentID, rootID := executionCorrelationIDs(in)
+	// A build or a start may last minutes: the caller hears a `running` every heartbeatPeriod meanwhile, as it would
+	// from the capacity itself (wrapper/Wrapper.md §9.1). A wrapper that is ready answers before the first one.
+	defer l.runningHeartbeat(in, nil)()
+	r, abort := l.newWrapperReadiness(wrapper, in)
+	if abort {
+		return true
+	}
+	// The state mutex is taken and released several times around long operations
+	// (build, start, waits), so one deferred Unlock cannot cover it. Whatever is
+	// held when the function ends, by return or by panic, is released: a mutex
+	// left taken would block every later call for this wrapper.
+	defer r.releaseLock()
+	r.lock()
+	if done, abort := r.decide(); done {
+		return abort
+	}
+	if r.needBuildNow() {
+		if abort := r.build(); abort {
+			return true
+		}
+	}
+	r.restartStaleProcess()
+	if r.needStart() {
+		return r.start()
+	}
+	return r.awaitOtherStart()
+}
+
+// wrapperReadiness is one call of ensureWrapperReady: the wrapper, its
+// configuration and state, and whether this goroutine holds the state lock.
+type wrapperReadiness struct {
+	l              *ExecutionLoop
+	in             circulation.Intention
+	wrapper        string
+	cfg            WrapperRuntimeCfg
+	st             *junction.WrapperState
+	locked         bool
+	srcLatest      time.Time
+	srcErr         error
+	parentID       string
+	rootID         string
+	isCompiled     bool
+	isInterpreted  bool
+	sourceChanged  bool
+	interpretedOld bool
+}
+
+// newWrapperReadiness resolves the wrapper and scans its sources. The scan reads
+// the file system: it is done before the state lock is taken, and at most once
+// per sourceCheckInterval.
+func (l *ExecutionLoop) newWrapperReadiness(wrapper string, in circulation.Intention) (*wrapperReadiness, bool) {
 	cfg, ok := l.getWrapperCfg(wrapper)
 	if !ok || cfg.Name == "" {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
 			map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured},
 			"wrapper not configured in execution config"))
-		return true
+		return nil, true
 	}
-
-	// 1) Snapshot state (or create) + decide what to do
 	st, ok := l.frame.Wrappers[wrapper]
 	if !ok {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured}, "wrapper not configured"))
-		return true
+		return nil, true
 	}
-
-	// Source-change detection reads the file system: do it before taking the
-	// wrapper state lock, and at most once per sourceCheckInterval.
-	var srcLatest time.Time
-	var srcErr error
-	if !cfg.prepared && l.sourceCheckEnabled(cfg) &&
-		((cfg.Mode == configuration.ValueConfigStyleCompiled && cfg.Build != nil) || cfg.Mode == configuration.ValueConfigStyleInterpreted) {
-		srcLatest, srcErr = l.latestSourceModTime(cfg.Name)
+	r := &wrapperReadiness{l: l, in: in, wrapper: wrapper, cfg: cfg, st: st,
+		isCompiled:    cfg.Mode == configuration.ValueConfigStyleCompiled,
+		isInterpreted: cfg.Mode == configuration.ValueConfigStyleInterpreted,
 	}
-
-	// The state mutex is taken and released several times around long operations
-	// (build, start, waits), so one deferred Unlock cannot cover it. Whether this
-	// goroutine holds it is tracked, and whatever is held when the function ends,
-	// by return or by panic, is released: a mutex left taken would block every
-	// later call for this wrapper.
-	stateLocked := false
-	lockState := func() { st.Lock(); stateLocked = true }
-	unlockState := func() { stateLocked = false; st.Unlock() }
-	defer func() {
-		if stateLocked {
-			st.Unlock()
-		}
-	}()
-
-	lockState()
-
-	// Decide what must be done (explicit build/start split)
-	isCompiled := (cfg.Mode == configuration.ValueConfigStyleCompiled)
-	isInterpreted := (cfg.Mode == configuration.ValueConfigStyleInterpreted)
-
-	// Invalid mode => configuration error (fail fast)
-	if !isCompiled && !isInterpreted {
-		unlockState()
-		l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
-			map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured, "mode": cfg.Mode},
-			"invalid wrapper mode"))
-		return true
+	r.parentID, r.rootID = executionCorrelationIDs(in)
+	if !cfg.prepared && l.sourceCheckEnabled(cfg) && ((r.isCompiled && cfg.Build != nil) || r.isInterpreted) {
+		r.srcLatest, r.srcErr = l.latestSourceModTime(cfg.Name)
 	}
+	return r, false
+}
 
-	sourceChanged := false
-	if isCompiled && cfg.Build != nil {
-		changed, err := sourceChangedSince(st.BuiltAt, srcLatest, srcErr)
-		if err != nil && st.BuiltAt.IsZero() {
-			unlockState()
-			l.emitResponseError(errorResp(in, circulation.ValueCodeConfiguration,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured},
-				err.Error()))
-			return true
-		}
-		sourceChanged = changed
-	}
+func (r *wrapperReadiness) lock()   { r.st.Lock(); r.locked = true }
+func (r *wrapperReadiness) unlock() { r.locked = false; r.st.Unlock() }
 
-	runningStale := isCompiled && wrapperRuntimeStaleLocked(st)
-	// An interpreted process keeps running the code it was started with: it is
-	// stale when a source newer than that moment exists. A scan error means
-	// "unknown", never "stale".
-	interpretedStale := isInterpreted && srcErr == nil && interpretedRuntimeStaleLocked(st, srcLatest)
-
-	// Fast path: already ready (current running process) and not stale.
-	if st.ProcState == junction.ProcRunning && st.Ready && st.ReadyErr == nil && !sourceChanged && !runningStale && !interpretedStale && !st.GetBuilding() && !st.GetStarting() {
-		unlockState()
-		return false
-	}
-
-	// If readiness already failed for current process, fail-fast. A failure that came from a
-	// secret is not final: the value or the right may have been added since, so the start is
-	// tried again (the needStart branch below clears it).
-	if st.ReadyErr != nil && !isWrapperSecretError(st.ReadyErr) {
-		unlockState()
-		l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperFailedReady}, "wrapper failed to be ready"))
-		return true
-	}
-
-	needsBuild := (isCompiled && cfg.Build != nil)
-	buildToDo := needsBuild && (st.BuiltAt.IsZero() || sourceChanged)
-	needBuildNow := buildToDo && !st.GetBuilding()
-
-	// If we will either build or start, we must have a readiness channel to synchronize waiters.
-	if needBuildNow && st.GetReadyCh() == nil {
-		st.SetReadyCh()
-	}
-
-	// 2) Build (compiled only, single in-flight)
-	if needBuildNow {
-		st.SetBuilding(true)
-		usePreparedBuild := st.BuiltAt.IsZero() && !cfg.prepared
-		unlockState()
-		var builtAt time.Time
-		if usePreparedBuild {
-			builtAt = l.localPreparedBuildTime(cfg)
-		}
-		var buildErr error
-		if builtAt.IsZero() {
-			l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpStartBuilding)
-			buildErr = l.buildWrapper(cfg)
-			if buildErr == nil {
-				l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpEndBuilding)
-				builtAt = time.Now()
-			}
-		}
-		if buildErr != nil {
-			lockState()
-			st.SetBuilding(false)
-			// Unblock any waiters: build failure means readiness failed.
-			st.ReadyErr = buildErr
-			ch := st.GetReadyCh()
-			if ch != nil {
-				close(ch)
-				st.ResetReadyCh()
-			}
-			unlockState()
-			// Answered once the lock is released: the send waits for room in the
-			// communication channel, and every other call for this wrapper would wait
-			// behind the lock meanwhile.
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperBuildFailed}, buildErr.Error()))
-			return true
-		}
-		lockState()
-		st.BuiltAt = builtAt
-		st.SetBuilding(false)
-	}
-
-	// Compiled runtime is stale when a newer build exists than the currently running generation.
-	if isCompiled && wrapperRuntimeStaleLocked(st) && st.ProcState == junction.ProcRunning && st.Ready && st.ReadyErr == nil {
-		pid := markWrapperRestartingLocked(st)
-		unlockState()
-		killWrapperPIDBestEffort(pid)
-		lockState()
-	}
-
-	// Interpreted runtime is stale when its sources changed since it started:
-	// restart it so the next call runs the current code.
-	if interpretedStale && st.ProcState == junction.ProcRunning && st.Ready && st.ReadyErr == nil {
-		pid := markWrapperRestartingLocked(st)
-		unlockState()
-		killWrapperPIDBestEffort(pid)
-		lockState()
-	}
-
-	// startToDo:
-	// - interpreted: start whenever not running
-	// - compiled: start whenever not running AND already built
-	startToDo := false
-	switch {
-	case cfg.prepared || isInterpreted:
-		startToDo = st.ProcState != junction.ProcRunning
-	case isCompiled:
-		startToDo = st.ProcState != junction.ProcRunning && !st.BuiltAt.IsZero()
-	}
-
-	needStart := st.ProcState != junction.ProcRunning && startToDo && !st.GetStarting()
-	if needStart && st.GetReadyCh() == nil {
-		st.SetReadyCh()
-	}
-
-	// 3) Start when not running.
-	// IMPORTANT:
-	// - compiled: if buildToDo was true, only the builder reaches here with startToDo true while holding the lock,
-	//   because it sets st.starting before unlocking.
-	// - compiled already built: start is allowed even if buildToDo is false.
-	if needStart {
-		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpStartRequested)
-		// A previous process may still be alive (stop requested but not
-		// exited, or readiness failed). Never run two processes for one
-		// wrapper: the old one is killed, and forgetting its pid makes its
-		// exit watcher and kill timers inert for the new process.
-		oldPID := st.PID
-		st.PID = 0
-		st.SetStarting(true)
-		st.Ready = false
-		st.ReadyAt = time.Time{}
-		st.ReadyErr = nil
-		st.ProcState = junction.ProcStarting
-		st.StartedAt = time.Now()
-
-		unlockState()
-		l.killWrapperProc(wrapper, oldPID)
-		pid, err := l.startWrapperProcess(cfg)
-		if err != nil {
-			lockState()
-			st.ProcState = junction.ProcUnknown
-			st.SetStarting(false)
-			st.LastError = err
-			st.ReadyErr = err
-			ch := st.GetReadyCh()
-			if ch != nil {
-				close(ch)
-				st.ResetReadyCh()
-			}
-			unlockState()
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperRunFailed}, err.Error()))
-			return true
-		}
-
-		// Mark running early so wrapper_ready can unlock the waiter.
-		lockState()
-		st.PID = pid
-		st.ProcState = junction.ProcRunning
-		l.watchWrapperProc(wrapper, pid)
-		ch := st.GetReadyCh()
-		// wrapper_ready may already have been processed between the process
-		// start and this point: it closes and clears the channel.
-		alreadySettled := st.Ready || st.ReadyErr != nil
-		unlockState()
-
-		if ch == nil && !alreadySettled {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure},
-				"internal error: wrapper started without ready channel"))
-			return true
-		}
-		if ch != nil {
-			if err := l.waitWrapperReady(ch, cfg.ReadyTimeoutMs); err != nil {
-				// The process never became ready: do not leave it running.
-				l.killWrapperProc(wrapper, pid)
-				lockState()
-				st.SetStarting(false)
-				st.ProcState = junction.ProcUnknown
-				ch := st.GetReadyCh()
-				if ch != nil {
-					close(ch)
-					st.ResetReadyCh()
-				}
-				stopped := err.Error() == "stopped"
-				if stopped {
-					st.ReadyErr = fmt.Errorf("wrapper context stopped")
-				} else {
-					st.ReadyErr = fmt.Errorf("wrapper readiness timeout")
-				}
-				unlockState()
-				if stopped {
-					l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonContextStopped}, "Context has been stopped"))
-				} else {
-					l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperTimeout}, "wrapper readiness timeout"))
-				}
-				return true
-			}
-		}
-
-		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpStartDone)
-		lockState()
-		st.SetStarting(false)
-		if isCompiled {
-			st.RunningBuiltAt = st.BuiltAt
-		}
-		if isInterpreted {
-			st.RunningSourceAt = srcLatest
-		}
-
-		if readyErr := st.ReadyErr; readyErr != nil {
-			unlockState()
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperFailedReady}, readyErr.Error()))
-			return true
-		}
-		unlockState()
-		return false
-
-	} else {
-		// wrapper not ready yet -> just wait
-		l.sendToTrace(circulation.ValueKindIntention, in.IntentionID, parentID, rootID, circulation.ValueTraceWrpWaitStart)
-		ch := st.GetReadyCh()
-		if ch == nil {
-			// Invariant violation: another job started, but no ready channel to wait on.
-			// Do not create a new channel here (it would never be closed).
-			unlockState()
-			l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure},
-				"internal error: wrapper starting without ready channel"))
-			return true
-		}
-		unlockState()
-		if err := l.waitWrapperReady(ch, cfg.ReadyTimeoutMs); err != nil {
-			if err.Error() == "stopped" {
-				l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonContextStopped}, "Context has been stopped"))
-			} else {
-				l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperTimeout}, "wrapper readiness timeout"))
-			}
-			return true
-		}
-		lockState()
-		readyErr := st.ReadyErr
-		ready := st.ProcState == junction.ProcRunning && st.Ready
-		unlockState()
-		if readyErr != nil {
-			l.emitResponseError(errorResp(in, circulation.ValueCodeRefused, map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperFailedReady}, readyErr.Error()))
-			return true
-		}
-		return !ready
+func (r *wrapperReadiness) releaseLock() {
+	if r.locked {
+		r.unlock()
 	}
 }
 
-func (l *ExecutionLoop) wrapperSourceNewerThanBuild(wrapper string, builtAt time.Time) (bool, error) {
-	if builtAt.IsZero() {
-		return true, nil
+// refuseReadiness answers the call once the lock is released: the send waits for room in
+// the communication channel, and every other call for this wrapper would wait
+// behind the lock meanwhile. It reports true, the abort of ensureWrapperReady.
+func (r *wrapperReadiness) refuseReadiness(code string, details map[string]any, message string) bool {
+	r.releaseLock()
+	r.l.emitResponseError(errorResp(r.in, code, details, message))
+	return true
+}
+
+func (r *wrapperReadiness) refuseReadinessNotRun(code, reason, message string) bool {
+	return r.refuseReadiness(code, circulation.ReasonDetails(reason, circulation.ValueOutcomeNotRun), message)
+}
+
+func (r *wrapperReadiness) trace(kind string) {
+	r.l.sendToTrace(circulation.ValueKindIntention, r.in.IntentionID, r.parentID, r.rootID, kind)
+}
+
+// failReadinessLocked records a failed readiness and wakes every waiter.
+func (r *wrapperReadiness) failReadinessLocked(err error) {
+	r.st.FailReadiness(err, false)
+	r.wakeWaitersLocked()
+}
+
+func (r *wrapperReadiness) wakeWaitersLocked() {
+	if ch := r.st.GetReadyCh(); ch != nil {
+		close(ch)
+		r.st.ResetReadyCh()
 	}
-	latest, err := l.latestSourceModTime(wrapper)
-	return sourceChangedSince(builtAt, latest, err)
+}
+
+// decide handles, under the lock, what needs neither a build nor a start: an
+// invalid mode or source scan, a wrapper already ready and current, and a
+// readiness failure of the current launch. done reports that the call is settled.
+func (r *wrapperReadiness) decide() (done, abort bool) {
+	st, cfg := r.st, r.cfg
+	if !r.isCompiled && !r.isInterpreted {
+		return true, r.refuseReadiness(circulation.ValueCodeConfiguration,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured, "mode": cfg.Mode},
+			"invalid wrapper mode")
+	}
+	if r.isCompiled && cfg.Build != nil {
+		changed, err := sourceChangedSince(st.BuiltAt, r.srcLatest, r.srcErr)
+		if err != nil && st.BuiltAt.IsZero() {
+			return true, r.refuseReadiness(circulation.ValueCodeConfiguration,
+				map[string]any{circulation.KeyReason: circulation.ValueReasonWrapperNotConfigured}, err.Error())
+		}
+		r.sourceChanged = changed
+	}
+	runningStale := r.isCompiled && wrapperRuntimeStaleLocked(st)
+	// An interpreted process keeps running the code it was started with: it is
+	// stale when a source newer than that moment exists. A scan error means
+	// "unknown", never "stale".
+	r.interpretedOld = r.isInterpreted && r.srcErr == nil && interpretedRuntimeStaleLocked(st, r.srcLatest)
+
+	if st.ProcState == junction.ProcRunning && st.Ready && st.ReadyErr == nil && !r.sourceChanged && !runningStale &&
+		!r.interpretedOld && !st.GetBuilding() && !st.GetStarting() {
+		r.unlock()
+		return true, false
+	}
+	// If readiness failed for the current launch, fail fast. The failure ends with that launch (readinessRetryDue): a
+	// later call starts the wrapper again. A failure that came from a secret is not final either: the value or the
+	// right may have been added since (the start below clears it).
+	if st.ReadyErr != nil && !isWrapperSecretError(st.ReadyErr) && !readinessRetryDue(st, r.srcLatest, time.Now()) {
+		return true, r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperFailedReady,
+			"wrapper failed to be ready; it is started again when its sources change, after a short delay, or when its context restarts")
+	}
+	return false, false
+}
+
+// needBuildNow: a compiled wrapper with a build step that was never built or
+// whose sources changed, and that no other call is building.
+func (r *wrapperReadiness) needBuildNow() bool {
+	st := r.st
+	buildToDo := r.isCompiled && r.cfg.Build != nil && (st.BuiltAt.IsZero() || r.sourceChanged)
+	if !buildToDo || st.GetBuilding() {
+		return false
+	}
+	if st.GetReadyCh() == nil {
+		st.SetReadyCh()
+	}
+	return true
+}
+
+// build runs the build with the lock released (single build in flight).
+func (r *wrapperReadiness) build() bool {
+	st := r.st
+	st.SetBuilding(true)
+	usePreparedBuild := st.BuiltAt.IsZero() && !r.cfg.prepared
+	r.unlock()
+	var builtAt time.Time
+	if usePreparedBuild {
+		builtAt = r.l.localPreparedBuildTime(r.cfg)
+	}
+	var buildErr error
+	if builtAt.IsZero() {
+		r.trace(circulation.ValueTraceWrpStartBuilding)
+		buildErr = r.l.buildWrapper(r.cfg)
+		if buildErr == nil {
+			r.trace(circulation.ValueTraceWrpEndBuilding)
+			builtAt = time.Now()
+		}
+	}
+	r.lock()
+	st.SetBuilding(false)
+	if buildErr != nil {
+		r.failReadinessLocked(&wrapperBuildError{buildErr})
+		return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperBuildFailed, buildErr.Error())
+	}
+	st.BuiltAt = builtAt
+	return false
+}
+
+// restartStaleProcess kills a ready process that runs an older build or older
+// interpreted sources, so that the start below runs the current code.
+func (r *wrapperReadiness) restartStaleProcess() {
+	st := r.st
+	live := st.ProcState == junction.ProcRunning && st.Ready && st.ReadyErr == nil
+	if !live {
+		return
+	}
+	if (r.isCompiled && wrapperRuntimeStaleLocked(st)) || r.interpretedOld {
+		pid := markWrapperRestartingLocked(st)
+		r.unlock()
+		killWrapperPIDBestEffort(pid)
+		r.lock()
+	}
+}
+
+// needStart: the wrapper is not running, can be started (an interpreted or
+// prepared wrapper, or a compiled one already built) and no other call starts it.
+func (r *wrapperReadiness) needStart() bool {
+	st := r.st
+	startable := r.cfg.prepared || r.isInterpreted || (r.isCompiled && !st.BuiltAt.IsZero())
+	need := st.ProcState != junction.ProcRunning && startable && !st.GetStarting()
+	if need && st.GetReadyCh() == nil {
+		st.SetReadyCh()
+	}
+	return need
+}
+
+// start launches the process and waits for its readiness. Only one call starts
+// a wrapper: it sets starting before it releases the lock.
+func (r *wrapperReadiness) start() bool {
+	st := r.st
+	r.trace(circulation.ValueTraceWrpStartRequested)
+	// A previous process may still be alive (stop requested but not exited, or
+	// readiness failed). Never run two processes for one wrapper: the old one is
+	// killed, and forgetting its pid makes its exit watcher and kill timers inert
+	// for the new process.
+	oldPID := st.PID
+	st.PID = 0
+	st.SetStarting(true)
+	st.Ready = false
+	st.ReadyAt = time.Time{}
+	st.ReadyErr = nil
+	st.ProcState = junction.ProcStarting
+	st.StartedAt = time.Now()
+	r.unlock()
+
+	r.l.killWrapperProc(r.wrapper, oldPID)
+	pid, err := r.l.startWrapperProcess(r.cfg)
+	if err != nil {
+		r.lock()
+		st.ProcState = junction.ProcUnknown
+		st.SetStarting(false)
+		st.LastError = err
+		r.failReadinessLocked(err)
+		return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperRunFailed, err.Error())
+	}
+
+	// Mark running early so wrapper_ready can unlock the waiter.
+	r.lock()
+	st.PID = pid
+	st.ProcState = junction.ProcRunning
+	r.l.watchWrapperProc(r.wrapper, pid)
+	ch := st.GetReadyCh()
+	// wrapper_ready may already have been processed between the process start
+	// and this point: it closes and clears the channel.
+	alreadySettled := st.Ready || st.ReadyErr != nil
+	r.unlock()
+	if ch == nil && !alreadySettled {
+		return r.refuseReadiness(circulation.ValueCodeInternal,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure},
+			"internal error: wrapper started without ready channel")
+	}
+	if ch != nil {
+		if err := r.l.waitWrapperReady(ch, r.cfg.ReadyTimeoutMs); err != nil {
+			return r.startNotReady(pid, err)
+		}
+	}
+
+	r.trace(circulation.ValueTraceWrpStartDone)
+	r.lock()
+	st.SetStarting(false)
+	if r.isCompiled {
+		st.RunningBuiltAt = st.BuiltAt
+	}
+	if r.isInterpreted {
+		st.RunningSourceAt = r.srcLatest
+	}
+	return r.settledLocked()
+}
+
+// startNotReady ends a start whose process did not become ready in time, or
+// whose context stopped: the process is not left running.
+func (r *wrapperReadiness) startNotReady(pid int, err error) bool {
+	st := r.st
+	r.l.killWrapperProc(r.wrapper, pid)
+	r.lock()
+	st.SetStarting(false)
+	st.ProcState = junction.ProcUnknown
+	if err.Error() == "stopped" {
+		r.failReadinessLocked(fmt.Errorf("wrapper context stopped"))
+		return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonContextStopped, "Context has been stopped")
+	}
+	r.failReadinessLocked(fmt.Errorf("wrapper readiness timeout"))
+	return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperTimeout, "wrapper readiness timeout")
+}
+
+// awaitOtherStart waits for the build or start that another call is doing.
+func (r *wrapperReadiness) awaitOtherStart() bool {
+	r.trace(circulation.ValueTraceWrpWaitStart)
+	ch := r.st.GetReadyCh()
+	if ch == nil {
+		// Invariant violation: another job started, but no ready channel to wait on.
+		// Do not create a new channel here (it would never be closed).
+		return r.refuseReadiness(circulation.ValueCodeInternal,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure},
+			"internal error: wrapper starting without ready channel")
+	}
+	r.unlock()
+	if err := r.l.waitWrapperReady(ch, r.cfg.ReadyTimeoutMs); err != nil {
+		if err.Error() == "stopped" {
+			return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonContextStopped, "Context has been stopped")
+		}
+		// Another call builds or starts the wrapper and did not finish within this wait: transient.
+		return r.refuseReadinessNotRun(circulation.ValueCodeUnavailable, circulation.ValueReasonWrapperStarting,
+			"wrapper is still building or starting; try again")
+	}
+	r.lock()
+	return r.settledLocked()
+}
+
+// settledLocked reads, once the ready channel is closed, how the start ended.
+// The channel is also closed when a wrapper.stop or restart ended the start
+// (the process exited on request): that call is refused, never told ready.
+func (r *wrapperReadiness) settledLocked() bool {
+	st := r.st
+	if readyErr := st.ReadyErr; readyErr != nil {
+		return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperFailedReady, readyErr.Error())
+	}
+	if st.ProcState != junction.ProcRunning || !st.Ready {
+		return r.refuseReadinessNotRun(circulation.ValueCodeRefused, circulation.ValueReasonWrapperStopped,
+			"the wrapper was stopped before it became ready")
+	}
+	r.unlock()
+	return false
 }
 
 func latestModTimeInTree(root string) (time.Time, error) {
@@ -651,6 +682,7 @@ func (l *ExecutionLoop) runWrapperBuild(ctx context.Context, cfg WrapperRuntimeC
 
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	setWrapperProcGroup(cmd)
+	setWrapperLifeLink(cmd)
 	cmd.Cancel = func() error {
 		killWrapperGroup(cmd.Process.Pid)
 		return os.ErrProcessDone
@@ -781,6 +813,7 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 		// in one process group so termination does not leave children behind.
 		setWrapperProcGroup(cmd)
 	}
+	setWrapperLifeLink(cmd)
 
 	// Runtime cwd is derived from context ownership, never from config.
 	switch {
@@ -795,9 +828,12 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 		cmd.Dir = sourceDir
 	}
 
-	// environment: inherit current process env + engine/runtime overrides
+	// environment: the minimal base (execution_wrapper_env.go) + engine/runtime overrides
 	// A secret wins over an inherited variable of the same name and over run.env (which a
 	// declaration cannot name, see wrapperSecretEnv).
+	if err := checkRunEnv(cfg.Name, cfg.Run.Env); err != nil {
+		return 0, err
+	}
 	launchEnv := l.wrapperLaunchEnv(cfg.Name, cfg.Run.Env)
 	delete(launchEnv, "BRIQUE_WRAPPER_SECRETS")
 	var baseEnv []string
@@ -807,7 +843,10 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 		delete(launchEnv, "BRIQUE_WRAPPER_BUILD_DIR")
 		launchEnv["TMPDIR"] = workDir
 	} else {
-		baseEnv = withoutMachineDirectory(os.Environ())
+		if err := checkInheritEnv(cfg.Name, run.InheritEnv); err != nil {
+			return 0, err
+		}
+		baseEnv = wrapperBaseEnv(os.Environ(), run.InheritEnv)
 	}
 	for name, value := range secretEnv {
 		launchEnv[name] = value
@@ -827,7 +866,11 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 	// its work dir. A log that cannot be opened never prevents the launch.
 	var wlog *wrapperLog
 	if run.Log.Enabled {
-		if opened, err := openWrapperLog(workDir, run.Log); err == nil {
+		secretValues := make([]string, 0, len(secretEnv))
+		for _, value := range secretEnv {
+			secretValues = append(secretValues, value)
+		}
+		if opened, err := openWrapperLog(workDir, run.Log, secretValues...); err == nil {
 			wlog = opened
 			cmd.Stdout, cmd.Stderr = wlog, wlog
 			cmd.WaitDelay = 2 * time.Second // a descendant holding the pipe open must not block the reaper
@@ -1002,7 +1045,7 @@ func venvBinDirName() string {
 // living next to the instance root (sibling of the context whose
 // brique.ctx_type == "root"), by walking up from the wrapper's own context dir.
 //
-// Each venv is created and maintained by hand (pip install -r requirements.txt);
+// Named venvs are prepared outside the engine by the Launcher from environment.json;
 // this helper only locates an already-existing bin dir, never creates one.
 //
 //   - envName == ""  => <instance_parent>/venv/<bin-dir> (single shared default env).
@@ -1146,6 +1189,11 @@ func (l *ExecutionLoop) wrapperEnv(wrapper string, override map[string]string, l
 		}
 		if v, ok := l.wrapperWorkDir(wrapper); ok {
 			out["BRIQUE_WORKDIR"] = v
+		}
+		if l != nil && l.frame != nil {
+			if v := capacityDurationsEnv(l.frame.ContextDir, wrapper); v != "" {
+				out[envCapacityDurations] = v
+			}
 		}
 	}
 	for k, v := range override {
@@ -1497,7 +1545,7 @@ func (l *ExecutionLoop) getWrapperCfg(name string) (WrapperRuntimeCfg, bool) {
 // Contract:
 // - Shutdown helper with best-effort process enforcement; absence of wrapper state or PID silently skips force-kill path.
 // - Emits one wrapper-stop intention per configured wrapper with a non-empty name when wrapper state exists.
-// - Watchdog force-kill is best effort and only runs when `StopTimeoutMs > 0` and a PID is known.
+// - Watchdog force-kill is best effort and runs when a PID is known, after the wrapper's stop grace (stop_timeout_ms, at most 3 s).
 
 func (l *ExecutionLoop) stopAllWrappersBestEffort() {
 	type target struct {
@@ -1527,13 +1575,13 @@ func (l *ExecutionLoop) stopAllWrappersBestEffort() {
 		// so the emission must not observe it (see emitToCommShutdown).
 		l.emitToCommShutdown(l.wrapperStopIntention(w.Name))
 
-		if w.StopTimeoutMs > 0 && pid > 0 {
-			targets = append(targets, target{w.Name, pid, time.Duration(w.StopTimeoutMs) * time.Millisecond})
+		if pid > 0 {
+			targets = append(targets, target{w.Name, pid, w.stopGrace()})
 		}
 	}
 
-	// If a wrapper does not stop within StopTimeoutMs, force-kill it. Wrappers
-	// are awaited together so shutdown is bounded by the largest timeout.
+	// If a wrapper does not stop within its stop grace (stop_timeout_ms, at most 3 s), force-kill it. Wrappers
+	// are awaited together so shutdown is bounded by the largest grace.
 	var wg sync.WaitGroup
 	for _, t := range targets {
 		wg.Add(1)
@@ -1544,4 +1592,29 @@ func (l *ExecutionLoop) stopAllWrappersBestEffort() {
 		}(t)
 	}
 	wg.Wait()
+}
+
+// readinessRetryAfter is how long a failed launch answers its failure at once before a call starts the wrapper again:
+// a wrapper that cannot start is not relaunched by every call.
+const readinessRetryAfter = 5 * time.Second
+
+// wrapperBuildError is a readiness failure that came from the build: the same source would fail the same way.
+type wrapperBuildError struct{ err error }
+
+func (e *wrapperBuildError) Error() string { return e.err.Error() }
+func (e *wrapperBuildError) Unwrap() error { return e.err }
+
+// readinessRetryDue tells whether a call may start again a wrapper whose launch failed. Never while a build or a start
+// is in flight (its callers wait for it). A build failure is retried once a source is newer than the failure; any
+// other failure (readiness timeout, exit before ready, start error) after readinessRetryAfter. wrapper.restart clears
+// the failure and always starts again. The caller holds the lock.
+func readinessRetryDue(st *junction.WrapperState, srcLatest, now time.Time) bool {
+	if st.GetBuilding() || st.GetStarting() || st.ReadyFailedAt.IsZero() {
+		return false
+	}
+	var build *wrapperBuildError
+	if errors.As(st.ReadyErr, &build) {
+		return srcLatest.After(st.ReadyFailedAt)
+	}
+	return now.Sub(st.ReadyFailedAt) >= readinessRetryAfter
 }

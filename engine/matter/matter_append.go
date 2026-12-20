@@ -316,8 +316,8 @@ func (l *MatterLoop) capMatterAppend(msg circulation.Message) {
 					map[string]any{circulation.KeyReason: circulation.ValueReasonQuotaReached}, "lease quota reached"))
 				return
 			}
-			l.emitResponseError(errorResp(in, circulation.ValueCodeUnauthorized,
-				map[string]any{circulation.KeyReason: circulation.ValueReasonAlgoFailure}, "lease authorization unavailable"))
+			l.emitResponseError(errorResp(in, circulation.ValueCodeUnavailable,
+				circulation.ReasonDetails(circulation.ValueReasonLeaseUnbound, circulation.ValueOutcomeNotRun), "lease authorization unavailable"))
 			return
 		}
 		l.emitResponseOK(in, map[string]any{circulation.KeyOK: true, circulation.KeyMatterID: matterID, circulation.KeyHTTPData: handle})

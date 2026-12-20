@@ -51,7 +51,7 @@ PILOT = {
     "mcp": {"servers": ["statcrm", "oauthcrm"], "max_calls_per_turn": 4},
 }
 DESCRIPTOR = {"brique": {"kind": "matter", "substance_mode": "brique", "substance_type": "text"},
-              "functional": {"format": "json", "schema_ref": "/root/agentic/schema/pilot_definition_data"},
+              "functional": {"format": "json", "schema_ref": "/root/agentic/pilot/schema/pilot_definition_data"},
               "objective": {"name": PILOT_ID, "type": "pilot_definition",
                             "description": "Pilot of the real secret scan: reads a customer in a CRM with a static token and in one behind OAuth."},
               "subjective": {}}

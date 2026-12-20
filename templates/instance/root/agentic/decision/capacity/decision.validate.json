@@ -1,0 +1,52 @@
+{
+  "brique": {
+    "cap_name": "decision.validate",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "decision",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "decision.validate",
+    "description": "Validate a normalized pilot decision before any of its effects are applied."
+  },
+  "functional": {
+    "#root": {
+      "role": "Check the decision against the pilot_output schema, the identifiers already used and the admissible addressed instances; complete the mechanical wait-group defaults.",
+      "inputs": {
+        "params": {
+          "output": {"type": "any"},
+          "used_intention_ids": {"type": "array"},
+          "instances": {"type": "array"}
+        }
+      },
+      "outputs": {
+        "payload": {
+          "output": {"type": "object", "_comment": "The validated decision with its wait-group defaults."}
+        }
+      },
+      "effects": {},
+      "transformation_contract": {
+        "morphing": "A normalized decision becomes one valid executable decision or an explicit invalid request.",
+        "invariants": [
+          "A wait group receives its identifier, received list and waiting status when absent; the default expected items are the awaited intentions of the decision, with their correlations.",
+          "No Matter is read or written, no invocation of a requested intention is made, and no inference is made.",
+          "An empty output is invalid.",
+          "projection_request is exclusive with intentions and wait_group.",
+          "At most one wait_group may be created by one output.",
+          "A wait_group referencing an intention whose await_response is false, or an intention absent from the same output, is invalid.",
+          "target_capacity is an absolute reference /root/...: an @ext_ address there is invalid, the instance is only ever stated by the field instance.",
+          "instance, when present, is local or the address of one of the remote_instances of the pilot_definition (a Capacity pilot: local only); anything else is invalid, before any effect."
+        ],
+        "failure": [
+          "A non-object or empty output, or an output that violates the pilot_output schema, is invalid.",
+          "Duplicate or previously used intention identifiers and more than 32 intentions in one output are invalid.",
+          "Projection requests and successions are exclusive with other work; succession requires a non-empty summary.",
+          "A wait group with no expected item, an impossible n_of_m condition or a reference to an absent or non-awaited intention is invalid.",
+          "An intention must have a boolean await_response, an absolute target_capacity, an admissible target_type and a local or declared remote instance."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

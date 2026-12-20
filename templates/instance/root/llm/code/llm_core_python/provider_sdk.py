@@ -175,7 +175,8 @@ def _normalize(raw, duration, output_format, provider, responses):
     return response
 
 
-def _provider_error(status):
+def _provider_error(status, provider_message=None):
+    """The refusal of the provider, with an extract of its own message (decision C of review K-05)."""
     if status in (401, 403):
         reason, message = "authentication_refused", "The provider refused access with this API key"
     elif status == 404:
@@ -186,7 +187,104 @@ def _provider_error(status):
         reason, message = "provider_refused", "The provider refused the inference request"
     else:
         reason, message = "provider_unreachable", "The provider did not return a usable response"
-    return CapacityCallError("inference", message, {"reason": reason, **({"status": status} if status else {})})
+    details = {"reason": reason, **({"status": status} if status else {})}
+    if provider_message:
+        details["provider_message"] = provider_message
+    return CapacityCallError("inference", message, details)
+
+
+PROVIDER_MESSAGE_MAX = 300       # at most this many characters of the provider's own message are passed on
+
+
+def failure_status(exc):
+    """The HTTP status of a failed call, None when the provider was not reached: a connection that failed, a timeout, or a
+    URL the transport refused. Classified by the type of the failure, not by the status an SDK gives it (LiteLLM says 500 for a
+    connection error, 408 for a timeout): a provider that was not reached did not refuse anything (provider_unreachable, as in
+    Rust)."""
+    return None if unreached(exc) else getattr(exc, "status_code", None)
+
+
+def unreached(exc):
+    """Whether the provider was not reached: a broken connection, a timeout, or a URL the transport refused. Such a failure
+    is asked again like a transient status; any other failure without a status is not."""
+    types = (httpx.RequestError, asyncio.TimeoutError)
+    try:
+        import openai
+        types += (openai.APIConnectionError,)       # LiteLLM's APIConnectionError and Timeout derive from it
+    except ImportError:
+        pass
+    seen = set()
+    while exc is not None and id(exc) not in seen:  # LiteLLM may wrap a ConnectError in an exception of status 500
+        if isinstance(exc, types):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def failure_error(exc, secrets):
+    """The typed error of a failed call (failure_status), with the provider's own message when it answered."""
+    status = failure_status(exc)
+    return _provider_error(status, _provider_message_of(exc, secrets) if status else None)
+
+
+def _provider_message_of(exc, secrets):
+    """The message a provider gave with a refusal: `error.message` of its body (the SDK's parsed body, or the text of the
+    HTTP response), `error` when it is text, `message`, else the text of the exception; then cleaned. Same rule as Rust."""
+    body = getattr(exc, "body", None)
+    if not isinstance(body, (dict, str)):
+        response = getattr(exc, "response", None)
+        try:
+            body = response.text if response is not None else None
+        except Exception:
+            body = None
+    return (_provider_message_from_body(body, secrets)
+            or _provider_message_from_body(str(getattr(exc, "message", None) or exc), secrets))
+
+
+def _provider_message_from_body(body, secrets):
+    """The provider's message in the body of a refusal (a parsed dict or its text), cleaned; None when the body says nothing."""
+    text, raw = None, body if isinstance(body, str) else None
+    if isinstance(body, str):
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        body, text = (parsed, None) if isinstance(parsed, dict) else (None, body)
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            text = error["message"]
+        elif isinstance(error, str):
+            text = error
+        elif isinstance(body.get("message"), str):
+            text = body["message"]
+        else:
+            text = raw if raw is not None else json.dumps(body)      # the body as the provider wrote it, like the Rust core
+    if text is None:
+        return None
+    return _clean_provider_message(str(text), secrets) or None
+
+
+def _clean_provider_message(text, secrets):
+    """Never pass a secret on: each given secret (8 characters or more) is replaced, the word after "Bearer" is masked, and
+    so is any word holding 32 or more key-like characters in a row (letters, digits, '-', '_'). Whitespace is collapsed and
+    the result cut at PROVIDER_MESSAGE_MAX characters. The same rule as the Rust core."""
+    for secret in secrets:
+        if secret and len(secret) >= 8:
+            text = text.replace(secret, "[redacted]")
+    words, after_bearer = [], False
+    for word in text.split():
+        run = longest = 0
+        for c in word:
+            if (c.isascii() and c.isalnum()) or c in "-_":
+                run += 1
+                longest = max(longest, run)
+            else:
+                run = 0
+        words.append("[redacted]" if after_bearer or longest >= 32 else word)
+        after_bearer = word.lower() == "bearer"
+    return " ".join(words)[:PROVIDER_MESSAGE_MAX]
 
 
 async def _invoke(protocol, endpoint, key, body):
@@ -202,6 +300,11 @@ async def _invoke(protocol, endpoint, key, body):
     target = httpx.URL(endpoint + suffix)
 
     async def authorize(request):
+        # Older LiteLLM versions append their default Anthropic path even when
+        # a custom full Messages endpoint was supplied. Normalize only that
+        # exact derived URL, before applying the credential destination check.
+        if protocol == "anthropic" and request.url == httpx.URL(str(target) + "/v1/messages"):
+            request.url = target
         if request.method != "POST" or request.url != target:
             raise httpx.RequestError("Request outside the approved model endpoint", request=request)
         request.headers.pop("Authorization", None)
@@ -238,9 +341,9 @@ async def _invoke(protocol, endpoint, key, body):
                 return await _sdk_call(protocol, endpoint, sdk_key, body, model, headers,
                                        litellm, openai, acreate, AsyncHTTPHandler)
             except Exception as exc:
-                status = getattr(exc, "status_code", None)
-                if attempt + 1 == ATTEMPTS or status not in RETRIABLE_STATUS:
-                    raise _provider_error(status) from None
+                status = failure_status(exc)
+                if attempt + 1 == ATTEMPTS or not (status in RETRIABLE_STATUS or unreached(exc)):
+                    raise failure_error(exc, [key or ""]) from None
                 response = getattr(exc, "response", None)
                 retry_after = response.headers.get("retry-after") if response is not None else None
                 await asyncio.sleep(max(0, delay_s(attempt, retry_after)))
@@ -264,47 +367,11 @@ async def _sdk_call(protocol, endpoint, key, body, model, hooks, litellm, openai
         finally:
             await handler.client.aclose()
     else:
-        async with httpx.AsyncClient(timeout=120, trust_env=False, event_hooks=hooks) as transport:
+        # trust_env: a proxy and a certificate bundle given to this wrapper (run.inherit_env) are followed, as by LiteLLM's
+        # handler and by the Rust core (X4-14).
+        async with httpx.AsyncClient(timeout=120, trust_env=True, event_hooks=hooks) as transport:
             chat = openai.AsyncOpenAI(base_url=endpoint, api_key=key, http_client=transport, max_retries=0)
             # Use the SDK's Chat Completions operation explicitly. LiteLLM's
             # completion router can switch a recognized model to Responses.
             answer = await chat.chat.completions.create(**body)
     return answer if isinstance(answer, dict) else answer.model_dump()
-
-
-async def infer(runtime, params):
-    async with runtime.keepalive():
-        provider = params.get("provider")
-        request = await params.value("request") or {}
-        if not isinstance(request.get("model"), str) or not request["model"].strip():
-            raise _configuration("invalid_model_selection", "An explicit model is required for this route")
-        if request.get("provider") not in (None, provider):
-            raise _configuration("invalid_model_selection", "The request and route providers differ")
-        protocol, endpoint, key = await connection_for(runtime, provider)
-        output_format = (request.get("output") or {}).get("format") or "text"
-        body = (anthropic_messages._adapt_request(request, provider) if protocol == "anthropic"
-                else _body(request, provider, protocol == "openai-responses"))
-        start = time.monotonic()
-        answer = await _invoke(protocol, endpoint, key, body)
-        duration = int((time.monotonic() - start) * 1000)
-        if protocol == "anthropic":
-            response = anthropic_messages._normalize_response(answer, duration, output_format, uses_native_tools(request))
-        elif uses_native_tools(request):
-            response = _normalize(answer, duration, output_format, provider, protocol == "openai-responses")
-        elif protocol == "openai-responses":
-            response = openai_responses._normalize_response(answer, duration, output_format)
-        else:
-            response = chat_completions._normalize_response(answer, duration, output_format, provider)
-        if protocol != "anthropic":
-            usage = answer.get("usage") or {}
-            details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
-            if details.get("cached_tokens"):
-                response["usage"]["cached_input_tokens"] = details["cached_tokens"]
-            created = details.get("cache_creation_tokens") or details.get("cache_write_tokens")
-            if created:
-                response["usage"]["cache_creation_input_tokens"] = created
-        response["resolved"]["provider"] = provider
-        for block in response["output"].get("assistant_content", []):
-            if block["type"] == "provider_block":
-                block["provider"] = provider
-        return {"response": response}

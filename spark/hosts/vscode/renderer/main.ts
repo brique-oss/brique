@@ -17,6 +17,7 @@
 import type { PulseAdapterRenderer } from "../../../../pulse/adapters/renderer.js";
 import type { SparkRendererPayload } from "../../rendererPayload.js";
 import { createRendererPulse } from "../../rendererTransport.js";
+import { installReplacedNotice } from "../../replacedNotice.js";
 
 async function bootstrap() {
   const payload = readRendererPayload();
@@ -31,7 +32,9 @@ async function bootstrap() {
     ].join(" ")
   );
 
-  const pulse = createRendererPulse(payload);
+  const leaseFetch = (globalThis as { __SPARK_VSCODE_LEASE_FETCH__?: typeof fetch }).__SPARK_VSCODE_LEASE_FETCH__;
+  const pulse = createRendererPulse(payload, leaseFetch);
+  installReplacedNotice(pulse, document, payload.rootViewName);
 
   const adapterRenderer = await import(payload.adapterRendererPath) as PulseAdapterRenderer;
   if (typeof adapterRenderer.mountPulseRoot !== "function") {

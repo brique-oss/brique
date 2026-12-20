@@ -100,7 +100,7 @@ func TestSignedExternalIngressReservesBeforeDirectDispatchAndSuppressesReplay(t 
 	envelope := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog/child", "sample.echo", nil)
 	item := signedExternalIngressItem{Interface: "secure-peer", Envelope: envelope}
 
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	var request junction.Delivery
 	select {
 	case request = <-target:
@@ -124,7 +124,7 @@ func TestSignedExternalIngressReservesBeforeDirectDispatchAndSuppressesReplay(t 
 		t.Fatalf("request was dispatched without durable replay state: %+v", entry)
 	}
 
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	select {
 	case <-target:
 		t.Fatal("identical replay was dispatched twice")
@@ -168,16 +168,16 @@ func TestSignedExternalIngressRejectsConflictUnauthorizedAndUnauthenticated(t *t
 	target := make(chan junction.Delivery, 4)
 	fixture.registry.Register("/root/catalog", target, "catalog")
 	base := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "one"})
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: base})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: base})
 	<-target
 
 	conflict := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "two"})
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: conflict})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: conflict})
 	unauthorized := signedIngressEnvelope(t, fixture, "223e4567-e89b-42d3-a456-426614174001", "/root/catalog", "sample.forbidden", nil)
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: unauthorized})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: unauthorized})
 	corrupted := append([]byte(nil), base...)
 	corrupted[len(corrupted)-2] ^= 1
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: corrupted})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: corrupted})
 
 	select {
 	case <-target:
@@ -197,7 +197,7 @@ func TestSignedExternalIngressReplaysExactCachedResponseWithoutRedispatch(t *tes
 	target := make(chan junction.Delivery, 2)
 	fixture.registry.Register("/root/catalog", target, "catalog")
 	item := signedExternalIngressItem{Interface: "secure-peer", Envelope: fixture.rootEnvelope(t)}
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	request := <-target
 
 	response, _ := beginSignedResponse(t, request, circulation.ValueStatusRunning)
@@ -205,7 +205,7 @@ func TestSignedExternalIngressReplaysExactCachedResponseWithoutRedispatch(t *tes
 	original := <-loop.ifaces["secure-peer"].SignedExternalEgress
 	loop.reportSignedExternalEgressOutcome(signedExternalEgressReport{Item: original, Outcome: InterfaceEgressOutcome{Definitive: true, StatusCode: 202}})
 
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	cached := <-loop.ifaces["secure-peer"].SignedExternalEgress
 	if string(cached.Envelope) != string(original.Envelope) {
 		t.Fatal("duplicate request did not reuse the exact cached response bytes")
@@ -221,7 +221,7 @@ func TestSignedExternalIngressCachesSignedFailureWhenDirectTargetIsUnavailable(t
 	fixture, loop, _ := newSignedExternalTestLoop(t)
 	intentionID := "323e4567-e89b-42d3-a456-426614174002"
 	envelope := signedIngressEnvelope(t, fixture, intentionID, "/root/catalog/missing", "sample.echo", nil)
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: envelope})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: envelope})
 	item := <-loop.ifaces["secure-peer"].SignedExternalEgress
 
 	var outer wire.Envelope
@@ -249,20 +249,20 @@ func TestSignedExternalIngressJournalsEveryRefusalWithoutMessageContent(t *testi
 	target := make(chan junction.Delivery, 4)
 	fixture.registry.Register("/root/catalog", target, "catalog")
 	base := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "one", "secret": "do-not-log-me"})
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: base})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: base})
 	<-target
 	if got := journal.Records(); len(got) != 0 {
 		t.Fatalf("an accepted intention was journaled: %+v", got)
 	}
 
 	conflict := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "two", "secret": "do-not-log-me"})
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: conflict})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: conflict})
 	unauthorized := signedIngressEnvelope(t, fixture, "223e4567-e89b-42d3-a456-426614174001", "/root/catalog", "sample.forbidden", nil)
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: unauthorized})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: unauthorized})
 	corrupted := append([]byte(nil), base...)
 	corrupted[len(corrupted)-2] ^= 1
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: corrupted})
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: []byte(`not json`)})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: corrupted})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: []byte(`not json`)})
 
 	byReason := map[string]audit.Record{}
 	for _, record := range journal.Records() {
@@ -304,7 +304,7 @@ func TestSignedExternalIngressRefusesUngrantedAndUnknownCapacitiesAlike(t *testi
 	egress := loop.ifaces["secure-peer"].SignedExternalEgress
 
 	content := func(id, capability string) string {
-		loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: signedIngressEnvelope(t, fixture, id, "/root/catalog", capability, nil)})
+		loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: signedIngressEnvelope(t, fixture, id, "/root/catalog", capability, nil)})
 		select {
 		case item := <-egress:
 			var envelope wire.Envelope
@@ -352,7 +352,7 @@ func TestAFireAndForgetRequestIsFinishedInTheLedgerOnceDispatched(t *testing.T) 
 	envelope := signedIngressEnvelopeAwaiting(t, fixture, commWrapperRootID, "/root/catalog/child", "sample.echo", nil, false)
 	item := signedExternalIngressItem{Interface: "secure-peer", Envelope: envelope}
 
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	select {
 	case <-target:
 	default:
@@ -363,7 +363,7 @@ func TestAFireAndForgetRequestIsFinishedInTheLedgerOnceDispatched(t *testing.T) 
 	if !found || entry.State != replay.StateOutcomeUnknown {
 		t.Fatalf("the ledger entry of a dispatched fire-and-forget request is %+v (found=%v), want a finished one", entry, found)
 	}
-	loop.admitSignedExternalIntention(item)
+	loop.admitSignedExternalEnvelope(item)
 	select {
 	case <-target:
 		t.Fatal("a duplicate of a fire-and-forget request was dispatched again")
@@ -373,11 +373,14 @@ func TestAFireAndForgetRequestIsFinishedInTheLedgerOnceDispatched(t *testing.T) 
 
 // A principal that holds as much of the replay ledger as it may is refused and the refusal
 // is journaled with that reason; what it already holds still answers duplicates.
+//
+//brique:covers intention.import | reason=replay_quota or replay_unavailable
 func TestAPrincipalAtItsReplayQuotaIsRefusedAndJournaled(t *testing.T) {
 	previous := signedExternalTestLimits
 	signedExternalTestLimits = func() replay.Limits {
 		limits := replay.DefaultLimits()
 		limits.MaxEntriesPerPrincipal = 1
+		limits.RateQuota = false
 		return limits
 	}
 	t.Cleanup(func() { signedExternalTestLimits = previous })
@@ -389,7 +392,7 @@ func TestAPrincipalAtItsReplayQuotaIsRefusedAndJournaled(t *testing.T) {
 	fixture.registry.Register("/root/catalog", target, "catalog")
 
 	first := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: first})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: first})
 	select {
 	case <-target:
 	default:
@@ -397,7 +400,7 @@ func TestAPrincipalAtItsReplayQuotaIsRefusedAndJournaled(t *testing.T) {
 	}
 
 	second := signedIngressEnvelope(t, fixture, "223e4567-e89b-42d3-a456-426614174099", "/root/catalog", "sample.echo", nil)
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: second})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: second})
 	select {
 	case <-target:
 		t.Fatal("a request beyond the principal's quota was dispatched")
@@ -414,10 +417,96 @@ func TestAPrincipalAtItsReplayQuotaIsRefusedAndJournaled(t *testing.T) {
 	}
 
 	// The first request is still known: a duplicate is suppressed, not refused as new work.
-	loop.admitSignedExternalIntention(signedExternalIngressItem{Interface: "secure-peer", Envelope: first})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: first})
 	select {
 	case <-target:
 		t.Fatal("a duplicate was dispatched")
 	default:
+	}
+}
+
+// A full replay ledger refuses a new request with a signed `unavailable` the caller gets at once,
+// and journals the refusal as internal, instead of leaving the caller to its silence (A2-06).
+//
+//brique:covers intention.import | reason=replay_quota or replay_unavailable
+func TestASaturatedReplayLedgerAnswersUnavailableAndJournals(t *testing.T) {
+	previous := signedExternalTestLimits
+	signedExternalTestLimits = func() replay.Limits {
+		limits := replay.DefaultLimits()
+		limits.MaxEntries = 1
+		limits.MaxEntriesPerPrincipal = 0
+		return limits
+	}
+	t.Cleanup(func() { signedExternalTestLimits = previous })
+
+	fixture, loop, _ := newSignedExternalTestLoop(t)
+	journal := &audit.Memory{}
+	fixture.registry.SetAuditRecorder(journal)
+	target := make(chan junction.Delivery, 4)
+	fixture.registry.Register("/root/catalog", target, "catalog")
+	egress := loop.ifaces["secure-peer"].SignedExternalEgress
+	for len(egress) > 0 {
+		<-egress
+	}
+	// The ledger's one entry is taken (the fixture's own request may already hold it).
+	first := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", nil)
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: first})
+	for len(target) > 0 {
+		<-target
+	}
+	for len(egress) > 0 {
+		<-egress
+	}
+	second := signedIngressEnvelope(t, fixture, "323e4567-e89b-42d3-a456-426614174099", "/root/catalog", "sample.echo", nil)
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: second})
+	select {
+	case <-target:
+		t.Fatal("a request the ledger could not reserve was dispatched")
+	default:
+	}
+	select {
+	case item := <-egress:
+		if item.Purpose != wire.PurposeResponse || item.Message.Response.Error == nil ||
+			item.Message.Response.Error.Code != circulation.ValueCodeUnavailable ||
+			item.Message.Response.Error.Details[circulation.KeyReason] != circulation.ValueReasonBusy ||
+			circulation.OutcomeOf(item.Message.Response) != circulation.ValueOutcomeNotRun {
+			t.Fatalf("the waiting caller got %+v, want a signed unavailable/busy, not run (review X3-03)", item.Message.Response)
+		}
+	default:
+		t.Fatal("the waiting caller got no answer")
+	}
+	found := false
+	for _, record := range journal.Records() {
+		found = found || (record.Reason == audit.ReasonInternal && record.Layer == audit.LayerReplay)
+	}
+	if !found {
+		t.Fatalf("the saturation was not journaled: %+v", journal.Records())
+	}
+}
+
+// An authenticated caller whose intention identifier is already used by another request is told so, with an answer
+// bound to its own request that carries nothing of the other (review X3-03, decision B).
+func TestAReplayConflictIsAnsweredToItsAuthenticatedCaller(t *testing.T) {
+	fixture, loop, _ := newSignedExternalTestLoop(t)
+	target := make(chan junction.Delivery, 4)
+	fixture.registry.Register("/root/catalog", target, "catalog")
+	egress := loop.ifaces["secure-peer"].SignedExternalEgress
+	base := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "one"})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: base})
+	<-target
+	for len(egress) > 0 {
+		<-egress
+	}
+	conflict := signedIngressEnvelope(t, fixture, commWrapperRootID, "/root/catalog", "sample.echo", map[string]any{"value": "two"})
+	loop.admitSignedExternalEnvelope(signedExternalIngressItem{Interface: "secure-peer", Envelope: conflict})
+	select {
+	case item := <-egress:
+		problem := item.Message.Response.Error
+		if item.Purpose != wire.PurposeResponse || problem == nil || problem.Code != circulation.ValueCodeConflict ||
+			problem.Details[circulation.KeyReason] != audit.ReasonReplay || item.Message.Response.Payload != nil {
+			t.Fatalf("the conflicting caller got %+v, want conflict/replay and nothing else", item.Message.Response)
+		}
+	default:
+		t.Fatal("the conflicting caller got no answer")
 	}
 }

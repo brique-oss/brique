@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"brique_engine/contracts/webprofile"
 	"brique_engine/spark/hosts/web"
 )
 
@@ -58,7 +59,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "brique-web: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Brique web host ready: %s\n", server.URL())
+	fmt.Printf("%s%s\n", webprofile.ReadyLinePrefix, server.URL())
 	lifetimeLost, closeLifetime, err := startSupervisorLifetime(*supervisorLifetimeHandle)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "brique-web: supervisor lifetime: %v\n", err)

@@ -45,6 +45,10 @@ class StubOutbound:
         body["payload" if status == "ok" else "error"] = payload
         return {"kind": "response", "response": body}
 
+    async def emit_intention(self, **kw):
+        self.sent.append(kw)
+        self.handler(kw)
+
 
 class StubRuntime:
     def __init__(self, handler, transit=None, calls=None):
@@ -191,6 +195,26 @@ class FakeTransit:
 
 
 class Parameters(unittest.IsolatedAsyncioTestCase):
+    async def test_one_way_call_sends_a_file_even_to_a_local_capacity(self):
+        transit = FakeTransit()
+        rt = StubRuntime(lambda kw: None, transit=transit, calls=Direct.Calls())
+        await BriquePort(rt, "test").fire_and_forget("/root/agentic/mailbox/mailbox.send", {"message": "x" * 100_000})
+        ref, target = transit.posted[0]
+        self.assertFalse(target.same_wrapper)
+        self.assertEqual(rt.outbound.sent[0]["params"], {"message": ref})
+        self.assertFalse(rt.outbound.sent[0]["await_response"])
+        self.assertEqual(transit.released, [])
+
+    async def test_one_way_call_releases_a_file_when_sending_fails(self):
+        def disconnected(kw):
+            raise ConnectionError("disconnected")
+
+        transit = FakeTransit()
+        rt = StubRuntime(disconnected, transit=transit)
+        with self.assertRaises(ConnectionError):
+            await BriquePort(rt, "test").fire_and_forget("/root/llm/infer", {"request": "x" * 100_000})
+        self.assertEqual(transit.released, [transit.posted[0][0]])
+
     async def test_a_large_parameter_leaves_as_a_reference_and_a_small_one_as_a_value(self):
         transit = FakeTransit()
         rt = StubRuntime(lambda kw: ok({"response": {}}), transit=transit)
@@ -242,11 +266,11 @@ class Direct(unittest.IsolatedAsyncioTestCase):
         calls = self.Calls()
         rt = StubRuntime(lambda kw: ok({"routed": True}), calls=calls)
         port = BriquePort(rt, "test")
-        self.assertEqual(await port.call_capacity("/root/agentic/mailbox.read", {}), {"routed": True})        # routed (and traced) by the engine
+        self.assertEqual(await port.call_capacity("/root/agentic/mailbox/mailbox.read", {}), {"routed": True})        # routed (and traced) by the engine
         self.assertEqual(calls.seen, [])
         port_module.DIRECT_CALLS = True
         try:
-            self.assertEqual(await port.call_capacity("/root/agentic/mailbox.read", {}), {"done": True})      # a plain function call
+            self.assertEqual(await port.call_capacity("/root/agentic/mailbox/mailbox.read", {}), {"done": True})      # a plain function call
             self.assertEqual(calls.seen, [("mailbox.read", True)])
             self.assertEqual(len(rt.outbound.sent), 1)                                                         # nothing more went through the engine
             await port.call_capacity("/root/llm/infer", {})                                                    # another wrapper: always routed

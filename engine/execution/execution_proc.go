@@ -147,8 +147,8 @@ func (l *ExecutionLoop) onWrapperExit(name string, pid int) {
 		detail := l.exitDetail(name, pid)
 		err := fmt.Errorf("wrapper %s: process exited unexpectedly%s", name, detail)
 		st.LastError = err
-		if !wasReady && st.ReadyErr == nil {
-			st.ReadyErr = fmt.Errorf("wrapper %s: process exited before ready%s", name, detail)
+		if !wasReady {
+			st.FailReadiness(fmt.Errorf("wrapper %s: process exited before ready%s", name, detail), true)
 		}
 	}
 	if ch := st.GetReadyCh(); ch != nil {
@@ -256,9 +256,7 @@ func (l *ExecutionLoop) terminateWrapper(name string, pid int, grace time.Durati
 	st.SetStarting(false)
 	st.SetBuilding(false)
 	st.ReadyAt = time.Time{}
-	if st.ReadyErr == nil {
-		st.ReadyErr = st.LastError
-	}
+	st.FailReadiness(st.LastError, true)
 	if ch := st.GetReadyCh(); ch != nil {
 		close(ch)
 		st.ResetReadyCh()

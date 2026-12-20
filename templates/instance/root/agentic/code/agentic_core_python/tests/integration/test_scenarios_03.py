@@ -3,7 +3,7 @@ import unittest
 from .driver import AGENTIC, PILOT_REF
 from .scenarios_base import SKIP, SKIP_REASON, Scenario, say
 
-CREATE = "/root/agentic/continuity.create"
+CREATE = "/root/agentic/continuity/continuity.create"
 
 
 def create_child(ref, child, parent, goal):

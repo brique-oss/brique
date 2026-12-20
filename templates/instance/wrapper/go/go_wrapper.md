@@ -122,7 +122,8 @@ No external dependencies beyond the standard library and `golang.org/x/net/webso
 - 4 MiB control-message ceiling and five bounded connection attempts
 - matter commit before notification, relative notification origins and isolated delivery failures
 - idempotent subscriptions with owner-checked unsubscription
-- `running` responses renew the outbound inactivity budget, and a capacity sends its own with `params.NotifyRunning()` or, for a heartbeat until the end of the block, `stop := params.Keepalive(); defer stop()` (`BRIQUE_HEARTBEAT_MS`; never automatic)
+- `running` responses renew the outbound silence budget (`BRIQUE_CALL_SILENCE_MS`, 10 s), and a capacity sends its own with `params.NotifyRunning()` or, for a heartbeat until the end of the block, `stop := params.Keepalive(); defer stop()` (`BRIQUE_HEARTBEAT_MS`; never automatic)
+- a capacity runs for at most its maximum duration (`brique.max_duration_s` of its descriptor, passed by the engine, or `BRIQUE_MAX_DURATION_MS`, 2 min; Wrapper.md §9.1): past it the caller is answered `timeout` (`max_duration_exceeded`), `params.Context()` ends, `NotifyRunning` sends nothing more, and a later result is dropped (`event=late_result_dropped`)
 - a call refused `busy` is asked again with bounded backoff and jitter (`EmitAndWait`, `Call`, `SendRawIntention`; `OutboundParams.BusyAttempts` to insist longer)
 - an error response is a `*CallError` (`Code`, `Message`, `Details`, `Kind()`, `OutcomeUnknown()`; `IsBusy`, `IsRevisionMismatch`, `IsLineCountMismatch`, `IsNotFound`, `IsOutcomeUnknown`)
 - the payload of a response keeps an integer above 2^53 exact (`json.Number`), every other number is a `float64`: a Matter revision would not survive a `float64`

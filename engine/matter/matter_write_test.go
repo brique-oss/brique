@@ -593,6 +593,8 @@ func TestMatterWrite_N1_MWR_03c_CapMatterWriteSemanticPatchRejectsUnrecognizedRo
 	}
 }
 
+//brique:covers matter.write | Each HTTP upload lease owns unique temporary payload and descriptor files
+//brique:covers matter.write | A deferred upload fails with a revision conflict
 func TestMatterWrite_N1_MWR_04_FinalizeWriteLeaseAfterUpload(t *testing.T) {
 	l, _, ctxDir := newMatterLoopHarness(t)
 

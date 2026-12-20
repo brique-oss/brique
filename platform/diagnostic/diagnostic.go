@@ -443,6 +443,11 @@ func httpError(r *run, err error) connectiondiagnosis.Step {
 
 // olderTLSVersion recognises a handshake that failed on the protocol version: the peer chose a version this client
 // does not offer, or answered with the protocol_version alert (70).
+//
+// This is the one place where the words of an error are read (review X3-10): over TCP, crypto/tls reports a
+// received alert with an unexported type (tls.AlertError is only for QUIC) and a version it refuses itself with a
+// plain fmt error, so the text is the only signal. It only chooses the label of a diagnosis step: nothing is
+// refused, retried or authorized on it.
 func olderTLSVersion(err error) bool {
 	var alert tls.AlertError
 	if errors.As(err, &alert) && alert == 70 {

@@ -394,14 +394,19 @@ func runAdmin(args []string, stdout, stderr io.Writer, deployed *deployedSecurit
 		}
 		if result.Unchanged {
 			fmt.Fprintf(stdout, "No change: generation %s is already up to date.\n", result.Generation)
+			if result.Reloaded {
+				return reportAdoption(result, stdout, fail)
+			}
 			return 0
 		}
 		fmt.Fprintf(stdout, "Generation %s installed (revision %d, %s).\n", result.Generation, result.Revision, result.Hash)
-		if global.has("reload") {
-			fmt.Fprintf(stdout, "Reload: %s\n", result.ReloadNote)
-		} else {
-			fmt.Fprintln(stdout, "The engine will adopt it at its next reload (SIGHUP, or apply --reload).")
+		if len(result.Pruned) > 0 {
+			fmt.Fprintf(stdout, "Pruned %d old generations (kept the latest %d, the active one and those waiting).\n", len(result.Pruned), secadmin.KeptGenerations)
 		}
+		if global.has("reload") {
+			return reportAdoption(result, stdout, fail)
+		}
+		fmt.Fprintln(stdout, "The engine will adopt it at its next reload (SIGHUP, or apply --reload) or at its next start.")
 	case "denials":
 		return denialsCommand(dir, global, stdout, fail)
 	case "doctor":
@@ -739,12 +744,11 @@ func keyCommand(dir *secadmin.Dir, args []string, global options, deployed *depl
 	// key in deployment.json: activating a key is the deployment identity procedure, which stops the instance and
 	// runs this offline before recording the new pin (engine/README.md, "Rotating the signing key of a deployed
 	// instance").
-	managed := true
 	if deployed != nil && len(args) == 2 && args[0] == "activate" && deployed.mode != "offline" {
 		return fail("this deployment pins its message key; activate it with its deployment identity procedure: ./admin identity activate %s", args[1])
 	}
 	if len(args) == 1 && args[0] == "status" {
-		status, err := dir.MessageKeys(managed)
+		status, err := dir.MessageKeys(true)
 		if err != nil {
 			return fail("%v", err)
 		}
@@ -754,9 +758,6 @@ func keyCommand(dir *secadmin.Dir, args []string, global options, deployed *depl
 		return 0
 	}
 	if len(args) != 1 || args[0] != "show" {
-		if !managed {
-			return fail("this deployment pins its message key; use its deployment identity procedure")
-		}
 		switch {
 		case len(args) == 1 && args[0] == "prepare":
 			key, err := dir.PrepareMessageKey()
@@ -784,7 +785,7 @@ func keyCommand(dir *secadmin.Dir, args []string, global options, deployed *depl
 				return 0
 			}
 			if global.has("reload") {
-				fmt.Fprintf(stdout, "Reload: %s\n", result.ReloadNote)
+				return reportAdoption(result, stdout, fail)
 			}
 		case len(args) == 2 && args[0] == "reload":
 			note, err := dir.ReloadMessageKeys(args[1])
@@ -1010,6 +1011,19 @@ func tlsCommand(dir *secadmin.Dir, instanceRoot string, args []string, global op
 		fmt.Fprintf(stdout, "Accepted peer certificates: %d\n", info.Trusted)
 	default:
 		return fail("usage: tls init|inspect|trust|show")
+	}
+	return 0
+}
+
+// reportAdoption prints the outcome of a reload. An engine that was signalled but did not adopt
+// the generation fails the command: the change is installed, not in force.
+func reportAdoption(result *secadmin.ApplyResult, stdout io.Writer, fail func(string, ...any) int) int {
+	fmt.Fprintf(stdout, "Reload: %s\n", result.ReloadNote)
+	if result.Reloaded && !result.Adopted {
+		return fail("generation %s is installed but not in force: the engine did not adopt it", result.Generation)
+	}
+	if result.Adopted {
+		fmt.Fprintf(stdout, "The engine runs generation %s.\n", result.Generation)
 	}
 	return 0
 }

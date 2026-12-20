@@ -177,7 +177,7 @@ The LLM context stops at returning the inference result.
 - The **response** returns in the same way, as a return value.
 - The **transport representation is transparent to the Capacity**. Capacities declare an `object` parameter named `request`. A request passed by value remains valid for every caller.
 - A Capacity that reads its request must resolve the parameter (`await params.value("request")`): reading the dictionary directly would return the unresolved transit reference.
-- Anything that must be retained—for example, the model response as a fact in a Continuity—is retained by the transformation that requested inference, never by `/root/llm`. Keeping a record of exchanges is a testing or observation need carried by a dedicated provider (`infer.recorded` in the `agentic` test context), not by the inference path.
+- Anything that must be retained—for example, the model response as a fact in a Continuity—is retained by the transformation that requested inference, never by `/root/llm`. Keeping a record of exchanges is a testing or observation need carried by a dedicated provider (`infer.recorded` in `/root/atelier/validation_agentic/scenarios`), not by the inference path.
 
 ## Central intention
 

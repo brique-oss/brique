@@ -1,0 +1,396 @@
+{
+  "brique": {
+    "cap_name": "control.drain",
+    "kind": "compiled",
+    "wrapper": "agentic_core_rust",
+    "rel_ctx": "runtime",
+    "lang": "rust"
+  },
+  "objective": {
+    "name": "control.drain",
+    "description": "At each safe point, claim, apply, and acknowledge pending controls one at a time until none remains, before satisfied wait groups or normal work resume."
+  },
+  "functional": {
+    "#root": {
+      "inputs": {
+        "params": {
+          "continuity_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputs": {
+        "payload": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "resolution": {
+        ">sequence": {
+          "items": [
+            {
+              "#read_control": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "message_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "resolution": {
+                  "invoke": {
+                    "@capacity": "/root/agentic/mailbox/mailbox.read",
+                    "as": "control_read",
+                    "with": {
+                      "continuity_id": "$input.continuity_id",
+                      "priority": "control",
+                      "run_id": "$input.run_id"
+                    }
+                  }
+                },
+                "role": "Claim the next pending control entry.",
+                "transformation_contract": {
+                  "morphing": "Pending control work becomes claimed by the active run through one guarded mailbox write, one control at a time in message seq order."
+                }
+              }
+            },
+            {
+              "#load_control": {
+                "inputs": {
+                  "params": {
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "action": {
+                      "type": "string"
+                    },
+                    "cascade": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "role": "Load the durable control message referenced by the claimed entry and expose its action and parameters.",
+                "transformation_contract": {
+                  "morphing": "A claimed control message reference becomes the control action and its parameters read from the journal."
+                }
+              }
+            },
+            {
+              "#apply_control": {
+                "inputs": {
+                  "params": {
+                    "action": {
+                      "type": "string"
+                    },
+                    "cascade": {
+                      "type": "boolean"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "applied": {
+                      "type": "boolean"
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">switch": {
+                    "cases": [
+                      {
+                        "then": {
+                          "#suspend": {
+                            "inputs": {
+                              "params": {
+                                "continuity_id": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "applied": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "role": "Suspend the continuity at the safe point.",
+                            "transformation_contract": {
+                              "morphing": "A running continuity and a suspend control become a suspended continuity."
+                            }
+                          }
+                        },
+                        "value": "suspend"
+                      },
+                      {
+                        "then": {
+                          "#resume": {
+                            "inputs": {
+                              "params": {
+                                "continuity_id": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "applied": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "role": "Resume a suspended continuity at the safe point.",
+                            "transformation_contract": {
+                              "morphing": "A suspended continuity and a resume control become an activable continuity."
+                            }
+                          }
+                        },
+                        "value": "resume"
+                      },
+                      {
+                        "then": {
+                          "#set_intention": {
+                            "inputs": {
+                              "params": {
+                                "continuity_id": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "applied": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "role": "Replace current_intention from the control content.",
+                            "transformation_contract": {
+                              "morphing": "A set_intention control becomes a new current_intention."
+                            }
+                          }
+                        },
+                        "value": "set_intention"
+                      },
+                      {
+                        "then": {
+                          "#set_pilot": {
+                            "inputs": {
+                              "params": {
+                                "continuity_id": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "applied": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "role": "Replace pilot_ref from the control content.",
+                            "transformation_contract": {
+                              "morphing": "A set_pilot control becomes a new pilot_ref."
+                            }
+                          }
+                        },
+                        "value": "set_pilot"
+                      },
+                      {
+                        "then": {
+                          "#delete": {
+                            "inputs": {
+                              "params": {
+                                "cascade": {
+                                  "type": "boolean"
+                                },
+                                "continuity_id": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "outputs": {
+                              "payload": {
+                                "deleted": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "resolution": {
+                              "invoke": {
+                                "@capacity": "/root/agentic/continuity/continuity.delete",
+                                "as": "continuity_delete",
+                                "with": {
+                                  "cascade": "$input.cascade",
+                                  "continuity_id": "$input.continuity_id"
+                                }
+                              }
+                            },
+                            "role": "Delegate continuity deletion when a delete control becomes applicable.",
+                            "transformation_contract": {
+                              "morphing": "An applicable delete control becomes explicit deletion through continuity.delete, which also removes the mailbox holding this control."
+                            }
+                          }
+                        },
+                        "value": "delete"
+                      }
+                    ],
+                    "on": "$input.action"
+                  }
+                },
+                "role": "Apply the claimed control: suspend, resume, set_intention, set_pilot, or delete.",
+                "transformation_contract": {
+                  "invariants": [
+                    "The control is applied only at a safe point.",
+                    "delete is terminal: it removes the mailbox that holds the control, so the control is never acknowledged."
+                  ],
+                  "morphing": "A claimed control becomes an explicit continuity or runtime state transition."
+                }
+              }
+            },
+            {
+              "#acknowledge_unless_deleted": {
+                "inputs": {
+                  "params": {
+                    "action": {
+                      "type": "string"
+                    },
+                    "continuity_id": {
+                      "type": "string"
+                    },
+                    "message_id": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outputs": {
+                  "payload": {
+                    "acknowledged": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "resolution": {
+                  ">if": {
+                    ">else": {
+                      "#ack_control": {
+                        "inputs": {
+                          "params": {
+                            "continuity_id": {
+                              "type": "string"
+                            },
+                            "run_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "outputs": {
+                          "payload": {
+                            "acknowledged": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "resolution": {
+                          "invoke": {
+                            "@capacity": "/root/agentic/mailbox/mailbox.ack",
+                            "as": "control_ack",
+                            "with": {
+                              "continuity_id": "$input.continuity_id",
+                              "message_id": "$control_read.payload.message_id",
+                              "run_id": "$input.run_id"
+                            }
+                          }
+                        },
+                        "role": "Acknowledge the control once it has been applied.",
+                        "transformation_contract": {
+                          "invariants": [
+                            "Acknowledgement is delegated to mailbox.ack."
+                          ],
+                          "morphing": "An applied claimed control becomes historically consumed."
+                        }
+                      }
+                    },
+                    ">then": {
+                      "#terminal_delete": {
+                        "inputs": {
+                          "params": {}
+                        },
+                        "outputs": {
+                          "payload": {}
+                        },
+                        "role": "End the run after a successful delete without acknowledgement.",
+                        "transformation_contract": {
+                          "morphing": "A deleted continuity ends the run; no mailbox remains to acknowledge, and #work_cycle and #settle do not proceed."
+                        }
+                      }
+                    },
+                    "when": {
+                      "left": "$input.action",
+                      "op": "eq",
+                      "right": "delete"
+                    }
+                  }
+                },
+                "role": "Acknowledge an applied control unless it was a delete.",
+                "transformation_contract": {
+                  "morphing": "An applied non-delete control becomes historically consumed; a delete control ends the run without acknowledgement."
+                }
+              }
+            }
+          ]
+        }
+      },
+      "role": "At each safe point, claim, apply, and acknowledge pending controls one at a time until none remains, before satisfied wait groups or normal work resume.",
+      "transformation_contract": {
+        "invariants": [
+          "Controls never interrupt an inference, a capacity execution, or an individually atomic Matter mutation.",
+          "Controls are processed one at a time in message seq order.",
+          "The cycle read, apply, acknowledge repeats while mailbox.read with priority control returns a control; the repetition is a responsibility of the Python wrapper, not a DSL operator.",
+          "Satisfied wait groups and normal work resume only after controls are exhausted.",
+          "After a delete control the run ends immediately: the mailbox is gone, so there is no acknowledgement and neither #work_cycle nor #settle continues.",
+          "Only pilot.activate or its pilot.run stage may drain controls for its current run, at a safe point."
+        ],
+        "morphing": "Pending controls become applied and acknowledged state transitions before any new cognitive work begins.",
+        "failure": [
+          "A call from outside the pilot protocol or without the current run ownership is refused before claiming a control."
+        ]
+      }
+    }
+  },
+  "subjective": {}
+}

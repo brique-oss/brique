@@ -44,6 +44,7 @@ const (
 	KeyIntPath               = "path"
 	KeyIntRdLim              = "read_limit"
 	KeyIntAddressRate        = "address_rate"
+	KeyIntTrustedProxy       = "trusted_proxy"
 	KeyIntRqTO               = "request_timeout_ms"
 	KeyIntWrTO               = "write_timeout_ms"
 	KeyIntRdTO               = "read_timeout_ms"
@@ -95,6 +96,7 @@ const (
 	KeyMatterHeavyBurst             = "heavy_burst"
 	KeyMatterOwnerBytesBurstMiB     = "owner_bytes_burst_mib"
 	KeyMatterOwnerBytesPerMinuteMiB = "owner_bytes_per_minute_mib"
+	KeyMatterDurableWrites          = "durable_writes"
 
 	// execution loop
 	KeyWrappers             = "wrappers"
@@ -118,20 +120,20 @@ const (
 	KeyWrpSecretEnv         = "env"
 	KeyWrpSecretOptional    = "optional"
 	KeyWrpStore             = "store"
+	KeyWrpInheritEnv        = "inherit_env"
 	KeyWrpEnvName           = "env_name"
 	KeyWrpLog               = "log"
 	KeyWrpLogEnabled        = "enabled"
 	KeyWrpLogMaxBytes       = "max_bytes"
 	KeyExecDefaultTimeoutMs = "default_invoke_timeout_ms"
 	KeyExecMaxJobs          = "max_concurrent_jobs"
-	KeyCtxRegistry          = "ctx_registry"
-	KeyCtxCaps              = "caps"
-	KeyCapKey               = "cap_key"
 	KeyCapName              = "cap_name"
 	KeyCapRelCtx            = "rel_ctx"
 	KeyCapWrp               = "wrapper"
 	KeyCapLang              = "lang"
 	KeyCapKind              = "kind"
+	// KeyCapMaxDurationS is the longest run of a capacity, in seconds (1 to 172800); absent: the default of 2 min.
+	KeyCapMaxDurationS = "max_duration_s"
 
 	// trace loop
 	KeyTraceEnabled  = "enabled"

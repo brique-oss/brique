@@ -34,11 +34,16 @@ func NewCapacityExecutor(runtime *Runtime) *CapacityExecutor {
 
 // Execute resolves the binding and calls the handler.
 func (e *CapacityExecutor) Execute(relContext, name string, values map[string]any, origin *IntentionMsg, delegation ...string) (result map[string]any, err error) {
+	return e.execute(nil, relContext, name, values, origin, delegation...)
+}
+
+func (e *CapacityExecutor) execute(call *callState, relContext, name string, values map[string]any, origin *IntentionMsg, delegation ...string) (result map[string]any, err error) {
 	binding, err := e.runtime.registry.ResolveCapacity(relContext, name)
 	if err != nil {
 		return nil, err
 	}
 	params := newParams(values, e.runtime, origin, delegation...)
+	params.call = call
 	defer func() {
 		if cleanupErr := params.releaseUnconsumed(); cleanupErr != nil {
 			e.runtime.log("event=transit_cleanup_failed error=%v", cleanupErr)

@@ -80,309 +80,45 @@
         ">sequence": {
           "items": [
             {
-              "#validate": {
-                "role": "Turn the candidate into a structurally valid requirement value.",
-                "inputs": {
-                  "params": {
-                    "candidate": {
-                      "type": "object"
-                    }
-                  }
+              "invoke": {
+                "@capacity": "/root/agentic/requirement/requirement.candidate.validate",
+                "with": {
+                  "candidate": "$input.candidate"
                 },
-                "outputs": {
-                  "payload": {
-                    "candidate": {
-                      "type": "object",
-                      "_comment": "The candidate, validated."
-                    }
-                  }
-                },
-                "transformation_contract": {
-                  "morphing": "A proposed need becomes a structurally valid requirement candidate or an explicit refusal.",
-                  "invariants": [
-                    "Structural validation is not a proof that the need is real or relevant."
-                  ]
-                },
-                "resolution": {
-                  ">sequence": {
-                    "items": [
-                      {
-                        "#structure": {
-                          "role": "Check presence, non-emptiness and types of the properties of requirement_candidate: id, context, evocation, description, requirement.situation, need and purpose non-empty strings; constraints a list of strings; expected_results a non-empty list of strings; semantic an object.",
-                          "inputs": {
-                            "params": {
-                              "candidate": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "valid": {
-                                "type": "boolean"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A value becomes a conforming candidate or invalid."
-                          }
-                        }
-                      },
-                      {
-                        "#identity": {
-                          "role": "Check that id is a valid Brique name, with the same rule as memory.memorize.",
-                          "inputs": {
-                            "params": {
-                              "id": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "valid": {
-                                "type": "boolean"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A proposed name becomes a valid Document name or invalid."
-                          }
-                        }
-                      },
-                      {
-                        "#context": {
-                          "role": "Check that candidate.context is an absolute canonical path of an existing Context.",
-                          "inputs": {
-                            "params": {
-                              "context": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "valid": {
-                                "type": "boolean"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A proposed location becomes an existing Context or not_found."
-                          }
-                        }
-                      },
-                      {
-                        "#associations": {
-                          "role": "Check that each association is an element_ref of kind capacity, matter, document, schema or structure with a canonical Context path.",
-                          "inputs": {
-                            "params": {
-                              "associations": {
-                                "type": "array"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "valid": {
-                                "type": "boolean"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "Proposed associations become well-formed element references or invalid.",
-                            "invariants": [
-                              "The existence of an associated element is not checked at emission, as for a memory: an association may name an element renamed or removed later. A future element is described in the need, never referenced."
-                            ]
-                          }
-                        }
-                      },
-                      {
-                        "#semantic": {
-                          "role": "Check that semantic is a nested object whose leaves are short scalar values the vocabulary can hold, with the same rule as memory.memorize.",
-                          "inputs": {
-                            "params": {
-                              "semantic": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "valid": {
-                                "type": "boolean"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "Free meanings become a nested qualification the projection can index or invalid."
-                          }
-                        }
-                      }
-                    ]
-                  }
-                }
+                "as": "validated"
               }
             },
             {
-              "#compose": {
-                "role": "Build the canonical descriptor and the substance of the Requirement Document.",
+              "invoke": {
+                "@capacity": "/root/agentic/requirement/requirement.document.compose",
+                "with": {
+                  "candidate": "$validated.payload.candidate"
+                },
+                "as": "composed"
+              }
+            },
+            {
+              "#calls": {
+                "role": "Build the references of the reflexive Capacities of candidate.context and their exact params: edit.create { items: [{ type: document, name: id, content_json }] }, read.document { items: [{ name: id }] }, edit.patch_meaning { items: [{ type: document, name: id, semantic_patch: set objective.requirement.state ready }] }, and the meaning.query that finds the Document ready { ctx_id: candidate.context, ctx_mode: strict, filters: objective.name EQ id, objective.requirement.state EQ ready }.",
                 "inputs": {
                   "params": {
                     "candidate": {
+                      "type": "object"
+                    },
+                    "descriptor": {
                       "type": "object"
                     }
                   }
                 },
                 "outputs": {
                   "payload": {
-                    "descriptor": {
-                      "type": "object",
-                      "_comment": "A requirement_document with state pending and status open."
-                    },
-                    "substance": {
-                      "type": "object",
-                      "_comment": "A requirement_substance."
-                    },
-                    "candidate_hash": {
-                      "type": "string"
-                    },
                     "calls": {
-                      "type": "object",
-                      "_comment": "The exact reflexive calls of the Document, built once: { edit_create, read_document, edit_patch_meaning } (references <candidate.context>/<capacity>), create_items, document_items, publish_items, document_context and ready_filters (their params)."
+                      "type": "object"
                     }
                   }
                 },
                 "transformation_contract": {
-                  "morphing": "A valid candidate becomes the descriptor and substance of one Requirement Document."
-                },
-                "resolution": {
-                  ">sequence": {
-                    "items": [
-                      {
-                        "#canonical_associations": {
-                          "role": "Turn each element_ref into the engine identity ctx:<ctx_id>:<element_kind>:<name>, deduplicated and sorted.",
-                          "inputs": {
-                            "params": {
-                              "associations": {
-                                "type": "array"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "associated_element_id": {
-                                "type": "array"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "Structured references become canonical, indexable identities.",
-                            "invariants": [
-                              "The same function builds these identities in requirement.perceive and requirement.resolve, and the same as memory.memorize: emission, perception and resolution agree by construction."
-                            ]
-                          }
-                        }
-                      },
-                      {
-                        "#fingerprint": {
-                          "role": "Hash the canonical candidate (SHA-256 of its canonical JSON, associations sorted), with the canonicalisation of memory.memorize.",
-                          "inputs": {
-                            "params": {
-                              "candidate": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "candidate_hash": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A candidate becomes the fingerprint that recognises its repetition."
-                          }
-                        }
-                      },
-                      {
-                        "#descriptor": {
-                          "role": "Build the requirement_document descriptor: brique.file document/<id>.requirement, objective.name id, objective.description the evocation, objective.requirement { state pending, status open, associated_element_id, candidate_hash, meaning: semantic }; functional { content_kind json, source_kind local, mime_type application/json }.",
-                          "inputs": {
-                            "params": {
-                              "candidate": {
-                                "type": "object"
-                              },
-                              "associated_element_id": {
-                                "type": "array"
-                              },
-                              "candidate_hash": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "descriptor": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A candidate becomes a Requirement Document descriptor."
-                          }
-                        }
-                      },
-                      {
-                        "#substance": {
-                          "role": "Build the requirement_substance { evocation, description, requirement } from the candidate, unchanged.",
-                          "inputs": {
-                            "params": {
-                              "candidate": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "substance": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "The expressions and the need of a candidate become the content of the Requirement."
-                          }
-                        }
-                      },
-                      {
-                        "#calls": {
-                          "role": "Build the references of the reflexive Capacities of candidate.context and their exact params: edit.create { items: [{ type: document, name: id, content_json }] }, read.document { items: [{ name: id }] }, edit.patch_meaning { items: [{ type: document, name: id, semantic_patch: set objective.requirement.state ready }] }, and the meaning.query that finds the Document ready { ctx_id: candidate.context, ctx_mode: strict, filters: objective.name EQ id, objective.requirement.state EQ ready }.",
-                          "inputs": {
-                            "params": {
-                              "candidate": {
-                                "type": "object"
-                              },
-                              "descriptor": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "outputs": {
-                            "payload": {
-                              "calls": {
-                                "type": "object"
-                              }
-                            }
-                          },
-                          "transformation_contract": {
-                            "morphing": "A located candidate becomes the exact calls that materialise its Document."
-                          }
-                        }
-                      }
-                    ]
-                  }
+                  "morphing": "A located candidate becomes the exact calls that materialise its Document."
                 }
               }
             },
@@ -421,9 +157,9 @@
                     "items": [
                       {
                         "invoke": {
-                          "@capacity": "$compose.payload.calls.edit_create",
+                          "@capacity": "$calls.payload.calls.edit_create",
                           "with": {
-                            "items": "$compose.payload.calls.create_items"
+                            "items": "$calls.payload.calls.create_items"
                           },
                           "as": "created",
                           "to_type": "reflexive"
@@ -507,9 +243,9 @@
                     "items": [
                       {
                         "invoke": {
-                          "@capacity": "$compose.payload.calls.read_document",
+                          "@capacity": "$calls.payload.calls.read_document",
                           "with": {
-                            "items": "$compose.payload.calls.document_items"
+                            "items": "$calls.payload.calls.document_items"
                           },
                           "as": "target",
                           "to_type": "reflexive"
@@ -555,9 +291,9 @@
                     "items": [
                       {
                         "invoke": {
-                          "@capacity": "$compose.payload.calls.edit_patch_meaning",
+                          "@capacity": "$calls.payload.calls.edit_patch_meaning",
                           "with": {
-                            "items": "$compose.payload.calls.publish_items"
+                            "items": "$calls.payload.calls.publish_items"
                           },
                           "as": "patched",
                           "to_type": "reflexive"
@@ -567,9 +303,9 @@
                         "invoke": {
                           "@capacity": "/root/meaning.query",
                           "with": {
-                            "ctx_id": "$compose.payload.calls.document_context",
+                            "ctx_id": "$calls.payload.calls.document_context",
                             "ctx_mode": "strict",
-                            "filters": "$compose.payload.calls.ready_filters"
+                            "filters": "$calls.payload.calls.ready_filters"
                           },
                           "as": "indexed",
                           "to_type": "reflexive"

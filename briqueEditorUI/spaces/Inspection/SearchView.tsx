@@ -20,7 +20,9 @@ import { createCapabilityClient } from "../../Brique_Substrate/capability/index.
 import type { InspectionTarget, SemanticBrowseItem } from "./contracts.js";
 import { objectiveNameContainsPattern } from "./contracts.js";
 import { usePreview } from "../Overlay/PreviewContext.js";
+import { isModKey } from "../shared/platformKeys.js";
 import { useOpen } from "../Overlay/OpenContext.js";
+import { BROWSE_QUERY_LIMIT, mergeBrowseAnswers } from "./browseResults.js";
 
 const ROOT_CONTEXT = "/root";
 
@@ -36,7 +38,7 @@ function deriveSourcePath(elementType: string, name: string): string | undefined
 type SearchState =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "ready"; items: SemanticBrowseItem[] }
+  | { kind: "ready"; items: SemanticBrowseItem[]; notices?: string[] }
   | { kind: "error"; message: string };
 
 export type SearchViewProps = {
@@ -68,7 +70,7 @@ export function SearchView({ onTargetSelect, onActivateContext, text, onTextChan
     void capabilityClient.current.meaning
       .query(ROOT_CONTEXT, {
         filters: [{ path: "objective.name", op: "LIKE", value: objectiveNameContainsPattern(query) }],
-        limit: 200,
+        limit: BROWSE_QUERY_LIMIT,
         offset: 0,
       })
       .then(
@@ -78,9 +80,10 @@ export function SearchView({ onTargetSelect, onActivateContext, text, onTextChan
             onSearchStateChange({ kind: "error", message: r.error?.message ?? "Query failed." });
             return;
           }
-          const rows = (r.payload as { result?: unknown[] } | undefined)?.result ?? [];
-          const items = rows as SemanticBrowseItem[];
-          onSearchStateChange({ kind: "ready", items });
+          const { items, notices } = mergeBrowseAnswers([
+            { kind: "name search", ok: true, rows: r.payload?.result ?? [], truncated: r.payload?.truncated },
+          ]);
+          onSearchStateChange({ kind: "ready", items, notices });
         },
         (err: unknown) => {
           if (seq !== querySeq.current) return;
@@ -119,6 +122,9 @@ export function SearchView({ onTargetSelect, onActivateContext, text, onTextChan
       {searchState.kind === "error" && (
         <p style={{ ...styles.status, ...styles.statusError }}>{searchState.message}</p>
       )}
+      {searchState.kind === "ready" && (searchState.notices?.length ?? 0) > 0 && (
+        <p role="status" style={{ ...styles.status, ...styles.statusWarning }}>{searchState.notices?.join(" · ")}</p>
+      )}
       {searchState.kind === "ready" && searchState.items.length === 0 && (
         <p style={styles.status}>No results.</p>
       )}
@@ -144,7 +150,7 @@ function SearchItem({
   onActivateContext: (contextPath: string) => void;
   onOpenInNewTab?: (target: InspectionTarget) => void;
 }) {
-  const { requestPreview } = usePreview();
+  const { requestPreview, dismissPreview } = usePreview();
   const { requestOpen } = useOpen();
   const ctxId = (item.ctx_id ?? "") || ROOT_CONTEXT;
   const elementName = item.element_type === "context" ? ctxId : item.name;
@@ -161,7 +167,7 @@ function SearchItem({
         style={styles.itemButton}
         type="button"
         onClick={(e) => {
-          if (e.metaKey) { onActivateContext(ctxId); return; }
+          if (isModKey(e)) { dismissPreview(); onActivateContext(ctxId); return; }
           if (e.shiftKey && (target.elementKind === "document" || target.elementKind === "matter")) requestOpen({ elementKind: target.elementKind, elementName: target.elementName, context: target.context });
           else onSelect(target);
         }}
@@ -212,6 +218,10 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 11,
     fontStyle: "italic",
     lineHeight: 1.6,
+  },
+  statusWarning: {
+    color: "var(--syn-feedback-warning)",
+    fontStyle: "normal",
   },
   statusError: {
     color: "var(--syn-feedback-error)",

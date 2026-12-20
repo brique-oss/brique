@@ -36,7 +36,9 @@ def owner_of(run_id) -> str:
 async def is_alive(port, continuity_id: str, run_id) -> bool:
     """Is the run alive? Known here, or asked to the wrapper that holds it when that is another one (the capacities of /root/agentic may
     run in agentic_core_python and agentic_core_rust: each knows only its own runs). A wrapper that cannot be asked now (busy, a timeout)
-    may still hold it: the run is taken as alive, never stolen; one that answers that it does not know the run holds no such run."""
+    may still hold it: the run is taken as alive, never stolen; one that answers that it does not know the run holds no such run.
+    A run is dead only on a positive answer (review X3-13): `live` false, or `not_found` (no wrapper of that name serves the
+    question). Any other refusal (a policy, `internal`, `unavailable`) says nothing about the run, which stays alive."""
     if is_live(continuity_id, run_id):
         return True
     owner, here = owner_of(run_id), str(getattr(port, "wrapper_name", "") or "")
@@ -45,12 +47,12 @@ async def is_alive(port, continuity_id: str, run_id) -> bool:
     from .errors import AgenticError, BusyError
     from .ids import CONTEXT
     try:
-        answer = await port.call_capacity(f"{CONTEXT}/liveness.{owner}", {"continuity_id": continuity_id, "run_id": run_id})
+        answer = await port.call_capacity(f"{CONTEXT}/runtime/liveness.{owner}", {"continuity_id": continuity_id, "run_id": run_id})
     except (BusyError, asyncio.TimeoutError):
         return True
-    except AgenticError:
-        return False
-    return answer.get("live") is True
+    except AgenticError as error:
+        return error.code != "not_found"
+    return answer.get("live") is not False
 
 
 def notify(continuity_id: str) -> None:

@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +12,9 @@ import { pathToFileURL } from "node:url";
 
 import type { SparkProjectionPlan } from "../core/types.js";
 import {
+  ABANDONED_PUBLICATION_STAGE_AGE_MS,
   publishSparkWeb,
+  removeAbandonedPublicationStages,
   SparkBootstrapFormat,
   SparkPublicationFormat,
   SparkUICatalogFormat,
@@ -186,3 +188,21 @@ async function publicationFiles(directory: string): Promise<string[]> {
   await walk(directory);
   return result.sort();
 }
+
+test("an abandoned publication stage is removed and a recent one is kept", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "spark-stage-cleanup-"));
+  try {
+    const old = path.join(parent, ".spark-publication-stage-old");
+    const recent = path.join(parent, ".spark-publication-stage-recent");
+    const unrelated = path.join(parent, "publication-old");
+    for (const directory of [old, recent, unrelated]) await mkdir(directory);
+    const past = new Date(Date.now() - ABANDONED_PUBLICATION_STAGE_AGE_MS - 60_000);
+    await utimes(old, past, past);
+    await utimes(unrelated, past, past);
+    const removed = await removeAbandonedPublicationStages(parent);
+    assert.deepEqual(removed, [old]);
+    assert.deepEqual((await readdir(parent)).sort(), [".spark-publication-stage-recent", "publication-old"]);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});

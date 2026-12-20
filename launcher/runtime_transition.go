@@ -222,11 +222,23 @@ func CompleteRuntimeTransition(directory string) error {
 		!reflect.DeepEqual(installed.Prepared.Manifest, selected.Manifest) {
 		return errors.New("selected runtime has not been installed by the launcher")
 	}
+	if err := rememberPreviousImage(store, *transition); err != nil {
+		return err
+	}
 	if err := os.Remove(filepath.Join(store, runtimeTransitionFile)); err != nil {
 		return err
 	}
 	filesystem.SyncDir(store)
 	return nil
+}
+
+// rememberPreviousImage records the image a completed switch left: retention keeps it for a return. A return to
+// the previous image keeps the record of the one before.
+func rememberPreviousImage(store string, transition RuntimeTransition) error {
+	if transition.Selected != "candidate" || transition.Previous.Image == "" {
+		return nil
+	}
+	return protectedfile.WriteProtectedFile(store, previousImageFile, []byte(transition.Previous.Image+"\n"), 0o600)
 }
 
 func lockTransitionState(store string, manifest deployment.Manifest) (func(), error) {

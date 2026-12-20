@@ -37,14 +37,15 @@ var (
 
 type deployRequest struct {
 	deploymentTarget
-	Platform    string           `json:"platform"`
-	Alias       string           `json:"alias"`
-	Image       string           `json:"image"`
-	Build       *deploymentBuild `json:"build,omitempty"`
-	PauseSource bool             `json:"pause_source,omitempty"`
-	WebOrigin   string           `json:"web_origin,omitempty"`
-	BindIP      string           `json:"bind_ip,omitempty"`
-	ProxyImage  string           `json:"proxy_image,omitempty"`
+	Platform    string `json:"platform"`
+	Alias       string `json:"alias"`
+	PauseSource bool   `json:"pause_source,omitempty"`
+	WebOrigin   string `json:"web_origin,omitempty"`
+	BindIP      string `json:"bind_ip,omitempty"`
+	ProxyImage  string `json:"proxy_image,omitempty"`
+	// Image is the image built on the destination or here from the deploy/ definition. The web API builds no other
+	// image: an image made by hand is installed from the command line (review F-18).
+	Image string `json:"-"`
 	// BuildOn is where an automatic image is built: "destination" or "local"; empty takes the deploy/ default.
 	BuildOn string `json:"build_on,omitempty"`
 	// gitURL is the origin of the local instance repository, when the deployment is versioned with Git; GitImage is
@@ -85,16 +86,10 @@ func (ui *WebUI) deploymentJob(r *http.Request) (any, int, error) {
 	if request.Platform != "linux/amd64" && request.Platform != "linux/arm64" {
 		return nil, http.StatusBadRequest, errors.New("check the destination first")
 	}
-	// Neither an image nor build inputs: the automatic image, built on the destination from the deploy/ definition.
-	if request.Build == nil && request.Image != "" {
-		if err := validateImageReference(request.Image); err != nil {
-			return nil, http.StatusBadRequest, err
-		}
-	} else if request.Build != nil && request.Image != "" {
-		return nil, http.StatusBadRequest, errors.New("choose either an installed image reference or image build inputs")
+	lock, busy := ui.tryEngineLock(alias)
+	if busy != nil {
+		return nil, http.StatusLocked, busy
 	}
-	lock := ui.engineLock(alias)
-	lock.Lock()
 	defer lock.Unlock()
 	instance, err := ui.options.Store.Get(alias)
 	if err != nil {
@@ -104,7 +99,7 @@ func (ui *WebUI) deploymentJob(r *http.Request) (any, int, error) {
 		return nil, http.StatusConflict, errors.New("select an editable local instance")
 	}
 	// The web server image of an automatic deployment comes from the deploy/ definition, like every other image.
-	if request.WebOrigin != "" && request.ProxyImage == "" && request.Build == nil && request.Image == "" {
+	if request.WebOrigin != "" && request.ProxyImage == "" {
 		if definition, err := deploymentDefinition(instance); err == nil {
 			if images, err := readDeploymentImages(definition); err == nil {
 				request.ProxyImage = images.Images["web_proxy"]
@@ -115,12 +110,14 @@ func (ui *WebUI) deploymentJob(r *http.Request) (any, int, error) {
 		return nil, http.StatusBadRequest, err
 	}
 	// A local instance that is a Git repository with an origin is deployed on a branch of its own.
-	request.gitURL = instanceGitRemote(r.Context(), filepath.Dir(instance.RootPath))
+	if request.gitURL, err = deploymentGitOrigin(r.Context(), filepath.Dir(instance.RootPath)); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	ui.deploymentMu.Lock()
 	defer ui.deploymentMu.Unlock()
 	for _, current := range ui.deployments {
 		if current.Running {
-			return nil, http.StatusConflict, errors.New("a deployment is already running")
+			return nil, http.StatusConflict, inProgress("a deployment is already running")
 		}
 	}
 	job := deployJob{Target: &request.deploymentTarget, Step: "Checking destination", Running: true}
@@ -196,6 +193,15 @@ mv --no-clobber --no-target-directory -- "$stage" "$dir"
 test ! -e "$stage"
 `
 
+// undoInstallation moves an installed deployment back to its stage, before it was registered or started.
+const undoInstallation = `set -eu
+dir=$1
+stage=$2
+test -d "$dir" && test ! -L "$dir"
+test ! -e "$stage" && test ! -L "$stage"
+mv --no-clobber --no-target-directory -- "$dir" "$stage"
+`
+
 func (ui *WebUI) runInstallDeployment(ctx context.Context, instance Instance, request deployRequest, step func(string), registered func(*remoteDeployment)) error {
 	if err := verifyRegisteredObjects(instance); err != nil {
 		return err
@@ -227,21 +233,6 @@ func (ui *WebUI) runInstallDeployment(ctx context.Context, instance Instance, re
 	}
 	defer os.RemoveAll(work)
 
-	automatic := request.Build == nil && request.Image == ""
-	if request.Build != nil {
-		step("Building the Linux image")
-		if request.Image, err = request.Build.image(ctx, instance, request.Platform, work); err != nil {
-			return err
-		}
-	}
-	var runtimeInfo RuntimeManifest
-	var wrapperDigest string
-	if !automatic {
-		step("Checking the image on the SSH host")
-		if runtimeInfo, wrapperDigest, err = remoteImage(ctx, request); err != nil {
-			return err
-		}
-	}
 	step("Taking a consistent copy of the local instance")
 	archive, err := ui.snapshotDeployment(instance, request, work)
 	if err != nil {
@@ -258,17 +249,16 @@ func (ui *WebUI) runInstallDeployment(ctx context.Context, instance Instance, re
 			return err
 		}
 	}
-	if automatic {
-		if request.Image, err = buildAutomaticImage(ctx, target, stage, instance, request, archive, step); err != nil {
-			return err
-		}
-		if _, err := sshScript(ctx, target, bytes.NewReader(deploymentAdminScript(request)), `set -eu; umask 077; cat > "$2/admin.new"; chmod 700 "$2/admin.new"; mv -f -- "$2/admin.new" "$2/admin"`, stage); err != nil {
-			return fmt.Errorf("record the built image: %w", err)
-		}
-		step("Checking the image on the SSH host")
-		if runtimeInfo, wrapperDigest, err = remoteImage(ctx, request); err != nil {
-			return err
-		}
+	if request.Image, err = buildAutomaticImage(ctx, target, stage, instance, request, archive, step); err != nil {
+		return err
+	}
+	if _, err := sshScript(ctx, target, bytes.NewReader(deploymentAdminScript(request)), `set -eu; umask 077; cat > "$2/admin.new"; chmod 700 "$2/admin.new"; mv -f -- "$2/admin.new" "$2/admin"`, stage); err != nil {
+		return fmt.Errorf("record the built image: %w", err)
+	}
+	step("Checking the image on the SSH host")
+	runtimeInfo, wrapperDigest, err := remoteImage(ctx, request)
+	if err != nil {
+		return err
 	}
 	step("Checking the prepared Wrappers")
 	if _, err := sshScript(ctx, target, nil, preflightInstallation, stage, request.Image); err != nil {
@@ -303,36 +293,51 @@ func (ui *WebUI) runInstallDeployment(ctx context.Context, instance Instance, re
 	if err != nil {
 		return err
 	}
+	// What can fail is done in the stage, before the deployment is in place (review F-10): the maintenance launcher,
+	// without which backups and switches cannot run, and the Git administration image.
+	staged := target
+	staged.Directory = stage
+	runtimeDirectory, err := deploymentRuntime(request.Platform)
+	if err != nil {
+		return fmt.Errorf("the maintenance launcher for %s: %w", request.Platform, err)
+	}
+	step("Installing the maintenance launcher on the server")
+	if err := installHostLauncher(ctx, staged, runtimeDirectory); err != nil {
+		return err
+	}
+	if request.gitURL != "" {
+		step("Building the Git administration image")
+		if request.GitImage, err = installDeploymentGitImage(ctx, staged, instance, request.Alias); err != nil {
+			return err
+		}
+		if _, err := sshScript(ctx, staged, bytes.NewReader(deploymentAdminScript(request)), `set -eu; umask 077; cat > "$1/admin.new"; chmod 700 "$1/admin.new"; mv -f -- "$1/admin.new" "$1/admin"`); err != nil {
+			return fmt.Errorf("record the Git image: %w", err)
+		}
+	}
 	if _, err := sshScript(ctx, target, bytes.NewReader(append(content, '\n')), finishInstallation, stage); err != nil {
 		return fmt.Errorf("install the prepared deployment: %w", err)
+	}
+	// BriqueSec checks that the deployment is at the paths of its deployment.json, so the certificate of outerCtx is
+	// made in place. When it fails, the deployment goes back to the stage, which is removed: nothing stays installed
+	// or registered, and the deployment can be made again.
+	step("Preparing the HTTPS interface that sends to other instances")
+	if err := request.installOuterInterface(ctx); err != nil {
+		if _, undo := sshScript(context.WithoutCancel(ctx), target, nil, undoInstallation, stage); undo != nil {
+			return fmt.Errorf("%w; the deployment stays at %s on %s: remove it before deploying again", err, target.Directory, target.Host)
+		}
+		return err
 	}
 	entry, err := ui.options.Store.rememberRemote(target, manifest, true, instance.Alias)
 	if err != nil {
 		return fmt.Errorf("installed on %s at %s; register it from Remote: %w", target.Host, target.Directory, err)
 	}
 	registered(&entry)
-	if runtimeDirectory, err := deploymentRuntime(request.Platform); err == nil {
-		step("Installing the maintenance launcher on the server")
-		if err := installHostLauncher(ctx, target, runtimeDirectory); err != nil {
-			return err
-		}
-	}
-	if request.gitURL != "" {
-		step("Building the Git administration image")
-		if request.GitImage, err = installDeploymentGitImage(ctx, target, instance, request.Alias); err != nil {
-			return err
-		}
-		if _, err := sshScript(ctx, target, bytes.NewReader(deploymentAdminScript(request)), `set -eu; umask 077; cat > "$1/admin.new"; chmod 700 "$1/admin.new"; mv -f -- "$1/admin.new" "$1/admin"`); err != nil {
-			return fmt.Errorf("record the Git image: %w", err)
-		}
-	}
-	step("Preparing the HTTPS interface that sends to other instances")
-	if err := request.installOuterInterface(ctx); err != nil {
-		return err
-	}
+	// The first start is the one step left after the registration: Start in Remote does it again.
 	step("Starting the remote instance")
-	_, err = entry.admin(ctx, nil, "start")
-	return err
+	if _, err := entry.admin(ctx, nil, "start"); err != nil {
+		return fmt.Errorf("installed and registered, but the first start failed; Start in Remote tries again: %w", err)
+	}
+	return nil
 }
 
 func remoteImage(ctx context.Context, request deployRequest) (RuntimeManifest, string, error) {
@@ -490,7 +495,7 @@ func writeDeploymentArchive(writer *tar.Writer, instance Instance, request deplo
 func deploymentAdminScript(request deployRequest) []byte {
 	script := "#!/bin/sh\nset -eu\ncd -- \"$(dirname -- \"$0\")\"\n" +
 		"export BRIQUE_DEPLOY_DIR=\"${BRIQUE_DEPLOY_DIR:-$(pwd -P)}\"\n" +
-		"export BRIQUE_PROJECT=" + shellArgument(request.Alias+"-"+deployment.Digest([]byte(request.Directory))[7:15]) + "\n" +
+		"export BRIQUE_PROJECT=" + shellArgument(deploymentProject(request.Alias, request.Directory)) + "\n" +
 		"export BRIQUE_IMAGE=" + shellArgument(request.Image) + "\n"
 	if request.WebOrigin != "" {
 		script += "export BRIQUE_PUBLICATION_DIR=\"$BRIQUE_DEPLOY_DIR/publication\"\n"
@@ -500,8 +505,12 @@ func deploymentAdminScript(request deployRequest) []byte {
 	if request.GitImage != "" {
 		script += "export BRIQUE_GIT_IMAGE=" + shellArgument(request.GitImage) + "\n"
 	}
-	// The native launcher ./admin uses for backups and runtime switches, installed with the deployment.
-	script += "if [ -x \"$BRIQUE_DEPLOY_DIR/host/brique-launcher\" ]; then export BRIQUE_HOST_LAUNCHER=\"${BRIQUE_HOST_LAUNCHER:-$BRIQUE_DEPLOY_DIR/host/brique-launcher}\"; fi\n"
+	// The native launcher ./admin uses for backups and runtime switches, installed with the deployment: that of the
+	// deployment worked on, else that of the deployment holding this ./admin (a restore names a directory that does
+	// not exist yet).
+	script += "for launcher in \"$BRIQUE_DEPLOY_DIR/host/brique-launcher\" \"$(pwd -P)/host/brique-launcher\"; do\n" +
+		"  if [ -x \"$launcher\" ]; then export BRIQUE_HOST_LAUNCHER=\"${BRIQUE_HOST_LAUNCHER:-$launcher}\"; break; fi\n" +
+		"done\n"
 	script += "exec ./deploy/brique-admin \"$@\"\n"
 	return []byte(script)
 }

@@ -12,7 +12,8 @@ package gateway
 // every attempt left non-terminal by a crash is reconciled before any new work: reserved becomes
 // failed_before_transmission (nothing was sent: transmitting is always written first), transmitting
 // becomes outcome_unknown (the request may have left). The journal is rewritten compactly at open,
-// keeping the last state of each attempt; terminal attempts older than the retention are dropped.
+// and again while it runs once it has doubled, keeping the last state of each attempt; terminal
+// attempts older than the retention, or beyond the latest maxTerminalAttempts, are dropped.
 
 import (
 	"bufio"
@@ -24,6 +25,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -41,9 +43,16 @@ const (
 	journalDir                = "journal"
 	defaultJournalRetention   = 30 * 24 * time.Hour
 	maxJournalLineBytes       = 8 << 20
-	reasonRestart             = "restart"
-	reasonInternal            = "internal"
+	// The journal is compacted while it runs once it has grown past twice its compacted size plus
+	// compactSlackBytes, so the file and the memory stay bounded between restarts.
+	compactSlackBytes = 1 << 20
+	reasonRestart     = "restart"
+	reasonInternal    = "internal"
 )
+
+// maxTerminalAttempts bounds the terminal attempts kept (in memory and in the file): past it, by a
+// tenth, the oldest are forgotten, as they would be at the end of the retention (K-07).
+var maxTerminalAttempts = 10_000
 
 func terminal(state string) bool {
 	switch state {
@@ -74,7 +83,11 @@ type Attempt struct {
 }
 
 type journal struct {
-	dir string
+	dir       string
+	retention time.Duration
+	now       func() time.Time
+	// compactedSize is the size of the file after the last compaction.
+	compactedSize int64
 
 	mu       sync.Mutex
 	file     *os.File
@@ -83,7 +96,8 @@ type journal struct {
 }
 
 // openJournal reads, reconciles and compacts the journal of a private store.
-func openJournal(storeDir string, retention time.Duration, now time.Time) (*journal, error) {
+func openJournal(storeDir string, retention time.Duration, clock func() time.Time) (*journal, error) {
+	now := clock()
 	dir := filepath.Join(storeDir, journalDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("journal: %w", err)
@@ -100,10 +114,8 @@ func openJournal(storeDir string, retention time.Duration, now time.Time) (*jour
 		case stateTransmitting:
 			a.State, a.Reason, a.Transmission, a.At = stateOutcomeUnknown, reasonRestart, transmissionPossible, now
 		}
-		if terminal(a.State) && retention > 0 && now.Sub(a.At) > retention {
-			delete(attempts, a.CallID)
-		}
 	}
+	pruneAttempts(attempts, retention, now)
 	if err := rewriteJournal(dir, path, attempts); err != nil {
 		return nil, err
 	}
@@ -111,7 +123,59 @@ func openJournal(storeDir string, retention time.Duration, now time.Time) (*jour
 	if err != nil {
 		return nil, fmt.Errorf("journal: %w", err)
 	}
-	return &journal{dir: dir, file: file, attempts: attempts, done: map[string]chan struct{}{}}, nil
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("journal: %w", err)
+	}
+	return &journal{dir: dir, retention: retention, now: clock, compactedSize: info.Size(),
+		file: file, attempts: attempts, done: map[string]chan struct{}{}}, nil
+}
+
+// pruneAttempts drops the terminal attempts past the retention, then the oldest terminal ones past
+// maxTerminalAttempts. An attempt still in progress is never dropped: its call_id stays reserved.
+func pruneAttempts(attempts map[string]*Attempt, retention time.Duration, now time.Time) {
+	var kept []*Attempt
+	for id, a := range attempts {
+		if !terminal(a.State) {
+			continue
+		}
+		if retention > 0 && now.Sub(a.At) > retention {
+			delete(attempts, id)
+			continue
+		}
+		kept = append(kept, a)
+	}
+	if excess := len(kept) - maxTerminalAttempts; excess > 0 {
+		sort.Slice(kept, func(i, k int) bool { return kept[i].At.Before(kept[k].At) })
+		for _, a := range kept[:excess] {
+			delete(attempts, a.CallID)
+		}
+	}
+}
+
+// compactIfGrown rewrites the journal from memory once it has grown enough, pruning as at open.
+// A failure leaves the current file in use: compaction is retried at the next write.
+func (j *journal) compactIfGrown(size int64) {
+	if size < 2*j.compactedSize+compactSlackBytes && len(j.attempts) <= maxTerminalAttempts+maxTerminalAttempts/10 {
+		return
+	}
+	pruneAttempts(j.attempts, j.retention, j.now())
+	path := filepath.Join(j.dir, journalFile)
+	if err := rewriteJournal(j.dir, path, j.attempts); err != nil {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return
+	}
+	_ = j.file.Close()
+	j.file, j.compactedSize = file, info.Size()
 }
 
 // readJournal returns the last state of every attempt; it stops at the first incomplete or unreadable line.
@@ -207,6 +271,7 @@ func (j *journal) write(a Attempt) error {
 			delete(j.done, a.CallID)
 		}
 	}
+	j.compactIfGrown(info.Size() + int64(len(line)) + 1)
 	return nil
 }
 

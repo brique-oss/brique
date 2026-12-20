@@ -14,7 +14,7 @@ use brique_wrapper::{json, Map, Value};
 use crate::mailbox_read::obj;
 use crate::substrate::errors::{invalid, Res};
 use crate::substrate::port::Port;
-use crate::substrate::{memory, py, requirement, settings};
+use crate::substrate::{memory, py, requirement};
 
 pub const CAP: &str = "requirement.perceive";
 const DEFAULT_LIMIT: i64 = 10;
@@ -137,14 +137,19 @@ fn key_of(r: &Value) -> Key {
     (py::str_of(r.get("ctx_id").unwrap_or(&Value::Null)), py::str_of(r.get("name").unwrap_or(&Value::Null)))
 }
 
+// <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+// <brique:capacity name="requirement.perceive">
+// <brique:section id="#root">
 pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     // --- #situation --------------------------------------------------------------------------------------------------
+    // <brique:section id="#situation">
     let s = situation(params)?;
     let element_ids: Vec<String> = s.elements.iter().map(memory::element_id).collect();
     let situated_search = !s.contexts.is_empty() || !s.elements.is_empty();
     let mut unavailable: Vec<Value> = Vec::new();
     let mut cut = false;
-    let scan = settings::tuned_int("requirement_perceive.SCAN", SCAN);
+    let scan = SCAN;
     let published = vec![
         json!({"path": "objective.requirement.state", "op": "EQ", "value": requirement::READY}),
         json!({"path": STATUS, "op": "EQ", "value": s.statuses, "match": "any"}),
@@ -169,16 +174,20 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             other => other,
         }
     };
+    // <brique:section id="#search">
+    // <brique:section id="#situated">
     let mut situated: HashSet<Key> = HashSet::new();
     for c in &s.contexts {
         let rows = guarded("context", json!(c), query(c, &s.mode, vec![]), &mut unavailable)?;
         situated.extend(rows.iter().map(key_of));
     }
+    // <brique:section id="#associative">
     let mut associated: HashSet<Key> = HashSet::new();
     if !element_ids.is_empty() {
         let search = query("/root", "subtree", vec![json!({"path": ASSOCIATED, "op": "EQ", "value": element_ids, "match": "any"})]);
         associated.extend(guarded("element", json!(element_ids), search, &mut unavailable)?.iter().map(key_of));
     }
+    // <brique:section id="#semantic">
     let mut semantic: HashSet<Key> = HashSet::new();
     if !s.filters.is_empty() {
         let upper: Vec<Value> = s
@@ -192,11 +201,14 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
             .collect();
         semantic.extend(guarded("semantic", json!(s.filters), query("/root", "subtree", upper), &mut unavailable)?.iter().map(key_of));
     }
+    // <brique:section id="#world">
     let mut browsed: HashSet<Key> = HashSet::new();
     if s.world && !situated_search && s.filters.is_empty() {
         browsed.extend(guarded("world", json!(WORLD), query("/root", "subtree", vec![]), &mut unavailable)?.iter().map(key_of));
     }
     // --- #aggregate: #merge, #exclude, #select ---------------------------------------------------------------------------
+    // <brique:section id="#aggregate">
+    // <brique:section id="#merge">
     let mut matches: HashSet<Key> = if situated_search {
         let mut union: HashSet<Key> = situated.union(&associated).cloned().collect();
         if !s.filters.is_empty() {
@@ -208,13 +220,16 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     } else {
         browsed.clone()
     };
+    // <brique:section id="#exclude">
     matches.retain(|m| !s.excluded.contains(&memory::element_id(&memory::ref_of(&m.0, &m.1, "document"))));
+    // <brique:section id="#select">
     let group = |m: &Key| if associated.contains(m) { 0 } else if situated.contains(m) { 1 } else { 2 };
     let mut ordered: Vec<Key> = matches.into_iter().collect();
     ordered.sort_by(|a, b| (group(a), &a.0, &a.1).cmp(&(group(b), &b.0, &b.1)));
     let mut truncated = ordered.len() as i64 > s.limit || cut;
     let selected: Vec<Key> = ordered.into_iter().take(s.limit as usize).collect();
     // #reasons: which encountered elements each selected Requirement is associated with: its own descriptor says it
+    // <brique:section id="#reasons">
     let mut holds: HashMap<Key, Vec<Value>> = HashMap::new();
     let contexts: BTreeSet<String> = selected.iter().filter(|m| associated.contains(*m)).map(|m| m.0.clone()).collect();
     for ctx_id in contexts {
@@ -232,6 +247,7 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
         }
     }
     // --- #evoke: the evocations and current statuses through requirement.read, within the size bound -----------------------
+    // <brique:section id="#evoke">
     let mut requirements: Vec<Value> = Vec::new();
     if !selected.is_empty() {
         let refs: Vec<Value> = selected.iter().map(|m| memory::ref_of(&m.0, &m.1, "document")).collect();
@@ -260,3 +276,4 @@ pub fn run(port: &dyn Port, params: &Value) -> Res<Map<String, Value>> {
     }
     Ok(obj(json!({"requirements": requirements, "truncated": truncated, "unavailable": unavailable})))
 }
+// </brique:capacity>

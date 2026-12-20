@@ -37,6 +37,7 @@ func main() {
 	withOAuth := flag.Bool("oauth", false, "protect /mcp with OAuth and serve the authorization server on the same origin")
 	tokenLife := flag.Duration("token-life", time.Hour, "lifetime of the access tokens the authorization server issues")
 	bearerFile := flag.String("bearer-file", "", "protect /mcp with the static bearer token held in this file (the auth mode static of the registry)")
+	manyTools := flag.Int("many-tools", 0, "add this many synthetic read tools to exercise catalog bounds")
 	flag.Parse()
 	if host, _, err := net.SplitHostPort(*addr); err != nil || !net.ParseIP(host).IsLoopback() {
 		log.Fatalf("testserver listens on a loopback address only, not %q", *addr)
@@ -54,6 +55,26 @@ func main() {
 		func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "42, 7"}}}, none{}, nil
 		})
+	mcp.AddTool(server, &mcp.Tool{Name: "large_text", Description: "Return a deliberately large text result."},
+		func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("bounded ", 512)}}}, none{}, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "slow", Description: "Wait long enough to exercise a gateway deadline."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.CallToolResult, none, error) {
+			select {
+			case <-time.After(2 * time.Second):
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "late"}}}, none{}, nil
+			case <-ctx.Done():
+				return nil, none{}, ctx.Err()
+			}
+		})
+	for index := 0; index < *manyTools; index++ {
+		name := fmt.Sprintf("synthetic_%03d", index)
+		mcp.AddTool(server, &mcp.Tool{Name: name, Description: "Synthetic bounded-catalog tool " + name + "."},
+			func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "synthetic"}}}, none{}, nil
+			})
+	}
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	mux := http.NewServeMux()
 	if *withOAuth {

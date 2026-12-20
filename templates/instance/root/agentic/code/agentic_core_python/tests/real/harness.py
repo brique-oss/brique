@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..integration.driver import AGENTIC, TEST, Driver, DriverError
 
 REAL = os.environ.get("BRIQUE_REAL_LLM") == "1"
-SKIP_REASON = "real-LLM tests spend tokens: set BRIQUE_REAL_LLM=1 (the engine, the agentic and test contexts must be running)"
+SKIP_REASON = "real-LLM tests spend tokens: set BRIQUE_REAL_LLM=1 (the engine, Agentic and Atelier must be running)"
 REAL_CALL_SHARDS = ["real_calls"] + [f"real_calls_{i}" for i in range(1, 8)]
 PILOT_ID = "real_pilot"
 PILOT_REF = {"context": TEST, "matter_id": PILOT_ID}
@@ -34,7 +34,7 @@ class RealDriver(Driver):
 
     async def create(self, cid: str, *, intention: Any = "Assist the customer of the online shop.", parent: Optional[str] = None,
                      pilot_ref: Optional[Dict[str, Any]] = None) -> None:
-        await self.call(AGENTIC, "continuity.create", "user", {"continuity_id": cid, "pilot_ref": pilot_ref or PILOT_REF, "initial_intention": intention})
+        await self.call(f"{AGENTIC}/continuity", "continuity.create", "user", {"continuity_id": cid, "pilot_ref": pilot_ref or PILOT_REF, "initial_intention": intention})
         self.created.append(cid)
 
     async def real_calls(self) -> List[Dict[str, Any]]:

@@ -54,10 +54,6 @@ type websocketRouteRegistry interface {
 	UnregisterWebSocketRoute(path string, owner shared.ContextAddr)
 }
 
-func NewWebSocketRuntime(cfg InterfaceCfg) (*InterfaceRuntime, error) {
-	return NewWebSocketRuntimeWithFrame(nil, cfg)
-}
-
 func NewWebSocketRuntimeWithFrame(frame *junction.ContextRegistry, cfg InterfaceCfg) (*InterfaceRuntime, error) {
 	rt := &InterfaceRuntime{
 		Name:   cfg.Name,
@@ -181,7 +177,9 @@ func (w *wsInterface) onWrapperDisconnect(connection junction.WrapperConnection)
 			Definitive: true,
 			Err:        errors.New("wrapper connection lost before the response"),
 			Reason:     circulation.ValueReasonConnectionLost,
-			Request:    lost.external,
+			// Written to the wrapper before its connection dropped: it may have run.
+			Outcome: circulation.ValueOutcomeUnknown,
+			Request: lost.external,
 		})
 	}
 }

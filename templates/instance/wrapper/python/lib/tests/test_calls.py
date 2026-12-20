@@ -423,36 +423,14 @@ class ReturnEmissionTests(CallTestCase):
             payload = {"data": {"k": [1, 2]}}
             out = await self.run_capacity(rt, {"context": "/root/demo", "cap": "cap.outer"}, payload)
             self.assertIs(out, payload)
-            self.assertFalse(rt.transit.emit_returns)
 
-    async def test_a_local_caller_receives_objects(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            rt = build(tmp)
-            rt.transit.emit_returns = True
-
-            async def outer(params):
-                return {}
-
-            rt.registry.bind("", "cap.outer", outer)
-            data = {"k": [1, 2]}
-            out = await self.run_capacity(
-                rt, {"context": "/root/demo", "cap": "cap.outer"}, {"data": data, "count": 2, "ok": True}
-            )
-            self.assertEqual(reference_kind(out["data"]), "object")
-            self.assertEqual((out["count"], out["ok"]), (2, True))
-            self.assertIs(rt.transit.resolve(out["data"]), data)
-
-    async def test_a_dsl_or_remote_caller_receives_values_or_files(self) -> None:
+    async def test_a_large_return_stays_plain_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rt = build(tmp, limit=64)
-            rt.transit.emit_returns = True
             big = {"data": "x" * 500}
-            out = await self.run_capacity(
-                rt, {"context": "/root/demo/child", "cap": "plan.dsl"}, {"small": {"a": 1}, "big": big}
-            )
-            self.assertEqual(out["small"], {"a": 1})
-            self.assertEqual(reference_kind(out["big"]), "file")
-            self.assertEqual(rt.transit.resolve(out["big"]), big)
+            out = await self.run_capacity(rt, {"context": "/root/demo/child", "cap": "plan.dsl"}, {"big": big})
+            self.assertEqual(out, {"big": big})
+            self.assertIsNone(reference_kind(out["big"]))
 
 
 class RouterErrorTests(unittest.IsolatedAsyncioTestCase):

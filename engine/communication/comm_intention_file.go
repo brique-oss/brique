@@ -102,10 +102,6 @@ func (l *CommLoop) runIntentionFileAction(action intentionFileAction) {
 	case intentionImport:
 		reason = l.importIntentionFile(action.request)
 	}
-	if reason != "" {
-		l.sendToTrace(circulation.Message{Kind: circulation.ValueKindIntention, Intention: action.request},
-			circulation.ValueTraceCommReject, reason, "intention file action refused")
-	}
 	l.intentionFileFeedback(action.request, reason, envelope)
 }
 
@@ -138,6 +134,10 @@ func (l *CommLoop) exportIntentionFile(action intentionFileAction) ([]byte, stri
 	})
 	if err != nil {
 		return nil, "invalid_file_intention"
+	}
+	// Too large to be signed is a size refusal, not a signing failure.
+	if len(payload) > wire.MaxPayloadBytes {
+		return nil, circulation.ValueReasonPayloadTooLarge
 	}
 	var recipient *wire.Recipient
 	if runtime.Trust().Active().PeerRequiresSeal(peerID) {
@@ -213,10 +213,15 @@ func marshalFileObject(value any) ([]byte, error) {
 	return json.Marshal(value)
 }
 
+// intentionFileFeedback ends every file action that passed the local UI and
+// await_response checks: one intention.file.result to the calling UI block, and
+// for a refusal one CommReject trace with the same reason, whatever step refused.
 func (l *CommLoop) intentionFileFeedback(request circulation.Intention, reason string, envelope []byte) {
 	params := map[string]any{"action": request.To.Cap, "ok": reason == ""}
 	if reason != "" {
 		params["reason"] = reason
+		l.sendToTrace(circulation.Message{Kind: circulation.ValueKindIntention, Intention: request},
+			circulation.ValueTraceCommReject, reason, "intention file action refused")
 	}
 	if len(envelope) > 0 {
 		params["envelope"] = json.RawMessage(envelope)

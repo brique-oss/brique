@@ -14,9 +14,10 @@ use serde_json::{json, Map, Value};
 use crate::busy::{busy_attempts, random_pause};
 use crate::correlator::await_final;
 use crate::scheduler::Lease;
+use crate::transit::{is_transit_ref, matter_entries, CallScope, TransitValue};
 use crate::{
-    Address, CallError, Correlation, Envelope, Error, Intention, Response, Runtime, Timeout, YieldGuard, KIND_INTENTION,
-    STATUS_OK, TYPE_EXECUTION,
+    Address, Arg, Args, CallError, Correlation, Envelope, Error, Intention, Params, Response, Runtime, Timeout, YieldGuard,
+    KIND_INTENTION, STATUS_OK, TYPE_EXECUTION,
 };
 
 /// Notified for each intermediate `running` acknowledgement: its count from one, and the time since the intention was sent.
@@ -61,7 +62,7 @@ impl Default for OutboundParams {
             correlation: Correlation::default(),
             on_running: None,
             busy_attempts: 0,
-            timeout: Duration::from_secs(30),
+            timeout: crate::duration::call_silence(),
         }
     }
 }
@@ -123,6 +124,58 @@ impl Outbound {
     pub fn emit_and_wait(&self, mut params: OutboundParams) -> Result<Map<String, Value>, Error> {
         params.await_response = true;
         self.emit(params)
+    }
+
+    /// Sends typed arguments using the runtime's transit carriers. The outbound handle retains its delegation and wait
+    /// semantics. One-way sends use expiring carriers for large values because a silent rejection cannot release an object.
+    pub fn emit_with_transit(&self, mut params: OutboundParams, args: impl Into<Args>) -> Result<Params, Error> {
+        let target = Address::new(&params.to_context, &params.to_cap, &params.to_type);
+        let origin = self.origin.clone().unwrap_or_else(|| {
+            Arc::new(Intention {
+                to: Address::new(&params.from_context, &params.from_cap, TYPE_EXECUTION),
+                ..Intention::default()
+            })
+        });
+        let scope = CallScope { intention: Some(origin.clone()), delegation: self.delegation.clone(), lease: self.lease.clone() };
+        let transit = self.runtime.transit()?;
+        let mut posted = Vec::new();
+        let mut matters = std::mem::take(&mut params.matters);
+        let release = |posted: &[Value]| transit.release_all(&self.runtime, posted, &scope);
+        for (name, arg) in args.into().0 {
+            let value = match arg {
+                Arg::Matter(reference) => {
+                    matters.extend(matter_entries(&name, std::slice::from_ref(&reference)).inspect_err(|_| release(&posted))?);
+                    continue;
+                }
+                Arg::Matters(references) => {
+                    matters.extend(matter_entries(&name, &references).inspect_err(|_| release(&posted))?);
+                    continue;
+                }
+                Arg::Value(value) => TransitValue::Json(value),
+                Arg::Bytes(bytes) => TransitValue::Bytes(bytes),
+            };
+            let given_ref = matches!(&value, TransitValue::Json(json) if is_transit_ref(json));
+            let out = transit
+                .emit_for_delivery(&self.runtime, value, &target, &scope, params.await_response)
+                .inspect_err(|_| release(&posted))?;
+            if !given_ref && is_transit_ref(&out) {
+                posted.push(out.clone());
+            } else if let Value::Array(items) = &out {
+                posted.extend(items.iter().filter(|item| is_transit_ref(item)).cloned());
+            }
+            params.params.insert(name, out);
+        }
+        params.matters = matters;
+        match self.emit(params) {
+            Ok(payload) => Ok(Params::new(payload, self.runtime.clone(), origin, self.delegation.clone(), self.lease.clone())),
+            Err(err) => {
+                // A timed-out receiver may still consume the values.
+                if err.downcast_ref::<Timeout>().is_none() {
+                    release(&posted);
+                }
+                Err(err)
+            }
+        }
     }
 
     fn emit(&self, params: OutboundParams) -> Result<Map<String, Value>, Error> {
@@ -217,7 +270,7 @@ impl Outbound {
             intention.insert("correlation".into(), serde_json::to_value(correlation)?);
         }
         let envelope = json!({ "kind": KIND_INTENTION, "ts": crate::ids::utc_now(), "intention": intention });
-        self.send_and_wait(&id, &envelope, KIND_INTENTION, awaiting, Duration::from_secs(30), on_running)
+        self.send_and_wait(&id, &envelope, KIND_INTENTION, awaiting, crate::duration::call_silence(), on_running)
     }
 
     fn send_and_wait<T: serde::Serialize>(
@@ -230,6 +283,11 @@ impl Outbound {
         on_running: Option<&RunningFn>,
     ) -> Result<Option<Map<String, Value>>, Error> {
         let shared = &self.runtime.shared;
+        if awaiting {
+            if let Some(reason) = shared.correlator.closed() {
+                return response_payload(crate::correlator::cancelled(id.to_string(), reason)).map(Some);
+            }
+        }
         let receiver = if awaiting { Some(shared.correlator.register(id)?) } else { None };
         if let Err(err) = shared.transport.send_message(envelope, kind, &self.delegation) {
             shared.correlator.unregister(id);

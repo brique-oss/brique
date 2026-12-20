@@ -47,7 +47,6 @@ import (
 
 	"brique_engine/engine/circulation"
 	"brique_engine/engine/shared"
-	"brique_engine/platform/filesystem"
 )
 
 // capStructureCreate
@@ -94,10 +93,11 @@ func (l *MatterLoop) capStructureCreate(msg circulation.Message) {
 	if _, ok := syn[circulation.KeyKind]; !ok {
 		syn[circulation.KeyKind] = circulation.ValueEntryKindStructure
 	}
-	synProj := shallowCopyMapAny(syn)
-
+	// The catalog projection carries the committed revision: a later
+	// expected_revision guard compares against it (review F9).
 	rev := revNow()
 	setBriqueRev(obj, rev)
+	synProj := shallowCopyMapAny(syn)
 
 	// Lock structure entity first (never hold catalogMu across FS IO).
 	mu := l.lockFor(structureLockKey(sid))
@@ -145,7 +145,7 @@ func (l *MatterLoop) capStructureCreate(msg circulation.Message) {
 			"failed to write structure temp file"))
 		return
 	}
-	if err := filesystem.AtomicReplace(tmp, dst); err != nil {
+	if err := publishMatterFile(tmp, dst); err != nil {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
 			map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()},
 			"failed to commit structure file"))
@@ -364,7 +364,7 @@ func (l *MatterLoop) capStructureClone(msg circulation.Message) {
 			"failed to write destination structure temp"))
 		return
 	}
-	if err := filesystem.AtomicReplace(dstTmp, dstFile); err != nil {
+	if err := publishMatterFile(dstTmp, dstFile); err != nil {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
 			map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()},
 			"failed to commit destination structure"))
@@ -426,9 +426,9 @@ func (l *MatterLoop) capStructureDerive(msg circulation.Message) {
 	if _, ok := syn[circulation.KeyKind]; !ok {
 		syn[circulation.KeyKind] = circulation.ValueEntryKindStructure
 	}
-	synProj := shallowCopyMapAny(syn)
 	rev := revNow()
 	setBriqueRev(doc, rev)
+	synProj := shallowCopyMapAny(syn) // after the revision, as in structure.create
 
 	mu := l.lockFor(structureLockKey(dst))
 	if mu == nil {
@@ -470,7 +470,7 @@ func (l *MatterLoop) capStructureDerive(msg circulation.Message) {
 			"failed to write structure temp file"))
 		return
 	}
-	if err := filesystem.AtomicReplace(tmp, out); err != nil {
+	if err := publishMatterFile(tmp, out); err != nil {
 		l.emitResponseError(errorResp(in, circulation.ValueCodeInternal,
 			map[string]any{circulation.KeyReason: circulation.ValueReasonIOFailure, circulation.KeyErrorText: err.Error()},
 			"failed to commit structure file"))

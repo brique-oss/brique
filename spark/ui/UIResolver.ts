@@ -21,6 +21,9 @@ import { resolveAdapter } from "./AdapterResolver.js";
 import type { ResolvedUI, UIConfig } from "./types.js";
 
 const BUILT_IN_ROOT_VIEWS = new Set(["BriqueEditorRoot"]);
+// H-08: root_view names a component file of ui/ and of .spark/dist/ui: a plain
+// name, no separator, no dot — so neither path can leave its folder.
+export const ROOT_VIEW_NAME = /^[A-Za-z0-9_-]{1,128}$/;
 
 export async function resolveUI(
   uiConfig: UIConfig,
@@ -34,6 +37,9 @@ export async function resolveUI(
   const { root_view, adapter, host } = uiConfig;
   if (typeof root_view !== "string" || root_view.trim() === "") {
     throw new Error("ui_config.root_view must be a non-empty string");
+  }
+  if (!ROOT_VIEW_NAME.test(root_view)) {
+    throw new Error("ui_config.root_view must be a component name: letters, digits, '_' and '-' only");
   }
   if (typeof adapter !== "string" || adapter.trim() === "") {
     throw new Error("ui_config.adapter must be a non-empty string");

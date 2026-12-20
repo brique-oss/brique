@@ -202,6 +202,7 @@ func TestEngine_N6_MAT_21_MatterCloneAndDeriveThenReadExistsAndMeaning(t *testin
 	}
 }
 
+//brique:covers matter.delete | Successful deletion removes the matter from the runtime catalog
 func TestEngine_N6_MAT_22_MatterDeleteThenExistsNotificationAndMeaning(t *testing.T) {
 	h := newEngineN6MatterHarness(t)
 

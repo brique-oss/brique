@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import sys
@@ -35,6 +36,7 @@ from .constants import (
 )
 from . import diagnostic, settings
 from .correlator import AwaitCorrelator
+from .duration import current_call
 from .keepalive import keepalive
 from .execution import CapacityExecutor, MatterManager, current_activity, current_delegation, current_intention
 from .outbound import OutboundIntentionAPI
@@ -154,8 +156,17 @@ class WrapperRuntime:
         if changed:
             self.log_event("settings_not_default", **changed)      # what the process really uses, to compare with what was meant
         diagnostic.install(default=True)        # kill -USR1 <pid> writes what every task awaits (wrapper/diagnostic.py)
-        await self.transport.send(self.wrapper_ready_message())
+        startup_tasks: list[asyncio.Future[Any]] = []
         try:
+            await self.transport.send(self.wrapper_ready_message())
+            # Start initialization with wrapper authority while the receive loop
+            # remains available for Responses to its outbound intentions.
+            for hook in self.registry.startup_hooks:
+                result = hook()
+                if inspect.isawaitable(result):
+                    task = asyncio.ensure_future(result)
+                    task.add_done_callback(self._startup_finished)
+                    startup_tasks.append(task)
             await self.transport.receive_loop(self._schedule_raw_message)
         except Exception:
             if not self.stop_requested.is_set():
@@ -165,9 +176,20 @@ class WrapperRuntime:
             # work in flight is waited for, since that work is stuck on those very waits (otherwise the process stays alive and unreachable until each
             # wait has run out: 60 s, 600 s ...).
             await self.correlator.cancel_all("connection closed")
+            for task in startup_tasks:
+                if not task.done():
+                    task.cancel()
+            if startup_tasks:
+                await asyncio.gather(*startup_tasks, return_exceptions=True)
             await self._drain_inflight()
             await self._shutdown()
         return 0
+
+    def _startup_finished(self, task: asyncio.Future[Any]) -> None:
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                self.log_exception("startup_hook_failed", error)
 
     async def request_stop(self) -> None:
         if self.stop_requested.is_set():
@@ -192,6 +214,9 @@ class WrapperRuntime:
         intention = current_intention.get()
         if intention is None or self.transport is None:
             return
+        call = current_call.get()
+        if call is not None and call.over:
+            return      # the call is over (its maximum duration was reached): nothing may follow its final answer
         await self.send_message(self.router.running_response(intention))
 
     def keepalive(self, every_s: float | None = None):

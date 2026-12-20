@@ -298,3 +298,39 @@ func TestTraceOps_RetentionConfigParsing(t *testing.T) {
 		t.Fatalf("retention must be unlimited by default: %+v", def)
 	}
 }
+
+// Empty segments left by failed writes neither count against max_segments nor push the real
+// segments out (E-09).
+func TestTraceOps_EmptySegmentsDoNotPushRealOnesOut(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, traceDirName)
+	real := seedSegments(t, root, 2, 10)
+	var empty []string
+	for i := 0; i < 5; i++ {
+		p := filepath.Join(root, fmt.Sprintf("trace-20200101T0100%02d.000Z.jsonl", i))
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		empty = append(empty, p)
+	}
+	l := NewTraceLoop(ingestFrame(dir, nil), ingestCfg(map[string]any{configuration.KeyTraceMaxSegs: 3}))
+	f, current, _, err := l.newSegment(root, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	l.enforceRetention(root, current)
+	for i, p := range real {
+		if !exists(p) {
+			t.Fatalf("real segment %d was removed to make room for empty ones", i)
+		}
+	}
+	for i, p := range empty {
+		if exists(p) {
+			t.Fatalf("empty segment %d was kept", i)
+		}
+	}
+	if !exists(current) {
+		t.Fatal("the current segment must never be removed")
+	}
+}

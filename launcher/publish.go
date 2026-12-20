@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"brique_engine/platform/filesystem"
 )
 
 const (
@@ -281,11 +283,7 @@ func writePublicationRecord(dataDirectory, alias string, record PublicationRecor
 	if err != nil {
 		return err
 	}
-	temporary := filepath.Join(folder, publicationRecord+".tmp")
-	if err := os.WriteFile(temporary, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(temporary, filepath.Join(folder, publicationRecord))
+	return filesystem.WriteFileAtomic(filepath.Join(folder, publicationRecord), raw, 0o600)
 }
 
 // prunePublications removes the oldest publication folders of an instance, never the one in use

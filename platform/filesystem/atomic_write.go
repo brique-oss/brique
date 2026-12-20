@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // SyncDir flushes directory metadata (a rename or creation) to stable storage.
@@ -29,6 +30,29 @@ func SyncDir(dir string) {
 		_ = d.Sync()
 		_ = d.Close()
 	}
+}
+
+// SyncDirectory flushes directory metadata (a rename or creation) to stable
+// storage and reports a failure: a security state whose name may not survive a
+// crash must not be taken as written. Windows cannot sync a directory (NTFS
+// journals its metadata): there it does nothing.
+func SyncDirectory(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return syncDirectory(dir)
+}
+
+var syncDirectory = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	return d.Close()
 }
 
 // SyncFile flushes an existing file's contents to stable storage.
@@ -69,6 +93,9 @@ func WriteFileSynced(path string, data []byte, perm os.FileMode) error {
 // or the new content, even across a crash: the data goes to a uniquely named
 // temporary file in the same directory, is flushed, renamed over the target,
 // and the directory is flushed. Concurrent writers never share a temp file.
+// It is the one durable write of security states (review decision C): an error
+// from the directory flush is returned, the new content being then in place but
+// possibly not durable.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeAtomicFrom(path, perm, func(w io.Writer) error {
 		_, err := w.Write(data)
@@ -121,6 +148,5 @@ func writeAtomicFrom(path string, perm os.FileMode, fill func(io.Writer) error) 
 		_ = os.Remove(name)
 		return err
 	}
-	SyncDir(dir)
-	return nil
+	return SyncDirectory(dir)
 }

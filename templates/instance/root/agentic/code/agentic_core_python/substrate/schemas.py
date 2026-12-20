@@ -12,16 +12,47 @@ from .errors import InvalidRequest
 # a nested object, or {schema_ref, cardinality}. A key is required when its note starts
 # with "Required." or "Required and"; any other wording stays documentary.
 
-SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schema"
+AGENTIC_DIR = Path(__file__).resolve().parents[3]
 _cache: Dict[str, Dict[str, Any]] = {}
 
 
-def load_schema(name: str) -> Dict[str, Any]:
-    key = str(name).rsplit("/", 1)[-1]
-    if key not in _cache:
-        with open(SCHEMA_DIR / f"{key}.json", "r", encoding="utf-8") as fh:
-            _cache[key] = json.load(fh)
-    return _cache[key]
+def _schema_files(directory: Path, context: str) -> Dict[str, Path]:
+    files = {f"{context}/schema/{path.stem}": path for path in (directory / "schema").glob("*.json")}
+    for child in directory.iterdir():
+        if child.is_dir() and (child / "context.json").is_file():
+            files.update(_schema_files(child, f"{context}/{child.name}"))
+    return files
+
+
+SCHEMA_FILES = _schema_files(AGENTIC_DIR, "/root/agentic")
+
+
+def schema_reference(name: str, owner: Optional[str] = None) -> str:
+    """Resolve a local reference within its owning Schema, or an absolute Brique address.
+
+    Internal callers can name one unambiguous Schema in the Agentic catalogue.
+    A descriptor's local reference always supplies its owner.
+    """
+    if name.startswith("/"):
+        reference = name
+    elif owner is not None:
+        reference = f"{owner.rsplit('/schema/', 1)[0]}/schema/{name}"
+    else:
+        matches = [ref for ref in SCHEMA_FILES if ref.rsplit("/", 1)[-1] == name]
+        if len(matches) != 1:
+            raise FileNotFoundError(f"Unknown or ambiguous Agentic Schema: {name}")
+        reference = matches[0]
+    if reference not in SCHEMA_FILES:
+        raise FileNotFoundError(f"Schema not found: {reference}")
+    return reference
+
+
+def load_schema(name: str, owner: Optional[str] = None) -> Dict[str, Any]:
+    reference = schema_reference(name, owner)
+    if reference not in _cache:
+        with SCHEMA_FILES[reference].open(encoding="utf-8") as fh:
+            _cache[reference] = json.load(fh)
+    return _cache[reference]
 
 
 def _gabarit(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -34,7 +65,7 @@ def _is_required(note: Any) -> bool:
     return text.startswith("Required.") or text.startswith("Required and")
 
 
-def _check(gabarit: Dict[str, Any], value: Any, path: str, errors: List[str]) -> None:
+def _check(gabarit: Dict[str, Any], value: Any, path: str, errors: List[str], owner: str) -> None:
     if not isinstance(value, dict):
         errors.append(f"{path or '<root>'}: expected an object")
         return
@@ -55,23 +86,25 @@ def _check(gabarit: Dict[str, Any], value: Any, path: str, errors: List[str]) ->
         if isinstance(spec, list):
             if spec and item not in spec:
                 errors.append(f"{path}{key}: {item!r} is not one of {spec}")
-        elif isinstance(spec, dict) and "schema_ref" in spec:
-            sub = _gabarit(load_schema(spec["schema_ref"]))
+        elif isinstance(spec, dict) and isinstance(spec.get("schema_ref"), str):
+            reference = schema_reference(spec["schema_ref"], owner)
+            sub = _gabarit(load_schema(reference))
             if spec.get("cardinality") == "many":
                 if not isinstance(item, list):
                     errors.append(f"{path}{key}: expected a list")
                     continue
                 for i, element in enumerate(item):
-                    _check(sub, element, f"{path}{key}[{i}].", errors)
+                    _check(sub, element, f"{path}{key}[{i}].", errors, reference)
             else:
-                _check(sub, item, f"{path}{key}.", errors)
+                _check(sub, item, f"{path}{key}.", errors, reference)
         elif isinstance(spec, dict):
-            _check(spec, item, f"{path}{key}.", errors)
+            _check(spec, item, f"{path}{key}.", errors, owner)
 
 
 def validate_value(schema_name: str, value: Any) -> None:
     errors: List[str] = []
-    _check(_gabarit(load_schema(schema_name)), value, "", errors)
+    reference = schema_reference(schema_name)
+    _check(_gabarit(load_schema(reference)), value, "", errors, reference)
     if errors:
         raise InvalidRequest(f"{schema_name} violates its schema: " + "; ".join(errors[:8]), details={"schema": schema_name, "errors": errors})
 
@@ -80,36 +113,6 @@ def validate_state(kind: str, content: Dict[str, Any]) -> None:
     """Validate the content (substance) of a Matter of the given kind against its data schema."""
     name = kind if kind.endswith("_data") else f"{kind}_data"
     validate_value(name, content)
-
-
-def llm_schema(schema_name: str) -> Dict[str, Any]:
-    """JSON-Schema-like description of a gabarit, for constrained structured output requests.
-
-    Derived from the schema element itself, so the contract has a single source of truth.
-    """
-    def describe(gabarit: Dict[str, Any]) -> Dict[str, Any]:
-        props: Dict[str, Any] = {}
-        for key, spec in gabarit.items():
-            if key.startswith("_"):
-                continue
-            note = gabarit.get(f"_{key}_note")
-            if isinstance(spec, list):
-                node: Dict[str, Any] = {"enum": spec} if spec else {}
-            elif isinstance(spec, dict) and "schema_ref" in spec:
-                inner = describe(_gabarit(load_schema(spec["schema_ref"])))
-                node = {"type": "array", "items": inner} if spec.get("cardinality") == "many" else inner
-            else:
-                node = describe(spec)
-            if note:
-                node["description"] = note
-            props[key] = node
-        required = [k for k in props if _is_required(gabarit.get(f"_{k}_note"))]
-        out: Dict[str, Any] = {"type": "object", "properties": props, "additionalProperties": False}
-        if required:
-            out["required"] = required
-        return out
-
-    return describe(_gabarit(load_schema(schema_name)))
 
 
 # --- provider-facing projection of a gabarit ----------------------------------------------------------
@@ -171,7 +174,7 @@ def provider_schema(schema_name: str, *, describe_depth: int = 1, style: str = "
             return wrap({"type": "string"}, FREE_JSON_HINTS.get(key, FREE_JSON_HINT))
         return wrap({"type": "string"})
 
-    def build(gabarit: Dict[str, Any], depth: int) -> Dict[str, Any]:
+    def build(gabarit: Dict[str, Any], depth: int, owner: str) -> Dict[str, Any]:
         props: Dict[str, Any] = {}
         mandatory = []
         for key, spec in gabarit.items():
@@ -184,11 +187,12 @@ def provider_schema(schema_name: str, *, describe_depth: int = 1, style: str = "
                 node = leaf(key, [])
             elif isinstance(spec, list):
                 node = leaf(key, spec)
-            elif isinstance(spec, dict) and "schema_ref" in spec:
-                inner = build(_gabarit(load_schema(spec["schema_ref"])), depth + 1)
+            elif isinstance(spec, dict) and isinstance(spec.get("schema_ref"), str):
+                reference = schema_reference(spec["schema_ref"], owner)
+                inner = build(_gabarit(load_schema(reference)), depth + 1, reference)
                 node = wrap({"type": "array", "items": inner} if spec.get("cardinality") == "many" else inner)
             else:
-                node = wrap(build(spec, depth + 1))
+                node = wrap(build(spec, depth + 1, owner))
             note = _first_sentence(gabarit.get(f"_{key}_note"))
             if note and depth < describe_depth and "description" not in node:
                 node = {"description": note, **node}
@@ -198,7 +202,8 @@ def provider_schema(schema_name: str, *, describe_depth: int = 1, style: str = "
         required = list(props) if style == "nullable" else mandatory
         return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
-    return build(_gabarit(load_schema(schema_name)), 0)
+    reference = schema_reference(schema_name)
+    return build(_gabarit(load_schema(reference)), 0, reference)
 
 
 def count_unions(node: Any) -> int:
@@ -225,7 +230,7 @@ def decode_provider_output(schema_name: str, value: Any) -> Any:
                 return text
         return text
 
-    def walk(gabarit: Dict[str, Any], node: Any) -> Any:
+    def walk(gabarit: Dict[str, Any], node: Any, owner: str) -> Any:
         if not isinstance(node, dict):
             return node
         out: Dict[str, Any] = {}
@@ -235,19 +240,21 @@ def decode_provider_output(schema_name: str, value: Any) -> Any:
             spec = gabarit.get(key)
             if key in LEAF_FREE_JSON and isinstance(item, str):
                 out[key] = decode_free(item)
-            elif isinstance(spec, dict) and "schema_ref" in spec:
-                sub = _gabarit(load_schema(spec["schema_ref"]))
+            elif isinstance(spec, dict) and isinstance(spec.get("schema_ref"), str):
+                reference = schema_reference(spec["schema_ref"], owner)
+                sub = _gabarit(load_schema(reference))
                 if spec.get("cardinality") == "many" and isinstance(item, list):
-                    out[key] = [walk(sub, e) for e in item]
+                    out[key] = [walk(sub, e, reference) for e in item]
                 else:
-                    out[key] = walk(sub, item)
+                    out[key] = walk(sub, item, reference)
             elif isinstance(spec, dict):
-                out[key] = walk(spec, item)
+                out[key] = walk(spec, item, owner)
             else:
                 out[key] = item
         return out
 
-    return walk(_gabarit(load_schema(schema_name)), value)
+    reference = schema_reference(schema_name)
+    return walk(_gabarit(load_schema(reference)), value, reference)
 
 
 def extract_json(text: str) -> Any:

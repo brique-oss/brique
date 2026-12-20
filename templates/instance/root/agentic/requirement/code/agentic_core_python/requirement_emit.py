@@ -11,7 +11,12 @@ CAP = "requirement.emit"
 INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S = 5.0, 0.02, 0.2   # the instance refreshes its projection after an edit: the check waits for it, bounded
 
 
+# <brique:import name="/root/meaning.query" signature="capacity" resolution="engine_external">
+
+# <brique:import name="/root/agentic/requirement/requirement.candidate.validate" signature="capacity" resolution="wrapper_internal">
+# <brique:import name="/root/agentic/requirement/requirement.document.compose" signature="capacity" resolution="wrapper_internal">
 # <brique:capacity name="requirement.emit">
+# <brique:section id="#root">
 async def requirement_emit(runtime, params: dict) -> dict:
     return await run(BriquePort(runtime, CAP, from_context="requirement"), await resolve_params(params))
 # </brique:capacity>
@@ -38,18 +43,19 @@ async def _restore_substance(port, ctx_id: str, name: str, content: Dict[str, An
 async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     """Validate a requirement candidate, then create, write and publish exactly one open Requirement Document from it, and confirm its identity."""
     # --- #validate -------------------------------------------------------------------------------------------------
-    candidate = requirement.check_candidate(params.get("candidate"))
+    candidate = (await port.call_capacity("/root/agentic/requirement/requirement.candidate.validate", {"candidate": params.get("candidate")}))["candidate"]
     ctx_id, name = candidate["context"], candidate["id"]
 
-    # --- #compose: the architectural fields are built here, never taken from the candidate -------------------------------
-    fingerprint = requirement.candidate_hash(candidate)
-    descriptor = requirement.descriptor(candidate, fingerprint)
-    content = requirement.substance(candidate)
+    composed = await port.call_capacity("/root/agentic/requirement/requirement.document.compose", {"candidate": candidate})
+    fingerprint, descriptor, content = composed["candidate_hash"], composed["descriptor"], composed["substance"]
 
     # --- #create, or #reconcile with the Document of the same name ---------------------------------------------------
+    # <brique:section id="#calls">
+    # <brique:section id="#create">
     created = requirement.item(await requirement.reflexive(port, ctx_id, "edit.create",
                                    {"items": [{"type": "document", "name": name, "content_json": json.dumps(descriptor, ensure_ascii=False)}]}))
     state, status = requirement.PENDING, requirement.OPEN
+    # <brique:section id="#reconcile">
     if not created.get("ok"):
         error = created.get("error") or {}
         if (error.get("details") or {}).get("reason") != "exists" and error.get("code") != "conflict":
@@ -67,6 +73,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         await _restore_substance(port, ctx_id, name, content)
 
     # --- #write: the path is the engine's, from the architectural identity; the file is replaced at once ----------------
+    # <brique:section id="#write">
     if state != requirement.READY:
         found, path = (await memory.read_targets(port, ctx_id, [name])).get(name, (False, None))
         if not found:
@@ -74,6 +81,7 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
         memory.write_atomically(path, content)
 
         # --- #publish: ready (the state only, never the status), then indexed before ready is reported ---------------
+        # <brique:section id="#publish">
         patched = requirement.item(await requirement.reflexive(port, ctx_id, "edit.patch_meaning", {"items": [{
             "type": "document", "name": name,
             "semantic_patch": {"operations": [{"op": "set", "path": ["objective", "requirement", "state"], "value": requirement.READY}]}}]}))
@@ -86,5 +94,6 @@ async def run(port, params: Dict[str, Any]) -> Dict[str, Any]:
     is_indexed = await requirement.discoverable(port, ctx_id, name, "objective.requirement.state", requirement.READY, INDEX_WAIT_S, INDEX_FIRST_S, INDEX_EVERY_S)
 
     # --- #confirm ----------------------------------------------------------------------------------------------------
+    # <brique:section id="#confirm">
     return {"requirement": memory.ref_of(ctx_id, name), "state": requirement.READY if is_indexed else requirement.PENDING,
             "status": status, "created": was_created, "indexed": is_indexed}

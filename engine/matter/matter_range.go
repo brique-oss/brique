@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 
 	"brique_engine/engine/circulation"
-	"brique_engine/platform/filesystem"
 )
 
 const defaultLineIndexStride int64 = 256
@@ -152,7 +151,7 @@ func loadOrBuildLineIndex(path string, revision, totalBytes, totalLines int64) (
 	if err == nil {
 		tmp := indexPath + tmpSuffix
 		if writeErr := os.WriteFile(tmp, encoded, 0o600); writeErr == nil {
-			_ = filesystem.AtomicReplace(tmp, indexPath)
+			_ = publishMatterFile(tmp, indexPath)
 		}
 	}
 	return index, nil
@@ -188,7 +187,8 @@ func resolveByteRange(path string, requested matterDataRange, totalLines, revisi
 	targetEnd := requested.Offset + requested.Length
 	reader := bufio.NewReaderSize(file, 64*1024)
 	bytePos, linePos := checkpoint.Byte, checkpoint.Line
-	start, end := checkpoint.Byte, checkpoint.Byte
+	start := checkpoint.Byte
+	var end int64
 	startSet := requested.Offset == checkpoint.Line
 	for {
 		if !startSet && linePos == requested.Offset {
@@ -279,7 +279,7 @@ func extendLineIndexWithReader(path string, oldRevision, newRevision int64, base
 	if updated, err := json.Marshal(index); err == nil {
 		tmp := indexPath + tmpSuffix
 		if os.WriteFile(tmp, updated, 0o600) == nil {
-			_ = filesystem.AtomicReplace(tmp, indexPath)
+			_ = publishMatterFile(tmp, indexPath)
 		}
 	}
 }

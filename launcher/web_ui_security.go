@@ -140,7 +140,7 @@ func (ui *WebUI) securityAction(r *http.Request) (any, int, error) {
 		// Everything BriqueSec does runs on the server through ./admin, a destination diagnosis and the model keys
 		// included.
 		credentialWrappers = func() ([]string, error) {
-			content, err := sshScript(ctx, entry.deploymentTarget, nil, `set -eu; cat -- "$1/instance/root/llm/context.json"`)
+			content, err := sshScript(ctx, entry.target(), nil, `set -eu; cat -- "$1/instance/root/llm/context.json"`)
 			if err != nil {
 				return nil, fmt.Errorf("read the llm context of the remote instance: %w", err)
 			}
@@ -432,23 +432,88 @@ func reviewSecurityPolicy(run func(...string) (string, error)) (securityResult, 
 	return securityResult{Output: compiled + "\n\n" + diff, Digest: digest}, nil
 }
 
+// fixedSecurityArguments are the actions whose brique-sec arguments do not
+// depend on the form. A nil list is an action the Launcher does itself.
+var fixedSecurityArguments = map[string][]string{
+	"inventory":         {"overview", "--json"},
+	"open":              {"source", "path"},
+	"identity":          {"key", "show"},
+	"key-status":        {"key", "status"},
+	"key-prepare":       {"key", "prepare"},
+	"principals":        {"principal", "list", "--json"},
+	"principal-details": {"principal", "list"},
+	"diff":              {"diff"},
+	"check":             {"compile"},
+	"doctor":            {"doctor"},
+	"review":            nil,
+	"peers":             {"peer", "list"},
+	"secrets":           {"secret", "list"},
+	"protections":       {"protect", "list"},
+	"tls-show":          {"tls", "show"},
+	"tls-state":         {"tls", "show", "--json"},
+	"identity-info":     {"key", "show", "--json"},
+}
+
+// securityArguments checks the form of a security action and returns the
+// brique-sec arguments that carry it out (nil when the Launcher does the action
+// itself).
 func securityArguments(action string, form securityForm) ([]string, error) {
-	validPrincipal := safeSecurityToken(form.Principal)
-	principal := func() error {
-		if !validPrincipal {
-			return errors.New("enter a valid principal name")
-		}
-		return nil
+	if args, fixed := fixedSecurityArguments[action]; fixed {
+		return args, nil
 	}
-	addOptional := func(args []string, flag, value string) ([]string, error) {
-		if value == "" {
-			return args, nil
+	switch {
+	case strings.HasPrefix(action, "model-credential"):
+		return modelCredentialArguments(action, form)
+	case strings.HasPrefix(action, "key-"):
+		return keyArguments(action, form)
+	case action == "apply":
+		if !sha256Pattern.MatchString(form.Digest) {
+			return nil, errors.New("review the policy changes before applying them")
 		}
-		if !safeSecurityToken(value) {
-			return nil, fmt.Errorf("invalid %s", strings.TrimPrefix(flag, "--"))
+		return []string{"apply", "--reload", "--if-source=" + form.Digest}, nil
+	case action == "permissions" || strings.HasPrefix(action, "principal"):
+		return principalArguments(action, form)
+	case action == "grant" || action == "simulate" || action == "grant-remove":
+		return grantArguments(action, form)
+	case strings.HasPrefix(action, "peer-"):
+		return peerArguments(action, form)
+	case strings.HasPrefix(action, "secret-") || action == "provider-add":
+		return secretArguments(action, form)
+	case action == "protect-add" || action == "protect-remove":
+		if !strings.HasPrefix(form.Target, "/") {
+			return nil, errors.New("enter an absolute Brique target")
 		}
-		return append(args, flag+"="+value), nil
+		return []string{"protect", strings.TrimPrefix(action, "protect-"), form.Target}, nil
+	case strings.HasPrefix(action, "wrapper-file"):
+		return wrapperFileArguments(action, form)
+	case strings.HasPrefix(action, "tls-"):
+		return tlsArguments(action, form)
+	case action == "denials":
+		return denialsArguments(form)
 	}
+	return nil, errors.New("unknown security action")
+}
+
+// addSecurityOption appends flag=value when value is given, and refuses a value
+// that is not a safe token.
+func addSecurityOption(args []string, flag, value string) ([]string, error) {
+	if value == "" {
+		return args, nil
+	}
+	if !safeSecurityToken(value) {
+		return nil, fmt.Errorf("invalid %s", strings.TrimPrefix(flag, "--"))
+	}
+	return append(args, flag+"="+value), nil
+}
+
+func requirePrincipal(form securityForm) error {
+	if !safeSecurityToken(form.Principal) {
+		return errors.New("enter a valid principal name")
+	}
+	return nil
+}
+
+func modelCredentialArguments(action string, form securityForm) ([]string, error) {
 	switch action {
 	case "model-credential", "model-credential-remove":
 		if !modelProviderID.MatchString(form.Name) || form.Name == "fake" || form.Name == "recorded" {
@@ -483,16 +548,12 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 			}
 		}
 		return nil, nil
-	case "inventory":
-		return []string{"overview", "--json"}, nil
-	case "open":
-		return []string{"source", "path"}, nil
-	case "identity":
-		return []string{"key", "show"}, nil
-	case "key-status":
-		return []string{"key", "status"}, nil
-	case "key-prepare":
-		return []string{"key", "prepare"}, nil
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func keyArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	case "key-activate", "key-revoke", "key-discard":
 		if !safeSecurityToken(form.Key) {
 			return nil, errors.New("select the signing key to change")
@@ -507,31 +568,19 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 			return nil, errors.New("select the installed generation")
 		}
 		return []string{"key", "reload", form.Name}, nil
-	case "principals":
-		return []string{"principal", "list", "--json"}, nil
-	case "principal-details":
-		return []string{"principal", "list"}, nil
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func principalArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	case "permissions":
-		if err := principal(); err != nil {
+		if err := requirePrincipal(form); err != nil {
 			return nil, err
 		}
-		args := []string{"grant", "list", form.Principal}
-		return addOptional(args, "--actor", form.Actor)
-	case "diff":
-		return []string{"diff"}, nil
-	case "check":
-		return []string{"compile"}, nil
-	case "doctor":
-		return []string{"doctor"}, nil
-	case "review":
-		return nil, nil
-	case "apply":
-		if !sha256Pattern.MatchString(form.Digest) {
-			return nil, errors.New("review the policy changes before applying them")
-		}
-		return []string{"apply", "--reload", "--if-source=" + form.Digest}, nil
+		return addSecurityOption([]string{"grant", "list", form.Principal}, "--actor", form.Actor)
 	case "principal":
-		if err := principal(); err != nil {
+		if err := requirePrincipal(form); err != nil {
 			return nil, err
 		}
 		switch form.Kind {
@@ -548,28 +597,27 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 		}
 		return args, nil
 	case "principal-key-add":
-		if err := principal(); err != nil || !safeSecurityToken(form.Key) {
+		if requirePrincipal(form) != nil || !safeSecurityToken(form.Key) {
 			return nil, errors.New("enter a principal and a valid public key")
 		}
-		args := []string{"principal", "key", "add", form.Principal, form.Key}
-		return addOptional(args, "--not-before", form.NotBefore)
+		return addSecurityOption([]string{"principal", "key", "add", form.Principal, form.Key}, "--not-before", form.NotBefore)
 	case "principal-key-remove", "principal-key-revoke":
-		if err := principal(); err != nil || !safeSecurityToken(form.Key) {
+		if requirePrincipal(form) != nil || !safeSecurityToken(form.Key) {
 			return nil, errors.New("enter a principal and a key or key identifier")
 		}
 		return []string{"principal", "key", strings.TrimPrefix(action, "principal-key-"), form.Principal, form.Key}, nil
 	case "principal-key-describe":
-		if err := principal(); err != nil || !safeSecurityToken(form.Key) || strings.ContainsAny(form.Description, "\x00\r\n") {
+		if requirePrincipal(form) != nil || !safeSecurityToken(form.Key) || strings.ContainsAny(form.Description, "\x00\r\n") {
 			return nil, errors.New("enter a principal, public key and single-line description")
 		}
 		return []string{"principal", "key", "describe", form.Principal, form.Key, "--description=" + form.Description}, nil
 	case "principal-enable", "principal-disable", "principal-remove":
-		if err := principal(); err != nil {
+		if err := requirePrincipal(form); err != nil {
 			return nil, err
 		}
 		return []string{"principal", strings.TrimPrefix(action, "principal-"), form.Principal}, nil
 	case "principal-encryption":
-		if err := principal(); err != nil {
+		if err := requirePrincipal(form); err != nil {
 			return nil, err
 		}
 		switch form.Mode {
@@ -579,79 +627,85 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 		}
 		return []string{"principal", "encryption", form.Principal, form.Mode}, nil
 	case "principal-limits":
-		if err := principal(); err != nil {
-			return nil, err
+		return principalLimitsArguments(form)
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func principalLimitsArguments(form securityForm) ([]string, error) {
+	if err := requirePrincipal(form); err != nil {
+		return nil, err
+	}
+	if form.Mode == "chain" {
+		if !positiveNumber(form.Rate) {
+			return nil, errors.New("enter a positive call limit")
 		}
-		if form.Mode == "chain" {
-			if !positiveNumber(form.Rate) {
-				return nil, errors.New("enter a positive call limit")
-			}
-			args := []string{"principal", "limits", form.Principal, "chain", form.Rate}
-			return addOptional(args, "--depth", form.Depth)
+		return addSecurityOption([]string{"principal", "limits", form.Principal, "chain", form.Rate}, "--depth", form.Depth)
+	}
+	if form.Mode != "default" && form.Mode != "unlimited" && !positiveNumber(form.Rate) {
+		return nil, errors.New("select default/unlimited or enter a positive request rate")
+	}
+	value := form.Mode
+	if value == "rate" {
+		value = form.Rate
+	}
+	args := []string{"principal", "limits", form.Principal, value}
+	if form.Burst != "" {
+		if !positiveNumber(form.Burst) {
+			return nil, errors.New("burst must be a positive number")
 		}
-		if form.Mode != "default" && form.Mode != "unlimited" && !positiveNumber(form.Rate) {
-			return nil, errors.New("select default/unlimited or enter a positive request rate")
-		}
-		value := form.Mode
-		if value == "rate" {
-			value = form.Rate
-		}
-		args := []string{"principal", "limits", form.Principal, value}
-		if form.Burst != "" {
-			if !positiveNumber(form.Burst) {
-				return nil, errors.New("burst must be a positive number")
-			}
-			args = append(args, form.Burst)
-		}
-		return args, nil
-	case "grant", "simulate":
-		targets := splitSecurityValues(form.Target)
-		if !validPrincipal || len(targets) == 0 {
-			return nil, errors.New("enter a principal name and an absolute Brique target")
-		}
-		for _, target := range targets {
-			if !strings.HasPrefix(target, "/") {
-				return nil, errors.New("enter only absolute Brique targets")
-			}
-		}
-		if action == "simulate" && len(targets) != 1 {
-			return nil, errors.New("test one Brique target at a time")
-		}
-		switch form.Verb {
-		case "read", "write", "create", "call", "define", "control":
-		default:
-			return nil, errors.New("select an action")
-		}
-		args := []string{"simulate"}
-		if action == "grant" {
-			args = []string{"grant", "add"}
-		}
-		args = append(args, form.Principal, form.Verb)
-		args = append(args, targets...)
-		if action == "grant" {
-			for _, exception := range splitSecurityValues(form.Except) {
-				if !strings.HasPrefix(exception, "/") {
-					return nil, errors.New("exceptions must be absolute Brique targets")
-				}
-				args = append(args, "--except="+exception)
-			}
-			var err error
-			if args, err = addOptional(args, "--actor", form.Actor); err != nil {
-				return nil, err
-			}
-			return addOptional(args, "--as-owner", form.Owner)
-		}
-		return addOptional(args, "--actor", form.Actor)
-	case "grant-remove":
+		args = append(args, form.Burst)
+	}
+	return args, nil
+}
+
+func grantArguments(action string, form securityForm) ([]string, error) {
+	validPrincipal := safeSecurityToken(form.Principal)
+	if action == "grant-remove" {
 		if !validPrincipal || !positiveNumber(form.Rank) {
 			return nil, errors.New("select a principal and enter a permission number")
 		}
-		args := []string{"grant", "remove", form.Principal, form.Rank}
-		return addOptional(args, "--actor", form.Actor)
-	case "peers":
-		return []string{"peer", "list"}, nil
+		return addSecurityOption([]string{"grant", "remove", form.Principal, form.Rank}, "--actor", form.Actor)
+	}
+	targets := splitSecurityValues(form.Target)
+	if !validPrincipal || len(targets) == 0 {
+		return nil, errors.New("enter a principal name and an absolute Brique target")
+	}
+	for _, target := range targets {
+		if !strings.HasPrefix(target, "/") {
+			return nil, errors.New("enter only absolute Brique targets")
+		}
+	}
+	if action == "simulate" && len(targets) != 1 {
+		return nil, errors.New("test one Brique target at a time")
+	}
+	switch form.Verb {
+	case "read", "write", "create", "call", "define", "control":
+	default:
+		return nil, errors.New("select an action")
+	}
+	if action == "simulate" {
+		args := append([]string{"simulate", form.Principal, form.Verb}, targets...)
+		return addSecurityOption(args, "--actor", form.Actor)
+	}
+	args := append([]string{"grant", "add", form.Principal, form.Verb}, targets...)
+	for _, exception := range splitSecurityValues(form.Except) {
+		if !strings.HasPrefix(exception, "/") {
+			return nil, errors.New("exceptions must be absolute Brique targets")
+		}
+		args = append(args, "--except="+exception)
+	}
+	args, err := addSecurityOption(args, "--actor", form.Actor)
+	if err != nil {
+		return nil, err
+	}
+	return addSecurityOption(args, "--as-owner", form.Owner)
+}
+
+func peerArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	case "peer-add":
-		if err := principal(); err != nil || !safeSecurityToken(form.Audience) {
+		if requirePrincipal(form) != nil || !safeSecurityToken(form.Audience) {
 			return nil, errors.New("enter a principal and an audience instance")
 		}
 		args := []string{"peer", "add", form.Principal, "--audience=" + form.Audience}
@@ -663,49 +717,14 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 		}
 		return args, nil
 	case "peer-endpoint-add", "peer-update":
-		if err := principal(); err != nil {
-			return nil, err
-		}
-		args := []string{"peer", "add", form.Principal}
-		if action == "peer-update" {
-			args[1] = "update"
-			if form.Endpoint != "" {
-				if !safeSecurityToken(form.Endpoint) || !validDiagnosisName(form.Endpoint) {
-					return nil, errors.New("invalid existing destination name")
-				}
-				args = append(args, form.Endpoint)
-			}
-		}
-		if action == "peer-endpoint-add" && form.Name == "" {
-			return nil, errors.New("enter a destination name")
-		}
-		for _, argument := range []struct{ flag, value string }{
-			{"--name", form.Name}, {"--target", form.URL}, {"--audience", form.Audience}, {"--interface", form.Interface},
-		} {
-			next, err := addOptional(args, argument.flag, argument.value)
-			if err != nil {
-				return nil, err
-			}
-			args = next
-		}
-		keys := splitSecurityValues(form.Key)
-		if form.Name != "" && (len(keys) == 0 || form.URL == "") {
-			return nil, errors.New("enter an HTTPS endpoint and select at least one public key")
-		}
-		for _, key := range keys {
-			if !safeSecurityToken(key) {
-				return nil, errors.New("invalid public key")
-			}
-			args = append(args, "--key="+key)
-		}
-		return args, nil
+		return peerEndpointArguments(action, form)
 	case "peer-diagnose":
 		if !validDiagnosisName(form.Principal) || form.Endpoint != "" && !validDiagnosisName(form.Endpoint) {
 			return nil, errors.New("select an instance and endpoint to diagnose")
 		}
 		return nil, nil
 	case "peer-remove", "peer-endpoint-remove":
-		if err := principal(); err != nil {
+		if err := requirePrincipal(form); err != nil {
 			return nil, err
 		}
 		args := []string{"peer", "remove", form.Principal}
@@ -716,8 +735,51 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 			args = append(args, "--name="+form.Name)
 		}
 		return args, nil
-	case "secrets":
-		return []string{"secret", "list"}, nil
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func peerEndpointArguments(action string, form securityForm) ([]string, error) {
+	if err := requirePrincipal(form); err != nil {
+		return nil, err
+	}
+	args := []string{"peer", "add", form.Principal}
+	if action == "peer-update" {
+		args[1] = "update"
+		if form.Endpoint != "" {
+			if !safeSecurityToken(form.Endpoint) || !validDiagnosisName(form.Endpoint) {
+				return nil, errors.New("invalid existing destination name")
+			}
+			args = append(args, form.Endpoint)
+		}
+	}
+	if action == "peer-endpoint-add" && form.Name == "" {
+		return nil, errors.New("enter a destination name")
+	}
+	for _, argument := range []struct{ flag, value string }{
+		{"--name", form.Name}, {"--target", form.URL}, {"--audience", form.Audience}, {"--interface", form.Interface},
+	} {
+		next, err := addSecurityOption(args, argument.flag, argument.value)
+		if err != nil {
+			return nil, err
+		}
+		args = next
+	}
+	keys := splitSecurityValues(form.Key)
+	if form.Name != "" && (len(keys) == 0 || form.URL == "") {
+		return nil, errors.New("enter an HTTPS endpoint and select at least one public key")
+	}
+	for _, key := range keys {
+		if !safeSecurityToken(key) {
+			return nil, errors.New("invalid public key")
+		}
+		args = append(args, "--key="+key)
+	}
+	return args, nil
+}
+
+func secretArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	case "secret-add":
 		if !safeSecurityToken(form.Name) || form.Value == "" {
 			return nil, errors.New("enter a secret name and value")
@@ -738,13 +800,12 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 			return nil, errors.New("enter a secret and wrapper name")
 		}
 		return []string{"secret", strings.TrimPrefix(action, "secret-"), form.Name, form.Wrapper}, nil
-	case "protections":
-		return []string{"protect", "list"}, nil
-	case "protect-add", "protect-remove":
-		if !strings.HasPrefix(form.Target, "/") {
-			return nil, errors.New("enter an absolute Brique target")
-		}
-		return []string{"protect", strings.TrimPrefix(action, "protect-"), form.Target}, nil
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func wrapperFileArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	case "wrapper-files":
 		if !safeSecurityToken(form.Wrapper) {
 			return nil, errors.New("enter a wrapper name")
@@ -760,12 +821,12 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 			return nil, errors.New("enter a wrapper, file name, and local path")
 		}
 		return []string{"wrapper-file", "install", form.Wrapper, form.Name, form.Path}, nil
-	case "tls-show":
-		return []string{"tls", "show"}, nil
-	case "tls-state":
-		return []string{"tls", "show", "--json"}, nil
-	case "identity-info":
-		return []string{"key", "show", "--json"}, nil
+	}
+	return nil, errors.New("unknown security action")
+}
+
+func tlsArguments(action string, form securityForm) ([]string, error) {
+	switch action {
 	// A peer certificate comes as the content of a chosen file, inspected first, then trusted under the fingerprint
 	// the person saw (SECURITY.md §7.7).
 	case "tls-inspect":
@@ -782,61 +843,66 @@ func securityArguments(action string, form securityForm) ([]string, error) {
 		}
 		return []string{"tls", "trust", "--fingerprint", form.Fingerprint, "-"}, nil
 	case "tls-init":
-		hosts := splitSecurityValues(form.Hosts)
-		if len(hosts) == 0 {
-			return nil, errors.New("enter at least one host or address")
-		}
-		args := []string{"tls", "init"}
-		for _, host := range hosts {
-			if !safeSecurityToken(host) {
-				return nil, errors.New("invalid host or address")
-			}
-			args = append(args, "--host="+host)
-		}
-		var err error
-		if args, err = addOptional(args, "--addr", form.Address); err != nil {
-			return nil, err
-		}
-		if form.Days != "" {
-			if !positiveNumber(form.Days) {
-				return nil, errors.New("validity must be a positive number of days")
-			}
-			args = append(args, "--days="+form.Days)
-		}
-		if form.Force {
-			args = append(args, "--force")
-		}
-		return args, nil
-	case "denials":
-		switch form.Since {
-		case "1h", "24h", "7d":
-		default:
-			return nil, errors.New("select a period")
-		}
-		limit := form.Limit
-		if limit == "" {
-			limit = "50"
-		}
-		if !positiveNumber(limit) {
-			return nil, errors.New("limit must be a positive number")
-		}
-		args := []string{"denials", "--since=" + form.Since, "--limit=" + limit}
-		if form.Principal != "" {
-			if !safeSecurityToken(form.Principal) {
-				return nil, errors.New("invalid principal name")
-			}
-			args = append(args, "--principal="+form.Principal)
-		}
-		if form.Reason != "" {
-			if !safeSecurityToken(form.Reason) {
-				return nil, errors.New("invalid refusal reason")
-			}
-			args = append(args, "--reason="+form.Reason)
-		}
-		return args, nil
-	default:
-		return nil, errors.New("unknown security action")
+		return tlsInitArguments(form)
 	}
+	return nil, errors.New("unknown security action")
+}
+
+func tlsInitArguments(form securityForm) ([]string, error) {
+	hosts := splitSecurityValues(form.Hosts)
+	if len(hosts) == 0 {
+		return nil, errors.New("enter at least one host or address")
+	}
+	args := []string{"tls", "init"}
+	for _, host := range hosts {
+		if !safeSecurityToken(host) {
+			return nil, errors.New("invalid host or address")
+		}
+		args = append(args, "--host="+host)
+	}
+	args, err := addSecurityOption(args, "--addr", form.Address)
+	if err != nil {
+		return nil, err
+	}
+	if form.Days != "" {
+		if !positiveNumber(form.Days) {
+			return nil, errors.New("validity must be a positive number of days")
+		}
+		args = append(args, "--days="+form.Days)
+	}
+	if form.Force {
+		args = append(args, "--force")
+	}
+	return args, nil
+}
+
+func denialsArguments(form securityForm) ([]string, error) {
+	switch form.Since {
+	case "1h", "24h", "7d":
+	default:
+		return nil, errors.New("select a period")
+	}
+	limit := form.Limit
+	if limit == "" {
+		limit = "50"
+	}
+	if !positiveNumber(limit) {
+		return nil, errors.New("limit must be a positive number")
+	}
+	args := []string{"denials", "--since=" + form.Since, "--limit=" + limit}
+	if form.Principal != "" {
+		if !safeSecurityToken(form.Principal) {
+			return nil, errors.New("invalid principal name")
+		}
+		args = append(args, "--principal="+form.Principal)
+	}
+	if form.Reason != "" {
+		if !safeSecurityToken(form.Reason) {
+			return nil, errors.New("invalid refusal reason")
+		}
+		args = append(args, "--reason="+form.Reason)
+	}
+	return args, nil
 }
 
 func safeSecurityToken(value string) bool {

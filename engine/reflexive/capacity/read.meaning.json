@@ -3,7 +3,7 @@
     "_comment": "Engine-native Reflexive family capacity. kind/wrapper/rel_ctx/lang do not apply here.",
     "cap_name": "read.meaning",
     "family": "reflexive",
-    "file": "engine/reflexive/reflexive_read.go",
+    "file": "engine/reflexive/reflexive_read_meaning.go",
     "function": "capReadMeaning"
   },
   "objective": {
@@ -17,7 +17,7 @@
         "params": {
           "input": {
             "type": "array",
-            "_comment": "Required non-empty array of meaning read requests. Each item: { element_kind (string — accepted values: context, capacity, schema, document; matter and structure are refused by Reflexive), element_name (string — name of the element within the addressed context; for context, name is ignored), sections (optional string array: brique|objective|functional|subjective — brique always included), include_resolution (optional bool, default false — when false, strips functional.#root.resolution for capacity items), detail (optional string, default 'invoke' — for capacity items only: 'invoke' reduces functional.#root to {role, inputs, outputs}, taking precedence over include_resolution since resolution is dropped either way; pass 'full' for the entire descriptor) }."
+            "_comment": "Required non-empty array of meaning read requests. Each item: { element_kind (string — accepted values: context, capacity, schema, document; matter and structure are refused by Reflexive), element_name (string — name of the element within the addressed context; for context, name is ignored), sections (optional string array: brique|objective|functional|subjective — brique always included), include_resolution (optional bool, default false — when false, strips functional.#root.resolution for capacity items), detail (optional string, default 'invoke' — for capacity items only: 'invoke' reduces functional.#root to {role, inputs, outputs, invocation_notes}, taking precedence over include_resolution since resolution is dropped either way; pass 'full' for the entire descriptor) }."
           }
         }
       },
@@ -39,15 +39,15 @@
           "brique is always included in the returned descriptor sections even when callers request narrower sections.",
           "Matter and structure descriptors are refused by Reflexive because they are owned by MatterLoop.",
           "When element_kind is capacity and functional is in the requested sections, functional.#root.resolution is stripped unless include_resolution is explicitly true.",
-          "When element_kind is capacity, functional.#root is reduced to {role, inputs, outputs} unless detail is explicitly 'full', regardless of include_resolution."
+          "When element_kind is capacity, functional.#root is reduced to {role, inputs, outputs, invocation_notes} unless detail is explicitly 'full', regardless of include_resolution."
         ],
         "success": [
           "On success, the capacity returns result entries with ok=true, element identity fields, a navigation path, and descriptor containing the filtered descriptor sections in source key order.",
           "Per-item resolution failures remain encoded inside result entries instead of failing the whole call once params.input is valid."
         ],
         "failure": [
-          "The capacity fails when params.input is missing or is not a non-empty array.",
-          "Individual items return ok=false entries when the element cannot be resolved, escapes scope, is invalid JSON, or is unsupported."
+          "code invalid, reason \"missing params\": params.input is missing or is not a non-empty array.",
+          "Each failing item returns ok=false with error.code: invalid_item (the item is not an object), resolve_failed (unknown or unsupported element_kind, matter or structure, or no name), scope_violation (the resolved path escapes the Context; a defence in depth, names are validated before), not_found or read_fail (the descriptor file is absent or unreadable), invalid_json (it is not a JSON object). For an external caller, a read_fail item carries the fixed message \"the element cannot be read\" instead of the engine's error text, and a refused element is answered as an absent one (engine/SECURITY.md 4.4)."
         ],
         "notes": [
           "read.meaning targets local element descriptors under the current context only.",

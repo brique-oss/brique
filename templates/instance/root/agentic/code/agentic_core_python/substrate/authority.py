@@ -18,13 +18,15 @@ from .ids import CONTEXT
 from .memory import CONTEXT as MEMORY_CONTEXT
 
 # The capacities agentic_core binds (bindings.py); a contract test keeps the two lists equal.
-OWN_CAPACITIES = frozenset({
-    "continuity.create", "continuity.delete", "continuity.project", "continuity.succeed", "continuity.stranded",
-    "input.answer", "input.request", "mailbox.send", "mailbox.read", "mailbox.ack", "mailbox.release",
-    "pilot.activate", "pilot.infer", "pilot.launch", "reading.mark",
-})
+OWN_CAPACITIES = {
+    f"{CONTEXT}/continuity": frozenset({"continuity.create", "continuity.delete", "continuity.unlink", "continuity.remove_owned", "continuity.project", "continuity.materialize", "projection.select", "continuity.succeed", "continuity.stranded", "reading.mark"}),
+    f"{CONTEXT}/input": frozenset({"input.answer", "input.request"}),
+    f"{CONTEXT}/mailbox": frozenset({"mailbox.send", "mailbox.route", "mailbox.wake", "mailbox.read", "mailbox.ack", "mailbox.release"}),
+    f"{CONTEXT}/runtime": frozenset({"pilot.activate", "pilot.run", "pilot.step", "control.drain", "pilot.launch"}),
+    f"{CONTEXT}/cognition": frozenset({"pilot.infer", "request.compose", "inference.decide", "vocabulary.collect"}),
+}
 # The capacities of the subcontext memory, served by the same wrappers.
-OWN_MEMORY_CAPACITIES = frozenset({"memory.memorize", "memory.perceive", "memory.prepare", "memory.read"})
+OWN_MEMORY_CAPACITIES = frozenset({"memory.memorize", "memory.candidate.validate", "memory.document.compose", "memory.evocation.perceive", "memory.evocation.record", "memory.perceive", "memory.prepare", "memory.read"})
 
 
 def served_for_itself() -> bool:
@@ -33,7 +35,7 @@ def served_for_itself() -> bool:
     origin = (intention or {}).get("from") if isinstance(intention, dict) else None
     if not isinstance(origin, dict):
         return False
-    return ((origin.get("context") == CONTEXT and origin.get("cap") in OWN_CAPACITIES)
+    return ((origin.get("cap") in OWN_CAPACITIES.get(origin.get("context"), ()))
             or (origin.get("context") == MEMORY_CONTEXT and origin.get("cap") in OWN_MEMORY_CAPACITIES))
 
 

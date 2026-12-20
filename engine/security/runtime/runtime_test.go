@@ -73,6 +73,9 @@ func (*runtimeTestReplay) Reserve(context.Context, replay.Key, string, time.Time
 func (*runtimeTestReplay) ReserveRefusal(context.Context, replay.Key, string, time.Time) (replay.Reservation, error) {
 	return replay.Reservation{}, nil
 }
+func (*runtimeTestReplay) ReserveWith(context.Context, replay.Key, string, time.Time, replay.ReserveOptions) (replay.Reservation, error) {
+	return replay.Reservation{}, nil
+}
 func (*runtimeTestReplay) MarkDispatched(replay.Key, string) error        { return nil }
 func (*runtimeTestReplay) RecordRunning(replay.Key, string, []byte) error { return nil }
 func (*runtimeTestReplay) Complete(replay.Key, string, []byte) error      { return nil }

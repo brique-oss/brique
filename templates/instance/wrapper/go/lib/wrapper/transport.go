@@ -20,12 +20,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	neturl "net/url"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/websocket"
@@ -62,6 +65,11 @@ func (t *TransportClient) Connect(ctx context.Context) error {
 		if err == nil {
 			t.conn = conn
 			return nil
+		}
+		// The URL carries the launch secret in /k/<secret>/: only the cause is kept, never the URL (vector V12).
+		var dialErr *websocket.DialError
+		if errors.As(err, &dialErr) {
+			err = dialErr.Err
 		}
 		if attempt == 5 || !isRefused(err) {
 			return fmt.Errorf("transport connect: %w", err)
@@ -173,11 +181,22 @@ func isExpectedClose(err error) bool {
 	if err == nil {
 		return false
 	}
-	s := err.Error()
-	return strings.Contains(s, "use of closed") ||
-		strings.Contains(s, "EOF") ||
-		strings.Contains(s, "connection reset") ||
-		strings.Contains(s, "connection refused")
+	err = dialCause(err)
+	return errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// dialCause returns the network error inside a websocket.DialError, which does not unwrap it
+// itself; any other error is returned unchanged. The kind of an error is read, never its words.
+func dialCause(err error) error {
+	var dial *websocket.DialError
+	if errors.As(err, &dial) && dial.Err != nil {
+		return dial.Err
+	}
+	return err
 }
 
 // ResolveWrapperURL reads context.json from ctxDir and returns the WebSocket URL
@@ -241,15 +260,11 @@ func ResolveWrapperURL(ctxDir, wrapperName string) (string, error) {
 	return "", fmt.Errorf("wrapper interface %q not found in context.json", wrapperName)
 }
 
-// isRefused checks for connection refused — used at startup to exit cleanly.
-func isRefused(err error) bool {
-	var opErr *net.OpError
-	if err == nil {
-		return false
-	}
-	if ne, ok := err.(*net.OpError); ok {
-		opErr = ne
-		_ = opErr
-	}
-	return strings.Contains(err.Error(), "connection refused")
+// IsConnectionRefused reports whether err is a refused connection to the engine: the wrapper was
+// started while its context was not listening, and exits quietly. Used by the generated main.go.
+func IsConnectionRefused(err error) bool {
+	return err != nil && errors.Is(dialCause(err), syscall.ECONNREFUSED)
 }
+
+// isRefused checks for connection refused — used at startup to retry, then to exit cleanly.
+func isRefused(err error) bool { return IsConnectionRefused(err) }

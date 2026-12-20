@@ -8,9 +8,12 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 
 	"brique_engine/contracts/deployment"
 	"brique_engine/platform/protectedfile"
@@ -102,9 +105,34 @@ func (s Store) BootstrapPrepared(ctx context.Context, profile PreparedProfile, o
 				return s.write(*registry)
 			}
 		}
-		return errors.New("existing launcher registry differs from the prepared deployment")
+		return preparedDifference(registry.Instances[0], instance)
 	})
 	return instance, err
+}
+
+// preparedDifference is the refusal of a prepared deployment that no longer matches the registered one: it names
+// the fields of deployment.json that changed, and for the signing key fingerprint both key IDs (public values).
+func preparedDifference(registered, next Instance) error {
+	var fields []string
+	if registered.Prepared != nil && next.Prepared != nil {
+		before, after := reflect.ValueOf(registered.Prepared.Manifest), reflect.ValueOf(next.Prepared.Manifest)
+		for index := range before.NumField() {
+			if !reflect.DeepEqual(before.Field(index).Interface(), after.Field(index).Interface()) {
+				name, _, _ := strings.Cut(before.Type().Field(index).Tag.Get("json"), ",")
+				fields = append(fields, name)
+			}
+		}
+	}
+	if slices.Contains(fields, "expected_public_key_fingerprint") {
+		return fmt.Errorf("deployment.json expects signing key %s but the deployment was registered with %s; "+
+			"expected_public_key_fingerprint must be the key ID of machine/keys/message-signer.pem",
+			next.Prepared.Manifest.ExpectedPublicKeyFingerprint, registered.Prepared.Manifest.ExpectedPublicKeyFingerprint)
+	}
+	if len(fields) > 0 {
+		return fmt.Errorf("existing launcher registry differs from the prepared deployment: deployment.json changed %s",
+			strings.Join(fields, ", "))
+	}
+	return errors.New("existing launcher registry differs from the prepared deployment")
 }
 
 func (instance Instance) validPrepared() bool {

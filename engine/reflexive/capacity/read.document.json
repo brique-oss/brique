@@ -43,7 +43,7 @@
       "transformation_contract": {
         "morphing": "A list of requested document names becomes a per-item document target result set describing the reachable descriptor and content state for each local document.",
         "invariants": [
-          "Each requested document contributes one result entry preserving the requested name.",
+          "Each requested document contributes one result entry preserving the requested name. An item that is not an object is skipped; a list without any object item is invalid params.",
           "Document resolution is anchored by the descriptor under document/<name>.json; there is no fallback to raw files without a descriptor.",
           "A caller of another instance is admitted like any external caller: each document is decided on its own (document/read on the context, for that name), and a refused document answers exactly as an absent one (descriptor_not_found).",
           "A caller of another instance never receives a filesystem path of this machine: target.abs is left out, and the content travels in data.",
@@ -55,9 +55,9 @@
           "Each successful item returns ok=true and a target describing either a local content pointer or an external reference, and data when it is asked or the caller is another instance."
         ],
         "failure": [
-          "The capacity fails when params.items is missing or empty.",
-          "Individual items return ok=false entries when the name is missing, the descriptor is absent, invalid or not readable by the caller, or the resolved local content path is invalid or missing.",
-          "An item whose data_range is invalid returns ok=false with reason invalid_request."
+          "code invalid, reason \"invalid params\": params.items is missing, not an array or empty.",
+          "Each failing item returns ok=false with error.code and error.details.reason: missing_name (invalid), invalid_name (not_found: the name is not a valid element name), missing_content_pointer (invalid: neither brique.file nor brique.ref), descriptor_not_found (not_found, also for a document the caller may not read), invalid_content_path (invalid), content_not_found (not_found), descriptor_read_error or content_stat_error (internal).",
+          "An item whose data_range is invalid returns ok=false, code invalid, reason invalid_request."
         ],
         "notes": [
           "The descriptor must contain brique.file (local pointer) or brique.ref (external reference) to resolve successfully.",

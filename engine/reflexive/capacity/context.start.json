@@ -37,18 +37,22 @@
         "morphing": "A start request for one or more on-disk-but-unloaded child contexts becomes a running ContextLoop for each child that could be started, with a per-child outcome reported back to the caller.",
         "invariants": [
           "Each requested child must be a direct child name of the addressed context (single path segment).",
-          "The addressed (parent) context must itself be running.",
-          "A child must not already be loaded in memory — use context.restart for an already-running child; such a child is reported with ok=false and an explanatory reason.",
-          "A context.json must already exist on disk at <parent_dir>/<child> for each requested child — context.start never creates it. Use edit.create with type \"context\" first.",
-          "Children are processed sequentially and independently — one child's failure does not prevent the others from being attempted."
+          "Children are processed sequentially and independently, in request order: one child's failure does not prevent the others from being attempted. The child operations of one context never overlap: a second start, stop or restart waits for the first to finish.",
+          "The per-child reason is a human-readable text: callers decide on ok, never on its words.",
+          "A caller whose control is restricted to some children (engine/SECURITY.md) gets ok=false with reason \"child not found\" for a child it may not control, which is never touched, and the same words for a child that does not exist.",
+          "The addressed (parent) context must be running when the child is attached; otherwise the child is reported ok=false.",
+          "A child already loaded in memory is reported ok=false (use context.restart).",
+          "A context.json must already exist on disk at <parent_dir>/<child>: context.start never creates it. Use edit.create with type \"context\" first.",
+          "In a deployed instance (prepared runtime), every wrapper of the child's subtree must belong to the prepared inventory; otherwise the child is reported ok=false and is not started.",
+          "Every error of the control family carries origin control and a details.reason: unknown_cap for an unknown control capacity (code invalid), handler_panic when the operation panics (code internal)."
         ],
         "success": [
           "response.status is \"ok\" only when every requested child started successfully.",
-          "payload.result always lists one entry per requested child, in request order, whether the overall response is ok or error."
+          "payload.result always lists one entry per requested child, in request order: { child, ok, reason when ok is false }."
         ],
         "failure": [
-          "response.status is \"error\" (code: refused) when params.child is valid but at least one requested child failed to start; response.error.details.result carries the same per-child breakdown as the ok payload.",
-          "response.status is \"error\" (code: invalid) when params.child is missing, empty, or neither a string nor an array of strings — no child is attempted in this case."
+          "code refused, reason child_operation_failed: params.child is valid but at least one requested child failed to start; response.error.details.result carries the same per-child breakdown as the ok payload.",
+          "code invalid, reason invalid_child: params.child is missing, empty, or neither a string nor an array of strings; no child is attempted. Names are trimmed; in a list, entries that are not strings or are blank are ignored, and a list without any name is invalid."
         ],
         "notes": [
           "This is the cold-start path for a child context created after its parent already started — createChildrenFromDescriptor only loads children_list entries at parent startup time.",

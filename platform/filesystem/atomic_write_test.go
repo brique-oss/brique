@@ -1,9 +1,11 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -58,5 +60,24 @@ func TestCopyFileAtomic(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "hello" {
 		t.Fatalf("dst = %q", b)
+	}
+}
+
+// A directory that cannot be flushed is reported: the replacement is in place but
+// its name may not survive a crash (review decision C).
+func TestWriteFileAtomicReportsADirectoryThatCannotBeFlushed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot sync a directory")
+	}
+	flushFailure := errors.New("flush refused")
+	previous := syncDirectory
+	syncDirectory = func(string) error { return flushFailure }
+	t.Cleanup(func() { syncDirectory = previous })
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := WriteFileAtomic(path, []byte("new"), 0o600); !errors.Is(err, flushFailure) {
+		t.Fatalf("WriteFileAtomic = %v, want the flush failure", err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "new" {
+		t.Fatalf("content %q, %v", raw, err)
 	}
 }

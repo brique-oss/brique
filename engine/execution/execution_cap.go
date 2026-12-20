@@ -103,9 +103,7 @@ func (l *ExecutionLoop) execWrapperFailed(in circulation.Intention) {
 		}
 	}
 
-	if st.ReadyErr == nil {
-		st.ReadyErr = fmt.Errorf("%s", msg)
-	}
+	st.FailReadiness(fmt.Errorf("%s", msg), true)
 	ch := st.GetReadyCh()
 	if ch != nil {
 		close(ch)
@@ -144,7 +142,7 @@ func (l *ExecutionLoop) execWrapperStart(in circulation.Intention) {
 	}
 	// Delegates build + start + wait to ensureWrapperReady, which emits an
 	// error response itself on any failure path. On success it emits nothing
-	// (its normal callers, e.g. runUserJob, just continue their own pipeline
+	// (its normal callers, e.g. runUserJobAuthorized, just continue their own pipeline
 	// instead of responding) — so the OK response for this capacity's own
 	// contract must be emitted here explicitly.
 	if abort := l.ensureWrapperReady(name, in); abort {
@@ -213,15 +211,19 @@ func (l *ExecutionLoop) signalWrapperStop(in circulation.Intention) bool {
 		return true
 	}
 	st.Lock()
-	st.ProcState = junction.ProcStopping
-	st.StopRequestedAt = time.Now()
+	// Only a live process is stopping: a wrapper that never ran, or already
+	// exited, keeps its state instead of looking alive (wrapperProcLive).
+	if wrapperProcLive(st.ProcState) {
+		st.ProcState = junction.ProcStopping
+		st.StopRequestedAt = time.Now()
+	}
 	pid := st.PID
 	st.Unlock()
 
 	l.emitToComm(l.wrapperStopIntention(name))
 
-	if cfg.StopTimeoutMs > 0 && pid > 0 {
-		timeout := time.Duration(cfg.StopTimeoutMs) * time.Millisecond
+	if pid > 0 {
+		timeout := cfg.stopGrace()
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
@@ -259,9 +261,8 @@ func (l *ExecutionLoop) execWrapperRestart(in circulation.Intention) {
 	}
 	// Wait for process to exit or stop timeout to elapse before restarting.
 	cfg, ok := l.getWrapperCfg(name)
-	if ok && cfg.StopTimeoutMs > 0 {
-		timeout := time.Duration(cfg.StopTimeoutMs) * time.Millisecond
-		deadline := time.NewTimer(timeout)
+	if ok {
+		deadline := time.NewTimer(cfg.stopGrace())
 		defer deadline.Stop()
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
@@ -285,6 +286,14 @@ func (l *ExecutionLoop) execWrapperRestart(in circulation.Intention) {
 				}
 			}
 		}
+	}
+	// A restart is asked for: the failure of a previous launch does not hold it back (zone C-02).
+	if st, ok := l.frame.Wrappers[name]; ok {
+		st.Lock()
+		if !st.GetBuilding() && !st.GetStarting() {
+			st.ReadyErr, st.ReadyFailedAt = nil, time.Time{}
+		}
+		st.Unlock()
 	}
 	// Start the wrapper again. On failure ensureWrapperReady emits its own
 	// error response; on success it emits nothing, so the OK response for
@@ -351,6 +360,10 @@ func (l *ExecutionLoop) handleExecutionIntention(in circulation.Intention) {
 		go func() { defer l.wg.Done(); defer shared.Recover(l.answerPanic(in)); l.execWrapperRestart(in) }()
 
 	default:
-		// unknown cap: ignore
+		// An unknown execution capacity is answered like in every other family, so
+		// that its caller does not wait for its own deadline (engine/README.md EC-5).
+		l.emitResponseError(errorResp(in, circulation.ValueCodeNotFound,
+			map[string]any{circulation.KeyReason: circulation.ValueReasonUnknownCap, "cap": in.To.Cap},
+			"capacity is unknown"))
 	}
 }

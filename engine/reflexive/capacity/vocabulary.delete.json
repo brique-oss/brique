@@ -33,22 +33,26 @@
       },
       "effects": {
         "projection_db": "The root vocabulary projection may delete the targeted subtree.",
-        "vocabulary_overlay": "The root vocabulary overlay file may be rewritten without the deleted path."
+        "vocabulary_overlay": "The path and its associations are removed in SQLite, and the merged vocabulary artifacts are regenerated."
       },
       "transformation_contract": {
         "morphing": "A root vocabulary path deletion request becomes a projection and overlay state where the targeted vocabulary subtree has been removed, with explicit deletion statistics.",
         "invariants": [
-          "vocabulary.delete is root-only and targets a single resolved vocabulary path.",
+          "vocabulary.delete is root-only and targets a single resolved vocabulary path. params.path is absolute in the vocabulary (it starts with the axis) and accepts dot or slash separators.",
           "Deletion removes the targeted node from the SQLite vocabulary projection and removes the same path from vocabulary.json when present.",
-          "The capability does not rebuild the full projection; it performs a targeted projected subtree deletion."
+          "The capability does not rebuild the full projection; it performs a targeted projected subtree deletion.",
+          "Deleting a vocabulary path removes it from every provenance source, including explicit enrichment and retained Context observations."
         ],
         "success": [
           "On success, vocabulary.delete returns the deleted_path and duration_ms.",
-          "Successful deletion rewrites the overlay best-effort after the projected subtree delete succeeds."
+          "Successful deletion finalizes the provenance and merged vocabulary artifacts after the projected deletion succeeds."
         ],
         "failure": [
-          "The capacity is refused outside the root context.",
-          "The capacity fails when params.path is missing, when the path does not exist in the projection, or when the projected deletion cannot be committed."
+          "code refused, reason not_root: the call is not addressed to /root.",
+          "code invalid, reason missing_path: params.path is missing.",
+          "code not_found, reason path_not_found: the path does not exist in the projection; code unavailable, reason query_failed: the projection cannot be read while resolving the path.",
+          "code unavailable, reason db_open_failed or tx_begin_failed; code configuration, reason schema_create_failed; code internal, reason vocab_source_failed, scan_failed, meta_failed or delete_failed: the projected deletion cannot be committed, and nothing is deleted.",
+          "code internal, reason write_failed: the deletion is committed but vocabulary.json or vocabulary.llm.txt cannot be written. The vocabulary stays marked pending and the next finalizing pass regenerates both files."
         ],
         "notes": [
           "The response does not count removed descendants; it only echoes the targeted deleted_path.",

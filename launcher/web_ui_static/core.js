@@ -32,6 +32,8 @@ export async function api(path, method = "GET", body) {
   if (!response.ok) {
     const error = new Error(data.error || "error " + response.status);
     error.status = response.status;
+    // The page decides on the code (in_progress, conflict, not_found…), never on the words of the error.
+    error.code = data.code || "";
     throw error;
   }
   return data;

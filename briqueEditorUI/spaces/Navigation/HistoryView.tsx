@@ -15,6 +15,7 @@
  */
 
 import { usePreview } from "../Overlay/PreviewContext.js";
+import { isModKey } from "../shared/platformKeys.js";
 import { useOpen } from "../Overlay/OpenContext.js";
 import type { InspectionTarget } from "../Inspection/contracts.js";
 
@@ -65,14 +66,14 @@ function HistoryBubble({
   onActivateContext: (ctx: string) => void;
   onOpenInNewTab: (t: InspectionTarget) => void;
 }) {
-  const { requestPreview } = usePreview();
+  const { requestPreview, dismissPreview } = usePreview();
   const { requestOpen } = useOpen();
 
   return (
     <div
       style={styles.bubble}
       onClick={(e) => {
-        if (e.metaKey) { onActivateContext(target.context); return; }
+        if (isModKey(e)) { dismissPreview(); onActivateContext(target.context); return; }
         if (e.shiftKey && (target.elementKind === "document" || target.elementKind === "matter")) {
           requestOpen({ elementKind: target.elementKind, elementName: target.elementName, context: target.context });
           return;

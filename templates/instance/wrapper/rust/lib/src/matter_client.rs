@@ -131,9 +131,25 @@ pub(crate) fn dump_lines(lines: &[Map<String, Value>]) -> Result<String, Error> 
     Ok(out)
 }
 
-/// The pause after a lost race, attempt number `attempt` (0 for the first): random up to a bound that doubles up to a cap.
-pub(crate) fn guarded_write_pause(attempt: u32, random: f64, base_ms: i64, cap_ms: i64) -> Duration {
-    let bound = (cap_ms as f64).min(base_ms as f64 * 2f64.powi(attempt.min(30) as i32));
+/// Run a guarded operation until it succeeds or exhausts its attempts. A step
+/// returns `Ok(None)` on a revision conflict. Other errors leave the loop immediately.
+pub fn retry_on_conflict<T, E>(
+    attempts: i64,
+    mut step: impl FnMut() -> Result<Option<T>, E>,
+    mut pause: impl FnMut(u32),
+) -> Result<Option<T>, E> {
+    for attempt in 0..attempts.max(1) {
+        if let Some(result) = step()? {
+            return Ok(Some(result));
+        }
+        pause(attempt.min(u32::MAX as i64) as u32);
+    }
+    Ok(None)
+}
+
+/// Random backoff for a lost revision race. The bound doubles on each attempt up to the cap.
+pub fn guarded_write_pause(attempt: u32, random: f64, base_ms: i64, cap_ms: i64) -> Duration {
+    let bound = cap_ms.min(base_ms.saturating_mul(1i64 << attempt.min(30))) as f64;
     Duration::from_secs_f64((random * bound).max(0.0) / 1000.0)
 }
 
@@ -186,8 +202,13 @@ impl MatterClient {
     /// as Python's `MatterClient(runtime, context, from_cap=..., from_context=...)`): its calls carry the capacity `from_cap` of
     /// `from_context` (relative to the wrapper root) as their origin, and the wrapper's own authority, never a delegation.
     pub fn own(runtime: &Runtime, context: &str, from_context: &str, from_cap: &str) -> MatterClient {
-        let origin = crate::Intention { to: crate::Address::new(from_context, from_cap, crate::TYPE_EXECUTION), ..Default::default() };
-        MatterClient::new(runtime.clone(), CallScope { intention: Some(std::sync::Arc::new(origin)), ..Default::default() }, context.into())
+        let origin =
+            crate::Intention { to: crate::Address::new(from_context, from_cap, crate::TYPE_EXECUTION), ..Default::default() };
+        MatterClient::new(
+            runtime.clone(),
+            CallScope { intention: Some(std::sync::Arc::new(origin)), ..Default::default() },
+            context.into(),
+        )
     }
 
     /// The same client for the Matters of another context.
@@ -399,25 +420,26 @@ impl MatterClient {
         mut compute: impl FnMut(&Map<String, Value>) -> Result<(Option<Map<String, Value>>, T), Error>,
     ) -> Result<T, Error> {
         let attempts = settings::setting_int("BRIQUE_CAS_ATTEMPTS").max(1);
-        for attempt in 0..attempts {
+        let step = || {
             let view = self.read(matter_id)?;
             let (next, result) = compute(&view.content)?;
             let Some(next) = next else {
-                return Ok(result);
+                return Ok(Some(result));
             };
             match self.write(matter_id, &next, Some(view.revision)) {
-                Ok(_) => return Ok(result),
-                Err(err) if crate::is_revision_mismatch(err.as_ref()) => {
-                    std::thread::sleep(guarded_write_pause(
-                        attempt as u32,
-                        crate::ids::random_unit(),
-                        settings::setting_int("BRIQUE_CAS_PAUSE_BASE_MS"),
-                        settings::setting_int("BRIQUE_CAS_PAUSE_CAP_MS"),
-                    ));
-                }
-                Err(err) => return Err(err),
+                Ok(_) => Ok(Some(result)),
+                Err(err) if crate::is_revision_mismatch(err.as_ref()) => Ok(None),
+                Err(err) => Err(err),
             }
-        }
-        Err(concurrency_exhausted(matter_id, attempts))
+        };
+        retry_on_conflict(attempts, step, |attempt| {
+            std::thread::sleep(guarded_write_pause(
+                attempt,
+                crate::ids::random_unit(),
+                settings::setting_int("BRIQUE_CAS_PAUSE_BASE_MS"),
+                settings::setting_int("BRIQUE_CAS_PAUSE_CAP_MS"),
+            ));
+        })?
+        .ok_or_else(|| concurrency_exhausted(matter_id, attempts))
     }
 }

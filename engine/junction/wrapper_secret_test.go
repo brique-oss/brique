@@ -88,7 +88,7 @@ func TestSplitWrapperSecret(t *testing.T) {
 }
 
 // secretListener starts a listener with one wrapper route and one plain route.
-func secretListener(t *testing.T, auth string, restricted func(string) bool) (*webSocketSharedListener, *WrapperSecrets, chan InterfaceIngressItem) {
+func secretListener(t *testing.T, auth string, restricted func(string) bool) (*webSocketSharedListener, *WrapperSecrets, chan *InterfaceIngressItem) {
 	t.Helper()
 	listener := newWebSocketSharedListener()
 	secrets := newWrapperSecrets()
@@ -100,7 +100,7 @@ func secretListener(t *testing.T, auth string, restricted func(string) bool) (*w
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	ingress := make(chan InterfaceIngressItem, 4)
+	ingress := make(chan *InterfaceIngressItem, 4)
 	codec := func(route *WebSocketRoute) {
 		route.Ingress = ingress
 		route.Decode = func([]byte) (circulation.Message, bool) { return circulation.Message{}, false }

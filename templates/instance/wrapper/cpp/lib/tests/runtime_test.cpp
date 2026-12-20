@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../wrapper/files.hpp"
 #include "../wrapper/json.hpp"
 #include "../wrapper/matter_client.hpp"
 #include "../wrapper/runtime.hpp"
@@ -705,6 +706,87 @@ static void run_running() {
     assert(count == seen);   // the heartbeat stopped with the scope
 }
 
+// A capacity bounds its own run (Wrapper.md §9.1): past its maximum duration the caller is answered `timeout` at once, a "running" of the
+// call is not sent any more, and the result returned later is dropped. A capacity within its bound answers as ever.
+static void run_max_duration() {
+    const auto fail = [](const std::string& what) { std::cerr << "max duration: " << what << "\n"; std::abort(); };
+    using wrapper::json::object_field;
+    using wrapper::json::string_field;
+    assert(wrapper::capacity_duration_key("/finance/", "invoice.check") == "finance/invoice.check");
+    assert(wrapper::capacity_duration_key("", "solve") == "solve");
+    ::unsetenv("BRIQUE_MAX_DURATION_MS");
+    const std::string declared = "{\"finance/invoice.check\": 1800000, \"solve\": 0, \"bad\": \"x\"}";
+    assert(wrapper::capacity_max_duration(declared, "finance", "invoice.check") == std::chrono::milliseconds(1800000));
+    assert(wrapper::capacity_max_duration(declared, "", "solve") == std::chrono::milliseconds(120000));
+    assert(wrapper::capacity_max_duration(declared, "", "bad") == std::chrono::milliseconds(120000));
+    assert(wrapper::capacity_max_duration("not json", "", "other") == std::chrono::milliseconds(120000));
+
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_max_duration_" + wrapper::new_id());
+    std::filesystem::create_directories(dir);
+    { std::ofstream(dir / "context.json") << "{}"; }
+    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
+    setenv("BRIQUE_CTX_ID", "/root", 1);
+    setenv("BRIQUE_WRAPPER_NAME", "w", 1);
+    setenv("BRIQUE_CAPACITY_MAX_DURATION_MS", "{\"sub/cpp.slow\": 150, \"cpp.quick\": 5000}", 1);
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<std::string> sent;
+    bool release = false;
+    {
+        wrapper::Runtime runtime;
+        runtime.send_hook = [&](const std::string& frame) {
+            std::lock_guard<std::mutex> lock(mu);
+            sent.push_back(object_field(frame, "response", "{}"));
+            cv.notify_all();
+        };
+        wrapper::BindingsFragment fragment;
+        fragment.capacities.push_back(wrapper::CapacityBinding{"sub", "cpp.slow", [&](const wrapper::ParamsView&) {
+            std::unique_lock<std::mutex> lock(mu);
+            while (!cv.wait_for(lock, std::chrono::milliseconds(20), [&] { return release; })) {   // says running until released
+                lock.unlock();
+                runtime.notify_running();
+                lock.lock();
+            }
+            return std::string("{\"late\":true}");
+        }, false});
+        fragment.capacities.push_back(wrapper::CapacityBinding{"", "cpp.quick", [](const wrapper::ParamsView&) { return std::string("{\"ok\":true}"); }, false});
+        runtime.register_bindings(fragment);
+        const auto intention = [](const std::string& id, const std::string& context, const std::string& cap) {
+            return "{\"kind\":\"intention\",\"intention\":{\"intention_id\":\"" + id + "\",\"await_response\":true,\"to\":{\"context\":\"" + context +
+                   "\",\"cap\":\"" + cap + "\",\"type\":\"user\"},\"from\":{\"context\":\"/root/caller\",\"cap\":\"c\",\"type\":\"user\"},\"params\":{}}}";
+        };
+        const auto finals = [&] {
+            std::vector<std::string> out;
+            for (const auto& response : sent) if (string_field(response, "status") != "running") out.push_back(response);
+            return out;
+        };
+        runtime.deliver_for_test(intention("slow", "@wrapper_w:/sub", "cpp.slow"));
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            if (!cv.wait_for(lock, std::chrono::seconds(3), [&] { return !finals().empty(); })) fail("no answer at the maximum duration");
+            const std::string answer = finals().front();
+            if (string_field(answer, "status") != "error" || string_field(object_field(answer, "error"), "code") != "timeout" ||
+                string_field(object_field(object_field(answer, "error"), "details"), "reason") != "max_duration_exceeded") fail("the answer past the maximum duration is not timeout: " + answer);
+        }
+        std::size_t after_timeout = 0;
+        { std::lock_guard<std::mutex> lock(mu); after_timeout = sent.size(); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));   // the handler still says running: nothing may follow the final answer
+        { std::lock_guard<std::mutex> lock(mu); release = true; cv.notify_all(); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the late result is dropped
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (sent.size() != after_timeout) fail("a message left after the timeout answer: " + sent.back());
+        }
+        runtime.deliver_for_test(intention("quick", "@wrapper_w:/", "cpp.quick"));
+        std::unique_lock<std::mutex> lock(mu);
+        if (!cv.wait_for(lock, std::chrono::seconds(3), [&] { return finals().size() == 2; })) fail("a capacity within its bound did not answer");
+        const std::string quick = finals().back();
+        if (string_field(quick, "intention_id") != "quick" || string_field(quick, "status") != "ok") fail("quick answered " + quick);
+    }
+    ::unsetenv("BRIQUE_CAPACITY_MAX_DURATION_MS");
+    std::filesystem::remove_all(dir);
+}
+
 
 // A call keeps the references of its result; the ones the capacity resolves are forgotten, the others are released when it ends.
 // What the emission of a parameter posted is told apart from a reference the caller gave (Wrapper.md §17.3).
@@ -736,6 +818,65 @@ static void run_call_releases() {
         for (const std::string& ref : *wrapper::current_execution.held_results) runtime.release(ref);
     }
     assert(runtime.transit_files() == 0);
+    std::filesystem::remove_all(dir);
+}
+
+// Once the waits were cancelled (the connection closed), a new wait fails at once with "cancelled", as in the Python, Go and Rust runtimes.
+static void run_cancelled_waits() {
+    const auto dir = std::filesystem::temp_directory_path() / ("brique_cpp_cancel_" + wrapper::new_id());
+    std::filesystem::create_directories(dir);
+    { std::ofstream(dir / "context.json") << "{}"; }
+    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
+    setenv("BRIQUE_CTX_ID", "/root", 1);
+    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    wrapper::Runtime runtime;
+    runtime.register_bindings(wrapper::BindingsFragment{});
+    runtime.cancel_all("stopped");
+    bool cancelled = false;
+    try {
+        wrapper::OutboundParams params;
+        params.to_context = "/root/other";
+        params.to_cap = "never";
+        runtime.emit_and_wait(params);
+    } catch (const wrapper::CallError& error) {
+        cancelled = error.code() == "cancelled";
+    }
+    assert(cancelled);
+    std::filesystem::remove_all(dir);
+}
+
+static void run_reusable_primitives() {
+    wrapper::KeyedLocks locks;
+    {
+        wrapper::CriticalSection section(locks, {"b", "a", "a"});
+        assert(locks.size() == 2);
+    }
+    assert(locks.size() == 0);
+
+    int steps = 0, pauses = 0;
+    const auto result = wrapper::retry_on_conflict(3, [&]() -> std::optional<int> {
+        if (++steps == 2) return 7;
+        return std::nullopt;
+    }, [&](long long) { ++pauses; });
+    assert(result == 7 && steps == 2 && pauses == 1);
+
+    const auto dir = std::filesystem::temp_directory_path() / ("brique_cpp_atomic_" + wrapper::new_id());
+    std::filesystem::create_directory(dir);
+    const auto path = dir / "value.json";
+    wrapper::write_atomic(path, "1");
+    wrapper::write_atomic(path, "2");
+    {
+        std::ifstream input(path);
+        assert(input.get() == '2' && input.get() == EOF);
+    }
+    bool failed = false;
+    try {
+        wrapper::write_atomic(dir, "cannot replace a directory");
+    } catch (const std::system_error&) {
+        failed = true;
+    }
+    assert(failed);
+    assert(std::distance(std::filesystem::directory_iterator(dir), {}) == 1);
     std::filesystem::remove_all(dir);
 }
 
@@ -958,5 +1099,8 @@ int main() {
     run_error_kinds();
     run_settings();
     run_running();
+    run_max_duration();
+    run_reusable_primitives();
+    run_cancelled_waits();
     return 0;
 }
