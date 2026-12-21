@@ -12,7 +12,7 @@
 // Nothing is written in the repository: builds and copies go to a temporary directory removed at the end.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,31 @@ for (const script of ["typecheck", "test:brique-editor", "test:spark", "test:dep
     return run("npm", ["run", "-s", script]);
   });
 }
+
+// 4b. Dependencies: no known high or critical vulnerability, and new instances get the Electron of the repository.
+// Electron is kept on a supported major (^x.y.z takes its fixes); a vulnerable major appears here, as 41 did.
+step("npm audit (high and critical)", () => {
+  const audit = run("npm", ["audit", "--audit-level=high"]);
+  if (!audit.ok && /ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network/i.test(audit.output)) return { skipped: "registry unreachable" };
+  return audit;
+});
+step("instance template uses the Electron of the repository", () => {
+  const range = (file) => {
+    const manifest = JSON.parse(readFileSync(path.join(root, file), "utf8"));
+    return manifest.devDependencies?.electron ?? manifest.dependencies?.electron;
+  };
+  const repository = range("package.json"), template = range("templates/instance/package.json");
+  return { ok: repository === template, output: `package.json has electron ${repository}, the instance template ${template}` };
+});
+
+step("instance template lockfile matches its package.json and has no high vulnerability", () => {
+  const template = path.join(root, "templates/instance");
+  const locked = run("npm", ["ci", "--dry-run", "--ignore-scripts", "--offline"], { cwd: template });
+  if (!locked.ok) return { ok: false, output: "templates/instance/package-lock.json does not match its package.json: run npm install --package-lock-only there\n" + locked.output };
+  const audit = run("npm", ["audit", "--audit-level=high"], { cwd: template });
+  if (!audit.ok && /ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network/i.test(audit.output)) return { skipped: "registry unreachable" };
+  return audit;
+});
 
 // 5. The wrapper libraries.
 const wrapper = (...parts) => path.join(root, "templates/instance/wrapper", ...parts);

@@ -24,17 +24,22 @@ import { usePreview } from "../Overlay/PreviewContext.js";
 import { isModKey } from "../shared/platformKeys.js";
 import { useOpen } from "../Overlay/OpenContext.js";
 import { BROWSE_QUERY_LIMIT, mergeBrowseAnswers, type BrowseResult } from "./browseResults.js";
+import { browseHint, meaningQueryFilters } from "./browseFilter.js";
+import { formatGesture } from "../shared/platformKeys.js";
 
 const ROOT_CONTEXT = "/root";
 
 export type BrowseViewProps = {
+  /** The filter of the last Cmd+Enter: the one the results answer. */
   semanticFilter: CurrentSemanticFilter | null;
+  /** The filter of the current Semantic selection: what Cmd+Enter would ask. */
+  selectionFilter?: CurrentSemanticFilter | null;
   onTargetSelect: (target: InspectionTarget) => void;
   onActivateContext: (contextPath: string) => void;
   onOpenInNewTab?: (target: InspectionTarget) => void;
 };
 
-export function BrowseView({ semanticFilter, onTargetSelect, onActivateContext, onOpenInNewTab }: BrowseViewProps) {
+export function BrowseView({ semanticFilter, selectionFilter = null, onTargetSelect, onActivateContext, onOpenInNewTab }: BrowseViewProps) {
   const substrate = useRef(useBriqueSubstrate());
   const capabilityClient = useRef(createCapabilityClient(substrate.current));
   const querySeq = useRef(0);
@@ -69,12 +74,7 @@ export function BrowseView({ semanticFilter, onTargetSelect, onActivateContext, 
 
   return (
     <section aria-label="Browse Brique elements" style={styles.root}>
-      {browseState.kind === "idle" && (
-        <p style={styles.status}>
-          Configure a filter in Semantic Projection, then press{" "}
-          <kbd style={styles.kbd}>⌘ Enter</kbd> to browse.
-        </p>
-      )}
+      <BrowseHintLine hint={browseHint(semanticFilter, selectionFilter)} />
       {browseState.kind === "loading" && (
         <p style={styles.status}>Querying…</p>
       )}
@@ -166,22 +166,7 @@ async function runBrowseQuery(
   client: CapabilityClient,
   filter: CurrentSemanticFilter
 ): Promise<BrowseResult> {
-  const filters: CapabilityMeaningQueryFilter[] = filter.windows
-    .filter((w) => w.selectedKeys.length > 0 && w.activePath.length > 0)
-    .flatMap((w): CapabilityMeaningQueryFilter[] => {
-      if (w.valueLevel) {
-        return [{
-          path: w.activePath.join("."),
-          op: "EQ",
-          value: w.selectedKeys,
-          match: w.combinator === "AND" ? "ALL" : "ANY",
-        }];
-      }
-      return w.selectedKeys.map((key) => ({
-        path: [...w.activePath, key].join("."),
-        op: "EXISTS",
-      }));
-    });
+  const filters: CapabilityMeaningQueryFilter[] = meaningQueryFilters(filter);
 
   const kinds = filter.kinds.length > 0 ? filter.kinds : [undefined];
 
@@ -204,6 +189,22 @@ async function runBrowseQuery(
     truncated: r.payload?.truncated,
     error: r.error?.message,
   })));
+}
+
+// Cmd+Enter alone runs the query: this line always says what it would do, so it is never a hidden step.
+function BrowseHintLine({ hint }: { hint: ReturnType<typeof browseHint> }) {
+  const key = <kbd style={styles.kbd}>{formatGesture("{Mod} + Enter")}</kbd>;
+  if (hint === "select") {
+    return (
+      <p role="status" style={styles.status}>
+        Select values or keys in Semantic Projection (Use), then press {key} to browse. In Edit, the{" "}
+        <strong>Default</strong> button of a window chooses what is selected when the view is used.
+      </p>
+    );
+  }
+  if (hint === "run") return <p role="status" style={{ ...styles.status, ...styles.hint, ...styles.statusPending }}>Press {key} to browse the selection.</p>;
+  if (hint === "rerun") return <p role="status" style={{ ...styles.status, ...styles.hint, ...styles.statusPending }}>The selection changed: press {key} to browse it.</p>;
+  return <p role="status" style={{ ...styles.status, ...styles.hint }}>Results of the current selection · {key} to browse again.</p>;
 }
 
 const styles: Record<string, React.CSSProperties> = {
@@ -231,6 +232,14 @@ const styles: Record<string, React.CSSProperties> = {
   statusError: {
     color: "var(--syn-feedback-error)",
     fontStyle: "normal",
+  },
+  // The line above the results: close to them.
+  hint: {
+    padding: "8px 14px 2px",
+  },
+  statusPending: {
+    color: "var(--syn-nav-title)",
+    fontWeight: 600,
   },
   kbd: {
     fontSize: 10,

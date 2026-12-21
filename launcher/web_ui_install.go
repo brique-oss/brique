@@ -57,10 +57,20 @@ type deployRequest struct {
 type deployJob struct {
 	Target      *deploymentTarget `json:"target,omitempty"`
 	Step        string            `json:"step"`
+	StepSince   time.Time         `json:"step_since,omitzero"`
 	Running     bool              `json:"running"`
 	Error       string            `json:"error,omitempty"`
 	Remote      *remoteDeployment `json:"remote,omitempty"`
 	sourceAlias string
+}
+
+// advance makes step the current step of the job. A new step starts its clock, which the page shows as the time spent
+// on it; the same step announced again keeps it.
+func (job *deployJob) advance(step string) {
+	if step != job.Step || job.StepSince.IsZero() {
+		job.StepSince = time.Now().UTC()
+	}
+	job.Step = step
 }
 
 func (ui *WebUI) deploymentJob(r *http.Request) (any, int, error) {
@@ -131,7 +141,7 @@ func (ui *WebUI) installDeployment(parent context.Context, instance Instance, re
 	defer cancel()
 	job := deployJob{Target: &request.deploymentTarget, Step: "Checking destination", Running: true}
 	update := func(step string) {
-		job.Step = step
+		job.advance(step)
 		ui.deploymentMu.Lock()
 		ui.deployments[instance.Alias] = job
 		ui.deploymentMu.Unlock()

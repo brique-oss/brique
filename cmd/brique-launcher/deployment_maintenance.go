@@ -30,8 +30,8 @@ func runDeploymentBackup(args []string, stdout io.Writer, fail func(error) int) 
 		}
 		fmt.Fprintln(stdout, archive)
 		return 0
-	case len(args) == 7 && args[0] == "restore" && args[6] == "--source-stopped":
-		if err := deploymentMaintenance.RestoreColdBackup(args[1], args[2], args[3], args[4], args[5]); err != nil {
+	case len(args) == 8 && args[0] == "restore" && args[7] == "--source-stopped":
+		if err := deploymentMaintenance.RestoreColdBackup(args[1], args[2], args[3], args[4], args[5], args[6]); err != nil {
 			return fail(err)
 		}
 		fmt.Fprintln(stdout, args[2])

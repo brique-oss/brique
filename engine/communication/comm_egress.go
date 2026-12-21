@@ -258,7 +258,7 @@ func (l *CommLoop) routeEgressLocal(msg circulation.Message, source ...junction.
 
 		// Browser return channels are owned by root, including responses from
 		// a user Capacity running in a child Context.
-		if tag == "local_ui" || (tag == "public_web" && msg.Kind == circulation.ValueKindResponse) {
+		if tag == "local_ui" || (tag == "public_web" && publicWebOutbound(msg)) {
 			l.forwardToRoot(msg, source...)
 			return
 		}
@@ -465,9 +465,9 @@ func (l *CommLoop) routeEgressRoot(msg circulation.Message, source ...junction.D
 
 		if tag == "public_web" {
 			_, path, _ := parseAtAddress(toCtx)
-			if msg.Kind != circulation.ValueKindResponse || !l.sendToPublicBrowserUI(path, msg) {
+			if !publicWebOutbound(msg) || !l.sendToPublicBrowserUI(path, msg) {
 				l.sendToTrace(msg, circulation.ValueTraceCommDrop, circulation.ValueReasonInvalidToContextName,
-					"unknown public web response route")
+					"unknown public web route")
 			}
 			return
 		}

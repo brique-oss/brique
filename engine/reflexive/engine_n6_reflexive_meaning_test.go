@@ -514,9 +514,8 @@ func TestEngine_N6_REF_02_MeaningQueryReadsSeededProjection(t *testing.T) {
 			circulation.KeyElementKind: circulation.ValueMatter,
 			circulation.KeyFilters: []any{
 				map[string]any{
-					circulation.KeyPath:  "functional.music.classification.genres",
-					circulation.KeyOp:    circulation.ValueOpEXISTS,
-					circulation.KeyValue: "ignored-by-exists",
+					circulation.KeyPath: "functional.music.classification.genres",
+					circulation.KeyOp:   circulation.ValueOpEXISTS,
 				},
 			},
 			circulation.KeyOrderBy: circulation.ValueName,

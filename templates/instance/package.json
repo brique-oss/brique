@@ -2,8 +2,11 @@
   "name": "spark-brique-instance",
   "description": "Brique instance — npm install here to add UI dependencies",
   "private": true,
+  "scripts": {
+    "postinstall": "node -e \"require('electron')\""
+  },
   "dependencies": {
-    "electron": "^41.3.0",
+    "electron": "^45.8.2",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   }

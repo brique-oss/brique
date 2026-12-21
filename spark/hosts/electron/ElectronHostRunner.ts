@@ -120,51 +120,48 @@ function getElectronHostConfig(hostConfig: unknown): ElectronHostConfig | undefi
   return undefined;
 }
 
+// Electron 42+ no longer downloads its binary during npm install: the package
+// fetches it on first use, which fails from a VS Code extension host. The
+// instance package.json downloads it in postinstall; Spark only reads it.
 export function resolveElectronBinary(sparkRoot = process.cwd(), workspaceRoot = sparkRoot): string {
-  for (const root of new Set([sparkRoot, workspaceRoot])) {
-    const packageBinary = resolveElectronPackageBinary(root);
-    if (packageBinary && existsSync(packageBinary)) return packageBinary;
+  const roots = [...new Set([sparkRoot, workspaceRoot])];
+  let installedIn: string | null = null;
+  for (const root of roots) {
+    const packageRoot = resolveElectronPackageRoot(root);
+    if (!packageRoot) continue;
+    installedIn ??= root;
+    const binary = electronPackageBinary(packageRoot);
+    if (binary && existsSync(binary)) return binary;
   }
 
-  try {
-    const require = createRequire(path.join(sparkRoot, "package.json"));
-    const electronModule = require("electron") as unknown;
-    if (typeof electronModule === "string") return electronModule;
-    if (
-      typeof electronModule === "object" &&
-      electronModule !== null &&
-      typeof (electronModule as { default?: unknown }).default === "string"
-    ) {
-      return (electronModule as { default: string }).default;
-    }
-
+  if (installedIn) {
     throw new Error(
-      `Electron module resolved to ${typeof electronModule}, not an executable path`
+      `Electron is installed in ${installedIn} but its binary is not downloaded. Run npm install in ${installedIn}.`
     );
-  } catch {
-    throw new Error("Electron binary not found. Install 'electron' dependency.");
   }
+  throw new Error(`Electron is not installed in ${roots.join(" or ")}. Run npm install in ${sparkRoot}.`);
 }
 
-function resolveElectronPackageBinary(sparkRoot: string): string | null {
+function resolveElectronPackageRoot(root: string): string | null {
   try {
-    const requireFromSparkRoot = createRequire(path.join(sparkRoot, "package.json"));
-    const packageJsonPath = requireFromSparkRoot.resolve("electron/package.json");
-    const packageRoot = path.dirname(packageJsonPath);
-    const executablePathFile = path.join(packageRoot, "path.txt");
-
-    if (!existsSync(executablePathFile)) return null;
-
-    const executablePath = readFileSync(executablePathFile, "utf-8").trim();
-    if (!executablePath) return null;
-
-    const overrideDistPath = process.env.ELECTRON_OVERRIDE_DIST_PATH;
-    if (overrideDistPath) {
-      return path.join(overrideDistPath, executablePath);
-    }
-
-    return path.join(packageRoot, "dist", executablePath);
+    const requireFromRoot = createRequire(path.join(root, "package.json"));
+    return path.dirname(requireFromRoot.resolve("electron/package.json"));
   } catch {
     return null;
   }
+}
+
+function electronPackageBinary(packageRoot: string): string | null {
+  const executablePathFile = path.join(packageRoot, "path.txt");
+  if (!existsSync(executablePathFile)) return null;
+
+  const executablePath = readFileSync(executablePathFile, "utf-8").trim();
+  if (!executablePath) return null;
+
+  const overrideDistPath = process.env.ELECTRON_OVERRIDE_DIST_PATH;
+  if (overrideDistPath) {
+    return path.join(overrideDistPath, executablePath);
+  }
+
+  return path.join(packageRoot, "dist", executablePath);
 }

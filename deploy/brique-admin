@@ -20,7 +20,24 @@ deployment_files=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$deployment_files/brique-maintenance.sh"
 . "$deployment_files/brique-git.sh"
 
+# require_served_directory refuses to act through the containers of the Compose project when they serve another
+# deployment directory. The project name comes with ./admin, so a deployment restored beside its source and driven
+# by the source's ./admin with BRIQUE_DEPLOY_DIR shares it: start (compose up --no-recreate) would reuse the source's
+# container, with the source's mounts, and every command would then report the source as the restored deployment.
+require_served_directory() {
+    served=$(docker ps -aq --filter "label=com.docker.compose.project=${BRIQUE_PROJECT:?Set BRIQUE_PROJECT to the instance Compose project name}" \
+        --filter "label=com.docker.compose.service=brique")
+    [ -n "$served" ] || return 0
+    serving=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $served | sed -n 's/^BRIQUE_DEPLOY_DIR=//p' | sed -n 1p)
+    if [ "$serving" != "$BRIQUE_DEPLOY_DIR" ]; then
+        printf 'The Compose project %s serves %s, not %s. Fence that deployment (stop it and remove its containers) before acting on this one.\n' \
+            "$BRIQUE_PROJECT" "${serving:-another deployment}" "$BRIQUE_DEPLOY_DIR" >&2
+        exit 1
+    fi
+}
+
 compose() {
+    require_served_directory
     if [ -n "${BRIQUE_BIND_IP:-}" ]; then
         docker compose -f "$deployment_files/compose.yaml" -f "$deployment_files/compose.web.yaml" \
             -f "$deployment_files/compose.tls.yaml" "$@"
@@ -121,6 +138,7 @@ security() {
         check_manifest
         security_role=brique-security
         if [ -z "$offline" ]; then
+            require_served_directory
             running=$(docker compose -f "$deployment_files/compose.yaml" ps --status running -q brique)
             if [ -n "$running" ]; then
                 docker compose -f "$deployment_files/compose.yaml" exec -T brique \

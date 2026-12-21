@@ -4,19 +4,22 @@ import React from "react";
 import type { Metrics } from "./model/metrics.ts";
 import { styles } from "./styles.ts";
 
+// Billed tokens: written to the cache + uncached input + output (model/metrics.ts); what is read from the cache is shown apart.
+// The cache rate covers the whole conversation; the context is the one of the last inference; the conversation span runs
+// from its first to its last event, the time in model is apart.
 export const METRIC_LABELS = {
   button: "Metrics",
   close: "Close",
-  fresh: "new tokens",
+  fresh: "billed tokens",
   cached: "read from cache",
   inferences: "inferences",
   inference: "inference",
-  cacheRate: "cache rate",
-  context: "context",
-  window: "of the window",
+  cacheRate: "cache rate (whole conversation)",
+  context: "last context",
+  window: "of the model window",
   unavailable: "unavailable",
   modelTime: "time in model",
-  elapsed: "elapsed time",
+  elapsed: "conversation span",
   tools: "Tools",
   calls: "calls",
   failures: "failed",
@@ -25,7 +28,7 @@ export const METRIC_LABELS = {
   pilot: "from the pilot",
   errors: "errors",
   perInference: "Per inference",
-  columns: ["#", "context", "read", "written", "uncached", "output", "duration"],
+  columns: ["#", "context", "cache read", "cache written", "uncached input", "output", "duration"],
 } as const;
 
 const L = METRIC_LABELS;

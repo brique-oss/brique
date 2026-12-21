@@ -42,7 +42,7 @@
     "@types/react-dom": "^19.2.3",
     "@types/ws": "^8.18.2",
     "@vscode/vsce": "^3.9.1",
-    "electron": "^41.3.0",
+    "electron": "^45.8.2",
     "markdown-it": "^14.3.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^6.0.3"
@@ -70,6 +70,7 @@
     "ws": "^8.22.1"
   },
   "scripts": {
+    "postinstall": "node -e \"require('electron')\"",
     "clean": "node scripts/clean-dist.mjs",
     "generate:native-capacities": "node scripts/generate-native-capacity-catalog.mjs",
     "typecheck": "npm run generate:native-capacities && tsc -p tsconfig.json --noEmit",
@@ -87,13 +88,13 @@
     "vscode:deploy": "npm run vscode:package && npm run vscode:install",
     "start": "node dist/spark/index.js",
     "start:sandbox": "node dist/spark/index.js spark/test/sandbox/root/context.json",
-    "test:spark": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test spark/test/spark.test.ts spark/test/source-hygiene.test.ts spark/test/relay.test.ts spark/test/relay-reconnect.test.ts spark/test/replaced-notice.test.ts spark/test/lease-grants.test.ts spark/test/editor-paths-os.test.ts spark/test/root-view-name.test.ts spark/test/local-discovery.test.ts spark/test/web-publication.test.ts spark/test/authority-switch.test.ts spark/test/browser-bridge-protocol.test.ts spark/test/browser-extension-protocol.test.ts spark/test/browser-extension-service-worker.test.ts spark/test/browser-extension-relay.test.ts spark/test/browser-extension-lifecycle.test.ts spark/test/trace-files.test.ts spark/test/electron-host.test.ts spark/test/brique-launcher-lifetime.test.ts spark/test/agentic-ui-state.test.ts",
-    "test:brique-editor": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test briqueEditorUI/Brique_Substrate/test/brique-substrate.test.ts briqueEditorUI/spaces/Projection/Flow/SectionFlow/flowRefs.test.ts briqueEditorUI/spaces/Projection/Trace/traceExplorerModel.test.ts briqueEditorUI/spaces/Projection/Trace/traceReadNotices.test.ts briqueEditorUI/spaces/Projection/Structure/FocusView/structureTruncation.test.ts briqueEditorUI/spaces/shared/hoverPosition.test.ts briqueEditorUI/spaces/shared/platformKeys.test.ts briqueEditorUI/spaces/OperationalState/RuntimeSnapshot/interfaceQueue.test.ts briqueEditorUI/spaces/OperationalState/refusal.test.ts briqueEditorUI/spaces/Inspection/browseResults.test.ts briqueEditorUI/spaces/OperationalState/chainedPoll.test.ts briqueEditorUI/spaces/OperationalState/subtreeContexts.test.ts briqueEditorUI/React_Substrate_Adapter/connectionModel.test.ts briqueEditorUI/Brique_Substrate/test/silence-delay.test.ts briqueEditorUI/Brique_Substrate/test/capability-family.test.ts",
+    "test:spark": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test templates/instance/root/web/test/portalStatus.test.ts spark/test/spark.test.ts spark/test/source-hygiene.test.ts spark/test/relay.test.ts spark/test/relay-reconnect.test.ts spark/test/replaced-notice.test.ts spark/test/lease-grants.test.ts spark/test/editor-paths-os.test.ts spark/test/root-view-name.test.ts spark/test/local-discovery.test.ts spark/test/web-publication.test.ts spark/test/authority-switch.test.ts spark/test/browser-bridge-protocol.test.ts spark/test/browser-extension-protocol.test.ts spark/test/browser-extension-service-worker.test.ts spark/test/browser-extension-relay.test.ts spark/test/browser-extension-lifecycle.test.ts spark/test/trace-files.test.ts spark/test/electron-host.test.ts spark/test/electron-binary.test.ts spark/test/brique-launcher-lifetime.test.ts spark/test/agentic-ui-state.test.ts",
+    "test:brique-editor": "node --experimental-strip-types --loader ./spark/test/ts-resolve-loader.mjs --test briqueEditorUI/Brique_Substrate/test/brique-substrate.test.ts briqueEditorUI/spaces/Projection/Flow/SectionFlow/flowRefs.test.ts briqueEditorUI/spaces/Projection/Trace/traceExplorerModel.test.ts briqueEditorUI/spaces/Projection/Trace/traceReadNotices.test.ts briqueEditorUI/spaces/Projection/Structure/FocusView/structureTruncation.test.ts briqueEditorUI/spaces/shared/hoverPosition.test.ts briqueEditorUI/spaces/shared/platformKeys.test.ts briqueEditorUI/spaces/Inspection/browseFilter.test.ts briqueEditorUI/spaces/Inspection/inspectMeaning.test.ts briqueEditorUI/spaces/Projection/Semantic/VocabularyPathWindow/editValueClick.test.ts briqueEditorUI/spaces/OperationalState/RuntimeSnapshot/interfaceQueue.test.ts briqueEditorUI/spaces/OperationalState/refusal.test.ts briqueEditorUI/spaces/Inspection/browseResults.test.ts briqueEditorUI/spaces/OperationalState/chainedPoll.test.ts briqueEditorUI/spaces/OperationalState/subtreeContexts.test.ts briqueEditorUI/React_Substrate_Adapter/connectionModel.test.ts briqueEditorUI/Brique_Substrate/test/silence-delay.test.ts briqueEditorUI/Brique_Substrate/test/capability-family.test.ts",
     "benchmark:matter": "cd engine && go test ./matter -run '^$' -bench 'BenchmarkMatter(DataPlaneRead|ControlPlane)$' -benchmem -benchtime=2s -count=3",
     "qualify:matter-proxy": "node scripts/qualify-matter-proxy.mjs",
     "campaign:matter-m4": "node scripts/campaign/matter-proxy-m4.mjs",
     "campaign:browser-a2a": "node scripts/campaign/browser-a2a.mjs",
-    "test:deployment": "node --test scripts/qualify-matter-proxy.test.mjs scripts/build-runtime.test.mjs scripts/setup.test.mjs scripts/shortcut.test.mjs",
+    "test:deployment": "node --test scripts/qualify-matter-proxy.test.mjs scripts/build-runtime.test.mjs scripts/setup.test.mjs scripts/shortcut.test.mjs scripts/launcher-deployment-job.test.mjs scripts/launcher-remote-operation.test.mjs scripts/launcher-grant-verbs.test.mjs scripts/launcher-ask-text.test.mjs scripts/launcher-remote-activity.test.mjs",
     "test:pulse": "npm --prefix pulse/test test",
     "ci": "node scripts/ci.mjs",
     "ci:full": "node scripts/ci.mjs --full",

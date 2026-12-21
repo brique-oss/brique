@@ -59,7 +59,7 @@ cp "$requirements" "$target/installed.txt"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, artifacts, err := PrepareDeploymentWrappersHere(t.Context(), filepath.Join(instance, "root"), "linux/arm64", t.TempDir())
+	_, artifacts, err := PrepareDeploymentWrappersHere(t.Context(), filepath.Join(instance, "root"), "linux/arm64", t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

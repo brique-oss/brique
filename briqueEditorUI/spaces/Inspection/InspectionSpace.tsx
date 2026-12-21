@@ -19,6 +19,9 @@ import { useHostBridge } from "../../HostBridge/context.js";
 import { useBriqueSubstrate } from "../../React_Substrate_Adapter/context.js";
 import { createCapabilityClient } from "../../Brique_Substrate/capability/index.js";
 import { BrowseView } from "./BrowseView.js";
+import { browseFilterFrom } from "./browseFilter.js";
+import { canWriteMeaning, meaningPatches } from "./inspectMeaning.js";
+import { formatGesture } from "../shared/platformKeys.js";
 import { toPosixPath } from "../shared/pathUtils.js";
 import { InspectView } from "./InspectView.js";
 import type { SearchState } from "./SearchView.js";
@@ -49,16 +52,20 @@ export type InspectionSpaceProps = {
   onDisplayModeChange: (mode: InspectionDisplayMode) => void;
   target: InspectionTarget | undefined;
   windowSelections: SemanticWindowSelections;
+  /** The meaning being changed for the inspected element (what Cmd+Enter writes), whatever the windows show. */
+  inspectSelections?: SemanticWindowSelections;
   selectedKinds: Set<string>;
   windowList: SemanticWindowConfig[];
   activeProjection: ProjectionKind;
   semanticWorkspaceMode: SemanticWorkspaceMode;
   onInspectionTargetChange: (target: InspectionTarget | undefined) => void;
-  onBrowseRestore: (browseFilter: SemanticWindowSelections) => void;
+  onBrowseRestore: (browseFilter: SemanticWindowSelections | null) => void;
   onInspectSeed: (seed: SemanticWindowSelections) => void;
   onInspectionModeChange: (mode: InspectionMode) => void;
   onActivateContext: (contextPath: string) => void;
   onOpenInNewTab?: (target: InspectionTarget) => void;
+  /** Changes each time the Semantic projection enters Use: Inspection then shows Browse. */
+  browseRequest?: number;
 };
 
 export function InspectionSpace({
@@ -67,6 +74,7 @@ export function InspectionSpace({
   onDisplayModeChange,
   target,
   windowSelections,
+  inspectSelections = {},
   selectedKinds,
   windowList,
   activeProjection,
@@ -77,6 +85,7 @@ export function InspectionSpace({
   onInspectionModeChange,
   onActivateContext,
   onOpenInNewTab,
+  browseRequest = 0,
 }: InspectionSpaceProps) {
   const { hostBridge, contextPath } = useHostBridge();
   const substrate = useBriqueSubstrate();
@@ -92,10 +101,19 @@ export function InspectionSpace({
   });
   // InspectBase: snapshot of element meaning at each window path — built on every Inspect entry
   const [inspectBase, setInspectBase] = useState<SemanticWindowSelections>({});
+  // The target whose meaning the windows show (read and seeded); Cmd+Enter writes only to it.
+  const seededTargetRef = useRef<InspectionTarget | undefined>(undefined);
+  const [seededTarget, setSeededTarget] = useState<InspectionTarget | undefined>(undefined);
+  // Set before the re-read that follows a write: that target change discards nothing.
+  const rereadAfterWriteRef = useRef(false);
+  const [meaningNotice, setMeaningNotice] = useState<string | null>(null);
+  // A meaning write is under way: a second Cmd+Enter waits for it (and for the re-read).
+  const writingRef = useRef(false);
   const [searchText, setSearchText] = useState("");
   const [searchState, setSearchState] = useState<SearchState>({ kind: "idle" });
   // BrowseFilter: direct snapshot of windowSelections while Browse is active
-  const browseFilterRef = useRef<SemanticWindowSelections>({});
+  // Browse selection seen last in Browse; null: never in Browse yet (the default values apply).
+  const browseFilterRef = useRef<SemanticWindowSelections | null>(null);
   // CommittedBrowseFilter: triggers meaning.query in BrowseView — set only on Cmd+Enter in Browse
   const [committedBrowseFilter, setCommittedBrowseFilter] =
     useState<CurrentSemanticFilter | null>(null);
@@ -117,6 +135,8 @@ export function InspectionSpace({
   useEffect(() => { targetRef.current = target; }, [target]);
   useEffect(() => { capabilityClientRef.current = capabilityClient; }, [capabilityClient]);
   useEffect(() => { windowSelectionsRef.current = windowSelections; }, [windowSelections]);
+  const inspectSelectionsRef = useRef(inspectSelections);
+  useEffect(() => { inspectSelectionsRef.current = inspectSelections; }, [inspectSelections]);
   useEffect(() => { windowListRef.current = windowList; }, [windowList]);
   useEffect(() => { inspectBaseRef.current = inspectBase; }, [inspectBase]);
   useEffect(() => { selectedKindsRef.current = selectedKinds; }, [selectedKinds]);
@@ -152,6 +172,27 @@ export function InspectionSpace({
     return { windows, kinds: Array.from(selectedKinds), context };
   }, [windowSelections, windowList, selectedKinds, contextFilterMode, target]);
 
+  // Semantic projection entered Use: show Browse, where Cmd+Enter runs the default values just selected.
+  useEffect(() => {
+    if (browseRequest > 0) setMode("browse");
+  }, [browseRequest]);
+
+  // Meaning changes made to the inspected element and not written yet (what Cmd+Enter would write).
+  const pendingMeaning = useMemo(() => {
+    if (!target || seededTarget !== target) return { added: 0, removed: 0 };
+    const patches = meaningPatches(windowList, inspectSelections, inspectBase);
+    return {
+      added: patches.reduce((n, p) => n + p.add.length, 0),
+      removed: patches.reduce((n, p) => n + p.remove.length, 0),
+    };
+  }, [target, seededTarget, windowList, inspectSelections, inspectBase]);
+
+  // What Cmd+Enter would ask now: Browse compares it with what it last asked, to say whether to press it.
+  const selectionBrowseFilter = useMemo(
+    () => browseFilterFrom(windowList, windowSelections, selectedKinds, contextFilterMode, target?.context),
+    [windowList, windowSelections, selectedKinds, contextFilterMode, target?.context]
+  );
+
   // Switch to inspect mode when a new target is set
   useEffect(() => {
     if (target) setMode("inspect");
@@ -160,6 +201,22 @@ export function InspectionSpace({
   // Read element when target changes
   useEffect(() => {
     const sequence = ++requestSequence.current;
+    // Changes not applied to the previous element are lost: say so (not after a write, whose re-read this is).
+    const previous = seededTargetRef.current;
+    const discarded = previous && !rereadAfterWriteRef.current
+      ? meaningPatches(windowListRef.current, inspectSelectionsRef.current, inspectBaseRef.current)
+      : [];
+    if (!rereadAfterWriteRef.current) {
+      setMeaningNotice(previous && discarded.length > 0
+        ? `Meaning changes to ${previous.elementName} were not applied and were discarded.`
+        : null);
+    }
+    rereadAfterWriteRef.current = false;
+    // A new target: the windows must not keep showing the meaning of the previous one (a Cmd+Enter would
+    // write it to the new one). They are empty until this target's meaning is read.
+    seededTargetRef.current = undefined;
+    setSeededTarget(undefined);
+    onInspectSeed({});
 
     if (!target) {
       setReadState({ target: undefined, capability: undefined, result: undefined, loading: false, error: undefined });
@@ -213,7 +270,10 @@ export function InspectionSpace({
       }
     }
     setInspectBase(base);
+    inspectBaseRef.current = base;
     onInspectSeed(base);
+    seededTargetRef.current = readState.target;
+    setSeededTarget(readState.target);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readState.result]);
 
@@ -252,64 +312,40 @@ export function InspectionSpace({
       e.preventDefault();
 
       if (modeRef.current === "browse") {
-        // Commit live filter into committedBrowseFilter to trigger BrowseView query
-        const currentWindowList = windowListRef.current;
-        const currentSelections = windowSelectionsRef.current;
-        const currentKinds = selectedKindsRef.current;
-        const windows = currentWindowList
-          .map((w) => {
-            const sel = currentSelections[w.id];
-            return {
-              windowId: w.id,
-              activePath: w.path,
-              selectedKeys: sel?.selectedKeys ?? [],
-              combinator: sel?.combinator ?? ("AND" as const),
-              valueLevel: w.valueLevel,
-            };
-          })
-          .filter((w) => w.selectedKeys.length > 0 && w.activePath.length > 0);
-        const currentContextFilterMode = contextFilterModeRef.current;
-        const currentTargetContext = targetRef.current?.context;
-        const context =
-          currentContextFilterMode !== "off" && currentTargetContext
-            ? { ctxId: currentTargetContext, mode: currentContextFilterMode }
-            : undefined;
-        const committed: CurrentSemanticFilter | null =
-          windows.length === 0 && currentKinds.size === 0 && !context
-            ? null
-            : { windows, kinds: Array.from(currentKinds), context };
-        setCommittedBrowseFilter(committed);
+        // Commit the current selection: BrowseView runs the query with it
+        setCommittedBrowseFilter(browseFilterFrom(
+          windowListRef.current,
+          windowSelectionsRef.current,
+          selectedKindsRef.current,
+          contextFilterModeRef.current,
+          targetRef.current?.context
+        ));
         return;
       }
 
       if (modeRef.current === "inspect") {
         const currentTarget = targetRef.current;
-        if (!currentTarget) return;
-        if (currentTarget.capacitySource === "native") return;
-        if (activeProjectionRef.current !== "semantic") return;
-        const currentWindowList = windowListRef.current;
-        const currentSelections = windowSelectionsRef.current;
-        const currentBase = inspectBaseRef.current;
-
-        const semanticPatches = currentWindowList
-          .map((w) => {
-            const selectedKeys = currentSelections[w.id]?.selectedKeys ?? [];
-            const baseKeys = currentBase[w.id]?.selectedKeys ?? [];
-            return {
-              path: w.path,
-              valueLevel: w.valueLevel,
-              add: selectedKeys.filter((key) => !baseKeys.includes(key)),
-              remove: baseKeys.filter((key) => !selectedKeys.includes(key)),
-            };
-          })
-          .filter((patch) => patch.valueLevel && patch.path.length >= 2 && (patch.add.length > 0 || patch.remove.length > 0));
-
+        if (!canWriteMeaning({
+          target: currentTarget,
+          seeded: seededTargetRef.current,
+          writing: writingRef.current,
+          semanticShown: activeProjectionRef.current === "semantic",
+        }) || !currentTarget) return;
+        const semanticPatches = meaningPatches(windowListRef.current, inspectSelectionsRef.current, inspectBaseRef.current);
         if (semanticPatches.length === 0) return;
+        writingRef.current = true;
+        setMeaningNotice(null);
         void patchInspectionTargetMeaning(
           capabilityClientRef.current,
           currentTarget,
           semanticPatches
-        ).then(() => updateMeaningProjectionForTarget(capabilityClientRef.current, currentTarget)).then(() => {
+        ).then(() => updateMeaningProjectionForTarget(capabilityClientRef.current, currentTarget)).catch((error: unknown) => {
+          // The re-read below shows the meaning the element really has.
+          console.error("[inspection] meaning write failed", error);
+          setMeaningNotice(`The meaning of ${currentTarget.elementName} could not be written: it was read again as it is.`);
+        }).finally(() => {
+          writingRef.current = false;
+          rereadAfterWriteRef.current = true;
           // re-fetch via target identity change — read effect rebuilds InspectBase and re-seeds
           onInspectionTargetChange({ ...currentTarget });
         });
@@ -355,6 +391,13 @@ export function InspectionSpace({
       {displayMode === "expanded" && (
         <div style={styles.body}>
           {mode === "inspect" && (
+            <MeaningStatus
+              pending={pendingMeaning}
+              notice={meaningNotice}
+              semanticShown={activeProjection === "semantic"}
+            />
+          )}
+          {mode === "inspect" && (
             <InspectView
               readState={readState}
               semanticFilter={activeProjection === "semantic" ? liveSemanticFilter : null}
@@ -367,6 +410,7 @@ export function InspectionSpace({
           {mode === "browse" && (
             <BrowseView
               semanticFilter={committedBrowseFilter}
+              selectionFilter={selectionBrowseFilter}
               onTargetSelect={handleBrowseTargetSelect}
               onActivateContext={onActivateContext}
               onOpenInNewTab={onOpenInNewTab}
@@ -618,6 +662,29 @@ function getItemError(result: Record<string, unknown> | undefined): string | und
   return typeof message === "string" ? message : undefined;
 }
 
+// Meaning changes are written only by Cmd+Enter: this line says when some are waiting, and when some were lost.
+function MeaningStatus({ pending, notice, semanticShown }: {
+  pending: { added: number; removed: number };
+  notice: string | null;
+  semanticShown: boolean;
+}) {
+  const waiting = pending.added + pending.removed > 0;
+  if (!waiting && !notice) return null;
+  const key = <kbd style={styles.kbd}>{formatGesture("{Mod} + Enter")}</kbd>;
+  return (
+    <div role="status" style={styles.meaningStatus}>
+      {waiting && (
+        <div style={styles.meaningPending}>
+          Meaning changes not applied ({pending.added > 0 ? `+${pending.added}` : ""}{pending.added > 0 && pending.removed > 0 ? " " : ""}{pending.removed > 0 ? `−${pending.removed}` : ""})
+          {" · "}
+          {semanticShown ? <>press {key} to apply</> : "show the Semantic projection to apply them"}
+        </div>
+      )}
+      {notice && <div style={styles.meaningNotice}>{notice}</div>}
+    </div>
+  );
+}
+
 const styles: Record<string, React.CSSProperties> = {
   root: {
     position: "relative",
@@ -642,6 +709,27 @@ const styles: Record<string, React.CSSProperties> = {
     padding: "8px",
     boxSizing: "border-box",
     background: "var(--syn-inspection-panel-bg)",
+  },
+  meaningStatus: {
+    display: "grid",
+    gap: 4,
+    padding: "6px 10px",
+    borderBottom: "1px solid var(--syn-control-border)",
+    fontSize: 12,
+  },
+  meaningPending: {
+    color: "var(--syn-nav-title)",
+    fontWeight: 600,
+  },
+  meaningNotice: {
+    color: "var(--syn-text-secondary)",
+  },
+  kbd: {
+    padding: "0 4px",
+    border: "1px solid var(--syn-control-border)",
+    borderRadius: 3,
+    fontSize: 11,
+    fontFamily: "inherit",
   },
   body: {
     display: "flex",

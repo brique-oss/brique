@@ -109,7 +109,7 @@ class RequirementPerceiveContract(ConfiguredWrapperContract):
 
     @covers(
         {"id": "morphing:b64803348a82", "description": "A situated encounter, or the explicit browsing of the world, becomes a bounded view of the accessible Requirements of the requested status."},
-        {"id": "invariants:6a1bb0e244a4", "description": "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance."},
+        {"id": "invariants:39e403625ea0", "description": "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance. Semantic filters are meaning.query filters (EXISTS without value tests the path, EXISTS with keys under the path tests those keys); a semantic search that meaning.query refuses is reported in unavailable (kind semantic) and finds nothing."},
         {"id": "invariants:750dd49b50bd", "description": "Associations cross Context boundaries."},
         {"id": "invariants:0a22cbfc5a57", "description": "Only ready Requirements of a requested status are returned (objective.requirement.state = ready and objective.requirement.status in status, in every search), and both are checked again against the current descriptor before being reported: a stale index never yields one."},
         {"id": "invariants:dba77bd0d017", "description": "Requirements are deduplicated by architectural identity; matched_by keeps every reason."},

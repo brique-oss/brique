@@ -258,7 +258,10 @@ native-host manifest naming exactly the extension of each associated browser: fo
 the ID that browser derives from the extension folder the Launcher prepared, for Firefox the fixed Gecko ID. The
 runtime carries separate unpacked Chromium-family and Firefox MV3 packages. These four browsers are the complete
 extension support perimeter. Native-host registration deliberately requires the default launcher data directory:
-Chrome cannot pass a custom `--data-dir` back to the host it starts.
+Chrome cannot pass a custom `--data-dir` back to the host it starts. The manifest names the native host of the
+identity instance's current runtime: a runtime update rewrites it and prepares the extension folder again from
+that runtime (left untouched when its files are the same), and so does the Launcher when it starts (a Launcher
+update replaces its support directory), so a manifest never keeps naming a removed runtime.
 
 `browser associate` prepares the extension folder of that browser from the identity instance's runtime, registers
 the native host and prints the folder to load; only the browser can then load the extension (the Launcher page,
@@ -313,7 +316,8 @@ web publication path with its `spub1_…` ID. Formats `/1` and `/2` are migrated
 the registry lock. A managed start revalidates the complete package and publication before
 executing its engine. `update-runtime` is explicit and requires a stopped instance. `update-engine` is explicit,
 requires the instance to be stopped, validates the new binary's build-info and platform, and only then
-updates the registry revision, clearing any package association. A publication requires a runtime
+updates the registry revision, clearing any package association; it is refused for an instance a browser is
+associated with, since the browser bridge comes with the runtime package. A publication requires a runtime
 declaring both Spark web contracts and a `web-host` component. The supervisor starts that host only
 after engine readiness, reports its loopback URL, stops it before the engine, and retains an explicit
 failed state if it exits unexpectedly. Neither command builds, downloads,
@@ -398,14 +402,65 @@ runtimes or Wrappers; an instance without `deploy/` uses the template definition
 Launcher's version. When the definition no longer fits, Deploy stops at the build step with
 Docker's message, and the fix belongs in the instance's `deploy/`.
 
-Open **Deployment** on a local instance. The form asks only for the destination:
+#### Prepare the server and the SSH access
 
-* **SSH host**: a host of your SSH configuration, with a known host key, whose account runs as
-  UID 10001 and may use Docker;
-* **Remote instance name**: prefilled with the local name; it becomes the instance ID.
+The Launcher runs the system `ssh` without a terminal (`BatchMode=yes`, `StrictHostKeyChecking=yes`):
+it never asks for a password, a passphrase or a new host key. Prepare once:
+
+1. **The account on the server.** A dedicated account whose UID is 10001 (the user of the Brique
+   containers, checked before installing), in the `docker` group (which amounts to root on that
+   server: keep this account for Brique), without sudo or password. The
+   server needs Docker with the containerd image store (the default since Docker 29), `docker
+   buildx`, Compose v2 (`docker compose`), `flock` and `tar`. On Ubuntu, for example:
+
+   ```sh
+   sudo apt install docker.io docker-buildx docker-compose-v2
+   sudo useradd --create-home --uid 10001 --user-group --groups docker --shell /bin/bash brique
+   sudo install -d -m 700 -o brique -g brique ~brique/.ssh
+   sudo install -m 600 -o brique -g brique ~/.ssh/authorized_keys ~brique/.ssh/authorized_keys
+   ```
+
+   The last line gives the account the keys of the administration account; install only the public
+   key of this computer if that list holds more.
+2. **A key and a host in the SSH configuration of this computer**, `~/.ssh/config`:
+
+   ```
+   Host my-server
+       HostName 192.0.2.10
+       User brique
+       IdentityFile ~/.ssh/id_ed25519_my_server
+       IdentitiesOnly yes
+   ```
+
+   A key protected by a passphrase must be loaded in an SSH agent (on macOS, add `UseKeychain yes`
+   and `AddKeysToAgent yes`, then `ssh-add --apple-use-keychain` once).
+3. **The host key.** Connect once by hand (`ssh my-server`) and accept the fingerprint after checking
+   it against the one the hosting provider shows. Then check what the Launcher will do:
+   `ssh -o BatchMode=yes my-server true` must return without a question.
+
+Open **Deployment** on a local instance. The form asks for the destination:
+
+* **SSH host**: a `Host` of your SSH configuration (`my-server`), or `user@host` to take another
+  account than the one the configuration names (`brique@my-server`);
+* **Remote instance name**: prefilled with the local name; it becomes the instance ID;
+* **Deployment directory**: empty for the default, below;
+
+then, for an instance whose Web UI is published locally (otherwise the form says to publish it
+first in **Overview**), how the server serves it:
+
+* **Serve the Web UI at (HTTPS origin)**: with a DNS name (`https://brique.example.com`), the
+  `server` profile, with a certificate obtained from Let's Encrypt by TLS-ALPN-01 on port 443 alone;
+  the name must point to the server. Without a domain, a name of a wildcard DNS service such as
+  sslip.io (`https://192-0-2-10.sslip.io`) works. With an IP address (`https://192.0.2.10`), the
+  `private` profile and a certificate of the deployment's own authority, refused on a public
+  address: it listens only on a LAN, VPN (100.64.0.0/10) or loopback address.
+* **Server IPv4**: the server address that listens on port 443. Open 443 in the server firewall;
+  port 80 is not needed.
+
+and last **Build the image**, where the image is built (below).
 
 The deployment directory defaults to `~/brique/<remote instance name>` in that account, and
-can be changed under **Advanced**; it must not exist yet. It holds what the instance
+can be changed in the form; it must not exist yet. It holds what the instance
 accumulates and must survive the container: `instance/` (the world), `machine/` (identity,
 policy, secrets, replay and audit), `launcher/`, `publication/` and `deployment.json`. The
 image holds only the program and is replaced at each upgrade.
@@ -425,8 +480,14 @@ image holds only the program and is replaced at each upgrade.
 4. Build the image on the destination: a builder image compiles and prepares the Wrappers of
    the instance (the declared commands of compiled Wrappers, the `requirements.txt` of the named
    Python environments), seals `wrappers.json`, and `deploy/Dockerfile` assembles the runtime
-   image, both from the instance's `deploy/`. The image is never pushed; the deployment names it by its local image ID
+   image, both from the instance's `deploy/`. Each Wrapper is built against the whole copied
+   instance, as on this computer, and a Python Wrapper runs in the image with the whole instance
+   around its code (its own Context, sub-Contexts, descriptors and schemas): a Wrapper that reads
+   more than its `code/` finds it in place. The image is never pushed; the deployment names it by its local image ID
    (`sha256:…`) in `runtime.image_digest`. The same inputs reuse the image already built there.
+   The Deployment page follows the build as it runs: its phase (builder image, Wrappers, sealing,
+   runtime image), the Wrapper being prepared with its rank (`Wrapper 3/12 · /root/llm/llm_core_rust
+   (compile)`), and the time spent on the current step.
 5. Verify the image against the copied Contexts, create a fresh BriqueSec identity on the
    server and copy the local security rules and secret authorizations.
 6. Write `deployment.json`, start the instance and add it to **Remote**.
@@ -436,8 +497,8 @@ image holds only the program and is replaced at each upgrade.
 to `docker load` on the destination, about 200 MB): for a server without Internet access or too
 small to compile the Wrappers. The image keeps its digest, so everything after step 4 is the same.
 The instance's `images.json` sets the default with `"build": "destination"` or `"local"`;
-**Advanced** in the Deployment form changes it for one deployment, and offers this computer only
-when its Docker answers (on macOS that Docker itself runs in a virtual machine, such as colima or
+**Build the image** in the Deployment form changes it for one deployment, and offers this computer
+once the destination is checked, only when its Docker answers (on macOS that Docker itself runs in a virtual machine, such as colima or
 Docker Desktop). A server of another architecture than this computer's Docker is built through
 emulation, which works but is much slower.
 
@@ -478,7 +539,11 @@ server where an SSH path is relative to the account's home, set the full `ssh://
    that offers another key is refused until `git-credential/known_hosts` is removed on the server.
    **Publish branch** then creates the branch on the repository.
 4. **Pull** fast-forwards the server to the branch after checking the candidate against the installed
-   contracts, with a backup and a return to the previous state on failure; **Push** stops the
+   contracts, with a backup and a return to the previous state on failure. It brings the world
+   (descriptors, capacities, documents, schemas) and refuses a commit that touches what the image
+   owns: `code/`, `wrapper/`, `envs/`, `build/`, requirements and dependency manifests (`go.mod`,
+   `Cargo.toml`, `pyproject.toml`, `package.json` and their lock files), as well as matters and
+   secrets. Nothing is compiled on the server; **Push** stops the
    instance, commits what changed on the server with a message, starts it again and pushes the branch.
    Both ask for confirmation. To deliver from the local instance, merge into `instance/<name>` and push
    it, then Pull.
@@ -520,7 +585,8 @@ instance's Overview moves it to the Brique version of this Launcher, without rei
    destination from that definition's `Dockerfile`, the Linux runtime this Launcher carries and the
    **Wrappers of the installed image** with their sealed inventory, taken out of it unchanged: a
    runtime switch changes Brique, never the Wrappers, and nothing is compiled. A change of the
-   Wrappers comes with a new deployment or a Git pull, which check it against the contracts.
+   Wrappers (their code, a new Wrapper, a new Python environment or its requirements) comes only
+   with a new deployment: a Git pull refuses it.
 2. It copies the tooling in place (`deploy/`, `proxy/Caddyfile`, `host/brique-launcher`) to
    `.tooling-previous`, then installs that runtime's Linux launcher at `host/brique-launcher` of the
    deployment, which `./admin` uses for maintenance (`BRIQUE_HOST_LAUNCHER`), the administration
@@ -540,7 +606,7 @@ When the Launcher's version is the one already installed, Update says so and doe
 
 #### A reachable server instance
 
-A server instance is always on at a stable address, so other instances can reach it at any time. When the local Web UI is published, **Advanced** offers to serve the instance over
+A server instance is always on at a stable address, so other instances can reach it at any time. When the local Web UI is published, the Deployment form offers to serve the instance over
 HTTPS: an origin (`https://brique.example.org`, or an IP for a private network) and the server
 IPv4 that listens on port 443. The web server image comes from the instance's `images.json`.
 With an origin, the deployment makes the instance both a public page and reachable by other instances:
@@ -807,26 +873,47 @@ that depend on paths outside the checkout need a self-contained checkout before 
 Backups contain private keys and secret values. Encrypt the archive before exporting it.
 If the engine was running, the command starts it again after the snapshot is written.
 
-To restore to a fresh host, fence the source so it cannot start again with that identity.
-Capture the authoritative checkpoint on the stopped source after its last activity.
-Transfer the checkpoint through the same protected channel as the archive. Reconcile any
-external effects since the snapshot. On the destination, set `BRIQUE_DEPLOY_DIR` to a
-directory that does not exist and `BRIQUE_IMAGE` to the archived digest. The `./admin` of a
-deployment installed by the Launcher sets the image and, when the restored directory has no
-`host/brique-launcher` yet, uses the native launcher of its own deployment
-(`BRIQUE_DEPLOY_DIR=/srv/restored ./admin backup restore …`).
+Restore into a new directory with the `./admin` of a deployment of the same instance and image.
+The restored directory receives that deployment's `./admin`, `deploy/` and
+`host/brique-launcher`: it is then administered from its own directory, like an installed
+deployment. Restore verifies the archive, exact runtime, signing identity, active policy and
+replay. If the source checkpoint has advanced, use a fresh cold backup taken after fencing the
+source. The restored deployment stays stopped until explicitly started; after that start it
+starts with the host again.
+
+Fence the source so it cannot start again with that identity, then capture the authoritative
+checkpoint on the stopped source after its last activity. Transfer the checkpoint through the
+same protected channel as the archive. Reconcile any external effects since the snapshot.
+
+On the same host, the restored deployment shares the source's Compose project and bind address.
+Remove the source's containers before starting it: `./admin` refuses to act through containers
+that serve another deployment directory.
 
 ```sh
-# On the fenced source
-deploy/brique-admin backup checkpoint > source-checkpoint.json
-# On the destination
-deploy/brique-admin backup restore /secure/backup/<id> /secure/source-checkpoint.json --source-stopped
+# In the source deployment directory
+./admin stop
+./admin backup create
+./admin backup checkpoint > ../source-checkpoint.json
+BRIQUE_DEPLOY_DIR=/home/brique/brique/restored ./admin backup restore \
+    backups/<id> ../source-checkpoint.json --source-stopped
+docker ps -aq --filter "label=com.docker.compose.project=$(sed -n "s/^export BRIQUE_PROJECT='\(.*\)'$/\1/p" admin)" | xargs -r docker rm -f
+# In the restored deployment directory
+./admin start
 ```
 
-Restore verifies the archive, exact runtime, signing identity, active policy and replay.
-If the source checkpoint has advanced, use a fresh cold backup taken after fencing the
-source. The restored deployment stays stopped until explicitly started. For a web
-deployment, update the host mount variables to the restored paths before starting it.
+On a fresh host, prepare an account with UID 10001 that may use Docker. Bring over the archive,
+the checkpoint, the image and the administration of the source deployment (`admin`, `deploy/`,
+`host/brique-launcher`) in a directory of their own. If the host's IPv4 address differs, set
+`BRIQUE_BIND_IP` in that `admin`. The Web origin stays that of `deployment.json`: point its
+DNS name to the new host.
+
+```sh
+# On the source host
+docker save brique-local/<alias>@sha256:<digest> | ssh <destination> docker load
+# On the destination, in the directory holding admin, deploy/ and host/
+BRIQUE_DEPLOY_DIR=/srv/restored ./admin backup restore /secure/backup/<id> /secure/source-checkpoint.json --source-stopped
+cd /srv/restored && ./admin start
+```
 
 Runtime switches require both images to declare read and write support for deployment
 state format 1 and use the same prepared Wrapper inventory. The compatibility check runs
@@ -867,9 +954,10 @@ the system refuses is reported and does not fail the operation. The counts are s
 "retention": { "backups": 10, "images": 3, "publications": 5 }
 ```
 
-**Remove from server** in the Launcher deletes the deployment directory with its backups, unless
-you keep them: they are then moved beside it, to `<directory>-backups-<UTC time>`, and still hold
-the world, the keys and the data of the instance.
+**Remove from server** in the Launcher removes the deployment's containers and Docker network and
+deletes the deployment directory with its backups, unless you keep them: they are then moved beside
+it, to `<directory>-backups-<UTC time>`, and still hold the world, the keys and the data of the
+instance. Its images stay in the server's Docker.
 
 ### Synchronize instance sources with Git
 

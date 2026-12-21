@@ -499,7 +499,8 @@ func (s Store) forgetRemote(id string) error {
 	return err
 }
 
-// removeRemoteDeployment stops the containers of a deployment, deletes its directory on the server and forgets it.
+// removeRemoteDeployment stops and removes the containers and the Compose network of a deployment, deletes its
+// directory on the server and forgets it.
 // Its images stay in the server's Docker. With $2 = keep, its backups/ is first moved beside the directory, under
 // <directory>-backups-<UTC time>, whose path is printed: they hold the world, the keys and the data of the instance.
 const removeRemoteDeployment = `set -eu
@@ -516,6 +517,7 @@ if ! flock -w 60 -x 9; then
 fi
 if [ -n "$project" ]; then
     docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker rm -f >/dev/null
+    docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker network rm >/dev/null
 fi
 cd /
 if [ "${2:-}" = keep ] && [ -d "$1/backups" ] && [ ! -L "$1/backups" ]; then

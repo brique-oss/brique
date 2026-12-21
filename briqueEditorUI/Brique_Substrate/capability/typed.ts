@@ -187,7 +187,8 @@ export type CapabilityMeaningQueryFilter = {
   match?: "ANY" | "ALL";
   not?: boolean;
 } & (
-  | { op: "EXISTS"; value?: unknown }
+  /** Without value: the path is present. With keys: the node at the path has one (ANY) or all (ALL) of them. */
+  | { op: "EXISTS"; value?: string | string[] }
   | { op: "EQ"; value: string | string[] | number }
   | { op: "LIKE"; value: string | string[] }
   | { op: "LT" | "LTE" | "GT" | "GTE"; value: number }

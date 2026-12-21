@@ -10,3 +10,5 @@ __pycache__/
 root/projection/
 **/trace/*.jsonl
 **/.spark/
+# Stray output of a plain `go build` in a Wrapper source directory; the engine builds into build/.
+root/mcp/code/*/mcp_server_go

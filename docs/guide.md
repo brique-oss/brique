@@ -810,7 +810,7 @@ Run `npm run launcher:package` on macOS, Windows or Linux to build the desktop b
 
 #### Choose an installation mode.
 
-In the Launcher, **Create instance → Brique template** makes a new copy. To initialize a checkout you already have, choose **Create instance → Existing folder** and select the folder containing `root/context.json`. Activation works in place and runs the same local security, environment, wrapper and Web publication setup as creation from the template. An identity already assigned in `security/access.json` is kept. Use **Add existing** to register an instance whose setup is already complete, including an instance that is running.
+In the Launcher, **Create instance → Brique template** makes a new copy. To initialize a checkout you already have, choose **Create instance → Existing folder** and select the folder containing `root/context.json`. Activation works in place and runs the same local security, environment, npm dependency, wrapper and Web publication setup as creation from the template. The npm dependencies of the instance (`npm ci` with its `package-lock.json`, otherwise `npm install`) give the editor its Electron; without Node.js or network, creation still completes with a warning naming the command to run. Models are configured afterwards: the last step links to the instance's **Models** page. An identity already assigned in `security/access.json` is kept. Use **Add existing** to register an instance whose setup is already complete, including an instance that is running.
 
 The following are alternatives to the complete setup, not additional compulsory steps.
 
@@ -1096,7 +1096,7 @@ The vocabulary is a filtered, enrichable projection, not the complete meaning in
   }
 }
 ```
-`meaning.query` combines filters with AND. `EQ` takes text, a list of texts, or a scalar JSON number. `LIKE` matches text patterns, `EXISTS` tests path presence, and `LT`, `LTE`, `GT` and `GTE` compare scalar numbers. Set `not: true` to invert a whole filter. A malformed filter returns `invalid` with its zero-based index. `strict` scopes to exactly one Context and `subtree` includes descendants.
+`meaning.query` combines filters with AND. `EQ` takes text, a list of texts, or a scalar JSON number. `LIKE` matches text patterns, `EXISTS` tests path presence or, given keys as `value`, that the node at the path has one (`match: ANY`) or all (`match: ALL`) of them, and `LT`, `LTE`, `GT` and `GTE` compare scalar numbers. Set `not: true` to invert a whole filter. A malformed filter returns `invalid` with its zero-based index. `strict` scopes to exactly one Context and `subtree` includes descendants.
 
 Set `order_by: "number"` and give an `order_path` to page over elements with a numeric scalar at that path. `order_direction` accepts `asc` (the default) and `desc`. Equal values are ordered by Context, element type and name. The engine applies external read rights before counting positions in a page.
 

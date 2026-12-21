@@ -312,7 +312,9 @@ accepted browser connection the ingress creates an ephemeral channel id and manu
 source as `@public_web:/<channel>/<ui>`. Page bytes cannot choose that source, identity, actor or
 owner. `public.web` is the common authorization subject; the channel is the operational owner used
 for responses, subscriptions, leases and quotas. It is not an account or a durable
-identity.
+identity. The channel receives the responses to its requests and the `matter_event` intentions of
+the Matter subscriptions it owns, emitted by the Matter loop of a local Context; no other intention
+reaches it.
 
 The public listener is distinct from the privileged local listener. It requires the
 `brique.public-web.v1` WebSocket subprotocol, exact Host/Origin policy, server-generated channels and

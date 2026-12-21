@@ -40,6 +40,8 @@ type meaningQueryFilter struct {
 	number   float64
 	matchAll bool
 	negated  bool
+	// EXISTS with keys: the logical path of each requested key (path.key) resolved to its indexed variants.
+	keyPaths [][]string
 }
 
 // capSQLiteMeaningQuery implements engine/reflexive/capacity/meaning.query.json.
@@ -180,7 +182,22 @@ func (l *ReflexiveLoop) capSQLiteMeaningQuery(msg circulation.Message) {
 	paths := map[string][]string{}
 	for _, filter := range filters {
 		var variants []string
-		if filter.operator == circulation.ValueOpEXISTS || len(filter.text) > 0 {
+		if filter.operator == circulation.ValueOpEXISTS && len(filter.text) > 0 {
+			filter.keyPaths = make([][]string, len(filter.text))
+			for index, key := range filter.text {
+				child := filter.path + "." + key
+				variants := paths[child]
+				if variants == nil {
+					variants, err = meaningQueryPathVariants(db, child)
+					if err != nil {
+						l.meaningQueryFailed(in, scope != nil, err)
+						return
+					}
+					paths[child] = variants
+				}
+				filter.keyPaths[index] = variants
+			}
+		} else if filter.operator == circulation.ValueOpEXISTS || len(filter.text) > 0 {
 			variants = paths[filter.path]
 			if variants == nil {
 				variants, err = meaningQueryPathVariants(db, filter.path)
@@ -270,8 +287,12 @@ func parseMeaningQueryFilter(item any) (meaningQueryFilter, error) {
 	value := input[circulation.KeyValue]
 	switch op {
 	case circulation.ValueOpEXISTS:
+		// Without value: presence of the path. With keys: presence of path.key for them (ANY or ALL).
 		filter.operator = op
-		return filter, nil
+		if value == nil {
+			return filter, nil
+		}
+		fallthrough
 	case circulation.ValueOpLIKE, circulation.ValueOpEQ:
 		switch texts := value.(type) {
 		case string:
@@ -290,7 +311,7 @@ func parseMeaningQueryFilter(item any) (meaningQueryFilter, error) {
 			if op == circulation.ValueOpEQ {
 				return filter.withNumber("=", value)
 			}
-			return filter, fmt.Errorf("LIKE requires a string or a nonempty array of strings")
+			return filter, fmt.Errorf("%s requires a string or a nonempty array of strings", op)
 		}
 		if len(filter.text) == 0 {
 			return filter, fmt.Errorf("text filter lists must not be empty")
@@ -299,6 +320,10 @@ func parseMeaningQueryFilter(item any) (meaningQueryFilter, error) {
 			filter.text[index] = strings.TrimSpace(text)
 			if filter.text[index] == "" {
 				return filter, fmt.Errorf("text filter values must not be blank")
+			}
+			// A key is one segment of the path under filter.path: no dot, and not the array marker.
+			if op == circulation.ValueOpEXISTS && (strings.Contains(filter.text[index], ".") || filter.text[index] == "[]") {
+				return filter, fmt.Errorf("EXISTS values are keys: one path segment, without a dot")
 			}
 		}
 		filter.operator = op
@@ -383,6 +408,28 @@ func (filter meaningQueryFilter) appendSQL(query *strings.Builder, args []any, p
 	}
 	query.WriteByte('(')
 	const predicate = "e.row_id IN (SELECT k.element_row FROM kv k JOIN paths p ON p.path_id = k.key_path_id WHERE p.path_kind = 'key'"
+	if filter.operator == circulation.ValueOpEXISTS && len(filter.keyPaths) > 0 {
+		// ANY: one presence test over the paths of all keys; ALL: one presence test per key.
+		groups := filter.keyPaths
+		if !filter.matchAll {
+			var all []string
+			for _, group := range groups {
+				all = append(all, group...)
+			}
+			groups = [][]string{all}
+		}
+		for index, group := range groups {
+			if index > 0 {
+				query.WriteString(" AND ")
+			}
+			query.WriteString(predicate + " AND p.path_text IN (" + strings.Repeat("?,", len(group)-1) + "?))")
+			for _, path := range group {
+				args = append(args, path)
+			}
+		}
+		query.WriteByte(')')
+		return args
+	}
 	if len(paths) == 0 {
 		query.WriteString(predicate + " AND p.path_text = ? AND k.vtype = 'num' AND k.v_num BETWEEN ? AND ? AND k.v_num ")
 		query.WriteString(filter.operator)

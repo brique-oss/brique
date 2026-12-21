@@ -60,7 +60,7 @@
     {
       "ref": "/root/meaning.query",
       "target_type": "reflexive",
-      "description": "Finds elements by their key paths with the exact values of the vocabulary. Exact parameters: {\"ctx_id\": \"/root\", \"ctx_mode\": \"subtree\", \"element_kind\": \"capacity\", \"filters\": [{\"path\": \"objective.<full path>\", \"op\": \"EQ\", \"value\": \"<a value the vocabulary showed>\"}], \"limit\": 10}. op is EQ, LIKE (the wildcard is %) or EXISTS; filters combine with AND; element_kind is capacity, matter, document, schema or structure."
+      "description": "Finds elements by their key paths with the exact values of the vocabulary. Exact parameters: {\"ctx_id\": \"/root\", \"ctx_mode\": \"subtree\", \"element_kind\": \"capacity\", \"filters\": [{\"path\": \"objective.<full path>\", \"op\": \"EQ\", \"value\": \"<a value the vocabulary showed>\"}], \"limit\": 10}. op is EQ, LIKE (the wildcard is %) or EXISTS; EXISTS without value tests that the path is present, and EXISTS with keys as value (key names under the path, without a dot) tests that the node at the path has one of them (match ANY) or all of them (match ALL); filters combine with AND; element_kind is capacity, matter, document, schema or structure."
     },
     {
       "ref": "/root/read.capacity",

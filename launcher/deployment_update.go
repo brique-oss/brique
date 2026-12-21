@@ -50,7 +50,7 @@ func (ui *WebUI) remoteUpdate(r *http.Request, entry remoteDeployment) (any, int
 		ctx, cancel := context.WithTimeout(ui.workspaceContext, 60*time.Minute)
 		defer cancel()
 		update := func(step string) {
-			job.Step = step
+			job.advance(step)
 			ui.deploymentMu.Lock()
 			ui.deployments[key] = job
 			ui.deploymentMu.Unlock()
@@ -113,8 +113,9 @@ func updateRemoteDeployment(ctx context.Context, entry remoteDeployment, step fu
 	if err := sendBuildContext(ctx, target, target.Directory, runtimeDirectory, definition, step); err != nil {
 		return "", err
 	}
-	step("Building the image of the new runtime with the installed Wrappers")
-	output, err := sshScript(ctx, target, nil, rebuildRuntimeImage, target.Directory, platform, entry.Alias, images.Images["base"], installedImage,
+	const building = "Building the image of the new runtime with the installed Wrappers"
+	step(building)
+	output, err := sshScriptReporting(ctx, target, func(progress string) { step(building + " · " + progress) }, rebuildRuntimeImage, target.Directory, platform, entry.Alias, images.Images["base"], installedImage,
 		deploymentProject(entry.Alias, target.Directory))
 	if err != nil {
 		return "", fmt.Errorf("build the updated image: %w", err)

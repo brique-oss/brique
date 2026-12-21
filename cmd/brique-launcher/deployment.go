@@ -71,7 +71,8 @@ func runDeployment(args []string, stdout, stderr io.Writer, fail func(error) int
 	// prepare-wrappers runs inside the builder image of a deployment (deploy/Dockerfile.builder): it compiles and
 	// prepares the Wrappers of the instance there and writes plan.json and wrapper-artifacts/ in the work directory.
 	if len(args) == 4 && args[0] == "prepare-wrappers" {
-		plan, artifacts, err := launcher.PrepareDeploymentWrappersHere(context.Background(), args[1], args[3], args[2])
+		plan, artifacts, err := launcher.PrepareDeploymentWrappersHere(context.Background(), args[1], args[3], args[2],
+			func(progress string) { _, _ = io.WriteString(stderr, launcher.BuildProgressLine(progress)) })
 		if err != nil {
 			return fail(err)
 		}

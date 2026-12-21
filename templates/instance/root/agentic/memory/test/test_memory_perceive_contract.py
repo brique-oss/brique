@@ -15,7 +15,7 @@ class MemoryPerceiveMissingInputsContract(ConfiguredWrapperContract):
     INSTANCE_ROOT = INSTANCE_ROOT
     CAPACITY_REF = '/root/agentic/memory/memory.perceive'
 
-    @covers({"id": "failure:0e9eaaf8ca1d", "description": "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose path is not under objective.memory.meaning, a limit out of bounds."}, capacity="/root/agentic/memory/memory.perceive")
+    @covers({"id": "failure:faffc1d06aad", "description": "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose op is not EQ, LIKE or EXISTS or whose path is not under objective.memory.meaning, a limit out of bounds."}, capacity="/root/agentic/memory/memory.perceive")
     async def test_missing_required_inputs_are_invalid(self):
         response = await self.response({})
         self.assertEqual((response['status'], response['error']['code']), ('error', 'invalid'))
@@ -139,7 +139,7 @@ class MemoryPerceiveContract(ConfiguredWrapperContract):
 
     @covers(
         {"id": "morphing:161c75398c85", "description": "A situated encounter becomes a bounded view of its accessible memories."},
-        {"id": "invariants:6a1bb0e244a4", "description": "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance."},
+        {"id": "invariants:39e403625ea0", "description": "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance. Semantic filters are meaning.query filters (EXISTS without value tests the path, EXISTS with keys under the path tests those keys); a semantic search that meaning.query refuses is reported in unavailable (kind semantic) and finds nothing."},
         {"id": "invariants:750dd49b50bd", "description": "Associations cross Context boundaries."},
         {"id": "invariants:b50f58417c3b", "description": "Only ready memories are returned (objective.memory.state = ready in every search)."},
         {"id": "invariants:f12609f78666", "description": "Memories are deduplicated by architectural identity; matched_by keeps every reason."},
@@ -195,7 +195,7 @@ class MemoryPerceiveContract(ConfiguredWrapperContract):
 
     @covers(
         {"id": "invariants:c47846ac27c9", "description": "A situation with no Context, no element and no semantic filter is invalid: it never triggers an exhaustive search of the memory."},
-        {"id": "failure:0e9eaaf8ca1d", "description": "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose path is not under objective.memory.meaning, a limit out of bounds."},
+        {"id": "failure:faffc1d06aad", "description": "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose op is not EQ, LIKE or EXISTS or whose path is not under objective.memory.meaning, a limit out of bounds."},
     )
     async def test_invalid_situations_never_search_and_unavailable_searches_do_not_hide_others(self):
         invalid_cases = ({}, {"contexts": ["root/shop"]}, {"elements": [{"ctx_id": "/root", "element_kind": "document", "name": "x"}]},

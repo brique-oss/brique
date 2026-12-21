@@ -121,7 +121,7 @@ func (ui *WebUI) startRemoteJob(entry remoteDeployment, first, sourceAlias strin
 		ctx, cancel := context.WithTimeout(ui.workspaceContext, 60*time.Minute)
 		defer cancel()
 		update := func(step string) {
-			job.Step = step
+			job.advance(step)
 			ui.deploymentMu.Lock()
 			ui.deployments[key] = job
 			ui.deploymentMu.Unlock()

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -189,6 +190,17 @@ func (s Store) UpdateEngine(ctx context.Context, alias, enginePath string) (Inst
 	}
 	if !build.Valid() || build.OS != runtime.GOOS || build.Arch != runtime.GOARCH {
 		return Instance{}, errors.New("engine build information is invalid or incompatible with this machine")
+	}
+	// The browser bridge (native host and extension) comes with the runtime package: a bare engine would
+	// leave the browsers associated with this instance reaching nothing.
+	associations, err := s.BrowserAssociations()
+	if err != nil {
+		return Instance{}, err
+	}
+	for _, entry := range associations.Entries {
+		if slices.Contains(entry.Instances, alias) {
+			return Instance{}, fmt.Errorf("instance %q is associated with the %s browser extension, whose bridge comes with the runtime package: dissociate it before selecting a bare engine", alias, entry.Browser)
+		}
 	}
 	var updated Instance
 	err = s.withLock(func(registry *Registry) error {
@@ -632,7 +644,52 @@ func (s Store) withLock(operation func(*Registry) error) error {
 			return fmt.Errorf("migrate launcher registry: %w", err)
 		}
 	}
+	if reanchorRenumberedVolumes(&registry) {
+		registry.Revision++
+		if err := s.write(registry); err != nil {
+			return fmt.Errorf("re-anchor launcher registry: %w", err)
+		}
+	}
 	return operation(&registry)
+}
+
+// reanchorRenumberedVolumes follows a registered directory whose volume number changed while the directory
+// stayed the same: same path, same platform, same file number. macOS numbers volumes when it mounts them, so a
+// restart can renumber the volume holding the instances, and every operation then refused them as replaced.
+// A directory really replaced at its path (removed and created again, or another one moved there) gets another
+// file number and is still refused by verifyRegisteredObjects. A renumbering that would make two registered
+// directories share one identity is not followed.
+func reanchorRenumberedVolumes(registry *Registry) bool {
+	used := map[string]bool{}
+	for _, instance := range registry.Instances {
+		used[instance.RootObject.Key()] = true
+		if instance.SecurityObject != nil {
+			used[instance.SecurityObject.Key()] = true
+		}
+	}
+	follow := func(path string, registered *directoryobject.ID) bool {
+		current, err := locking.DirectoryObjectIdentity(path)
+		if err != nil || !current.Valid() || !registered.Valid() || current.Format != registered.Format ||
+			current.Platform != registered.Platform || current.File != registered.File ||
+			current.Volume == registered.Volume || used[current.Key()] {
+			return false
+		}
+		delete(used, registered.Key())
+		used[current.Key()] = true
+		*registered = current
+		return true
+	}
+	changed := false
+	for index := range registry.Instances {
+		instance := &registry.Instances[index]
+		if follow(instance.RootPath, &instance.RootObject) {
+			changed = true
+		}
+		if instance.SecurityObject != nil && follow(instance.SecurityDirectory, instance.SecurityObject) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s Store) read(directory string) (Registry, bool, error) {

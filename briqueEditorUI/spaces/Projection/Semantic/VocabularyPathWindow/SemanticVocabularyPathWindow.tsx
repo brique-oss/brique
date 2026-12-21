@@ -14,13 +14,15 @@
  * limitations under the License.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SemanticVocabularySnapshot, VocabularyPath } from "../contracts.js";
+import { editValueClick, selectionClick } from "./editValueClick.js";
 
 export type SemanticVocabularyPathWindowProps = {
   snapshot: SemanticVocabularySnapshot;
   path: VocabularyPath;
   mode: "edit" | "use";
+  /** In Use: the selected values. In Edit: the default values (selected when the view is used). */
   selectedKeys: string[];
   combinator: "AND" | "OR";
   pos: { x: number; y: number };
@@ -33,7 +35,10 @@ export type SemanticVocabularyPathWindowProps = {
   onSelectionChange: (selectedKeys: string[], combinator: "AND" | "OR") => void;
   onVocabularyValueAdd: (path: VocabularyPath, value: string) => Promise<void>;
   onVocabularyValuesRemove: (path: VocabularyPath, values: string[]) => Promise<void>;
-  onClose: () => void;
+  /** Absent while an element is inspected: the view is not changed then. */
+  onClose?: () => void;
+  /** An element is inspected: the selection is its meaning, where only values can be added or removed. */
+  inspecting?: boolean;
 };
 
 type VocabularyGridEntry = {
@@ -42,6 +47,7 @@ type VocabularyGridEntry = {
   kind: "branch" | "value";
 };
 
+const KEY_REFUSED = "A key is not part of the element's meaning: only values are added or removed here.";
 const MIN_WIDTH = 260;
 const MIN_HEIGHT = 240;
 const PATH_BAR_HEIGHT = 38;
@@ -65,11 +71,16 @@ export function SemanticVocabularyPathWindow({
   onVocabularyValueAdd,
   onVocabularyValuesRemove,
   onClose,
+  inspecting = false,
 }: SemanticVocabularyPathWindowProps) {
   const selectedKeys = new Set(selectedKeysProp);
   const [addOpen, setAddOpen] = useState(false);
   const [draftValue, setDraftValue] = useState("");
   const [busy, setBusy] = useState(false);
+  // Edit only. Default on: a click makes a value a default one (selected when the view is used).
+  // Default off: a click marks a value for the vocabulary actions (remove).
+  const [defaultsActive, setDefaultsActive] = useState(false);
+  const [marked, setMarked] = useState<Set<string>>(new Set());
 
   const activeValue = useMemo(
     () => getPathValue(snapshot.vocabulary, path),
@@ -77,6 +88,19 @@ export function SemanticVocabularyPathWindow({
   );
   const entries = useMemo(() => buildEntries(activeValue, path), [path, activeValue]);
   const valueLevel = Array.isArray(activeValue);
+  // In Use every entry is selectable: a value (the path equals it) or a key of the path (the element has it).
+  // Either can be a default.
+  const hasEntries = entries.length > 0;
+  // A key clicked while an element is inspected: refused, and said, until the window shows something else.
+  const [keyRefused, setKeyRefused] = useState(false);
+  const keysRefused = mode === "use" && selectionClick(inspecting, valueLevel) === "refuse";
+  useEffect(() => { setKeyRefused(false); }, [path, inspecting, mode]);
+
+  const clickEditValue = useCallback((key: string) => {
+    const next = editValueClick(defaultsActive, key, selectedKeysProp, marked);
+    setMarked(next.marked);
+    if (next.defaults) onSelectionChange(next.defaults, combinator);
+  }, [defaultsActive, selectedKeysProp, marked, onSelectionChange, combinator]);
 
   const toggleKey = useCallback(
     (key: string) => {
@@ -106,15 +130,16 @@ export function SemanticVocabularyPathWindow({
     }
   }, [busy, draftValue, onVocabularyValueAdd, path]);
 
-  const removeSelectedValues = useCallback(async () => {
-    if (selectedKeysProp.length === 0 || busy) return;
+  const removeMarkedValues = useCallback(async () => {
+    if (marked.size === 0 || busy) return;
     setBusy(true);
     try {
-      await onVocabularyValuesRemove(path, selectedKeysProp);
+      await onVocabularyValuesRemove(path, [...marked]);
+      setMarked(new Set());
     } finally {
       setBusy(false);
     }
-  }, [busy, onVocabularyValuesRemove, path, selectedKeysProp]);
+  }, [busy, marked, onVocabularyValuesRemove, path]);
 
   const dragRef = useRef<{ mx: number; my: number; ox: number; oy: number; scale: number } | null>(null);
   const onHeaderMouseDown = useCallback(
@@ -230,11 +255,29 @@ export function SemanticVocabularyPathWindow({
               </span>
             ))}
           </div>
-          {(mode === "use" || mode === "edit") && (
-            <button onClick={toggleCombinator} style={styles.combinatorButton} type="button">
-              {combinator}
+          {mode === "edit" && hasEntries && (
+            <button
+              aria-pressed={defaultsActive}
+              onClick={() => setDefaultsActive((active) => !active)}
+              style={defaultsActive ? styles.combinatorButton : styles.defaultsButtonOff}
+              title={defaultsActive
+                ? "Default values: the values you click are selected when this view is used. Click to stop."
+                : "Choose the default values: the values or keys selected when this view is used"}
+              type="button"
+            >
+              Default
             </button>
           )}
+          <button
+            onClick={toggleCombinator}
+            style={styles.combinatorButton}
+            title={mode === "edit"
+              ? `Default combination of the selected values: ${combinator === "OR" ? "any of them" : "all of them"}`
+              : `Combination of the selected values: ${combinator === "OR" ? "any of them" : "all of them"}`}
+            type="button"
+          >
+            {combinator}
+          </button>
           {valueLevel && mode === "edit" && <span style={styles.valueBadge}>Values</span>}
           {valueLevel && mode === "edit" && (
             <div style={styles.valueActions}>
@@ -249,23 +292,26 @@ export function SemanticVocabularyPathWindow({
                 +
               </button>
               <button
-                aria-label="Remove selected vocabulary values"
-                disabled={busy || selectedKeysProp.length === 0}
-                onClick={() => void removeSelectedValues()}
+                aria-label="Remove marked vocabulary values"
+                disabled={busy || defaultsActive || marked.size === 0}
+                onClick={() => void removeMarkedValues()}
                 style={styles.iconButton}
-                title="Remove selected values"
+                title={defaultsActive ? "Stop choosing default values to mark values to remove" : "Remove the marked values from the vocabulary"}
                 type="button"
               >
                 -
               </button>
             </div>
           )}
-          <button aria-label="Close" onClick={onClose} style={styles.iconButton} type="button">
-            x
-          </button>
+          {onClose && (
+            <button aria-label="Close" onClick={onClose} style={styles.iconButton} type="button">
+              x
+            </button>
+          )}
         </div>
 
         <div style={styles.body}>
+          {keyRefused && <p role="status" style={styles.refusedNotice}>{KEY_REFUSED}</p>}
           <div style={styles.entryGrid}>
             {entries.map((entry, index) => {
               if (mode === "use") {
@@ -273,8 +319,12 @@ export function SemanticVocabularyPathWindow({
                 return (
                   <button
                     key={`${path.join(".")}:${entry.key}:${index}`}
-                    onClick={() => toggleKey(entry.key)}
-                    style={isSelected ? styles.entryButtonSelected : styles.entryButtonUse}
+                    aria-disabled={keysRefused || undefined}
+                    onClick={() => (keysRefused ? setKeyRefused(true) : toggleKey(entry.key))}
+                    style={keysRefused
+                      ? { ...styles.entryButtonUse, ...styles.entryRefused }
+                      : isSelected ? styles.entryButtonSelected : styles.entryButtonUse}
+                    title={keysRefused ? KEY_REFUSED : undefined}
                     type="button"
                   >
                     {entry.key}
@@ -284,8 +334,15 @@ export function SemanticVocabularyPathWindow({
               return entry.kind === "branch" ? (
                 <button
                   key={entry.path.join(".")}
-                  onClick={() => onPathChange(entry.path)}
-                  style={styles.entryButton}
+                  aria-pressed={defaultsActive ? selectedKeys.has(entry.key) : undefined}
+                  // Default on: the key becomes a default (Browse then looks for elements that have it); off: open it.
+                  onClick={() => (defaultsActive ? clickEditValue(entry.key) : onPathChange(entry.path))}
+                  style={defaultsActive && selectedKeys.has(entry.key)
+                    ? { ...styles.entryButtonUse, ...styles.entryButtonSelected }
+                    : selectedKeys.has(entry.key)
+                      ? { ...styles.entryButton, ...styles.defaultEntry }
+                      : styles.entryButton}
+                  title={defaultsActive ? undefined : selectedKeys.has(entry.key) ? "Default · click to open" : "Click to open"}
                   type="button"
                 >
                   {entry.key}
@@ -293,10 +350,14 @@ export function SemanticVocabularyPathWindow({
               ) : (
                 <button
                   key={`${path.join(".")}:${entry.key}:${index}`}
-                  onClick={() => toggleKey(entry.key)}
-                  style={selectedKeys.has(entry.key)
+                  aria-pressed={defaultsActive ? selectedKeys.has(entry.key) : marked.has(entry.key)}
+                  onClick={() => clickEditValue(entry.key)}
+                  style={(defaultsActive ? selectedKeys.has(entry.key) : marked.has(entry.key))
                     ? { ...styles.entryButtonUse, ...styles.entryButtonSelected }
-                    : { ...styles.entryButton, ...styles.valueEntry }}
+                    : selectedKeys.has(entry.key)
+                      ? { ...styles.entryButton, ...styles.valueEntry, ...styles.defaultEntry }
+                      : { ...styles.entryButton, ...styles.valueEntry }}
+                  title={selectedKeys.has(entry.key) ? "Default value" : undefined}
                   type="button"
                 >
                   {entry.key}
@@ -494,6 +555,15 @@ const styles: Record<string, React.CSSProperties> = {
   valueEntry: {
     cursor: "default",
   },
+  entryRefused: {
+    opacity: 0.5,
+    cursor: "not-allowed",
+  },
+  refusedNotice: {
+    margin: "0 0 8px",
+    color: "var(--syn-warning)",
+    fontSize: 11,
+  },
   entryButtonUse: {
     display: "grid",
     placeItems: "center",
@@ -530,6 +600,23 @@ const styles: Record<string, React.CSSProperties> = {
     textOverflow: "ellipsis",
     whiteSpace: "nowrap" as const,
     boxShadow: "0 0 0 1px var(--syn-selected-border), inset 0 0 12px var(--syn-selected-bg)",
+  },
+  defaultsButtonOff: {
+    flexShrink: 0,
+    padding: "3px 8px",
+    border: "1px dashed var(--syn-control-border)",
+    borderRadius: 4,
+    background: "transparent",
+    color: "var(--syn-text-secondary)",
+    fontSize: 10,
+    fontWeight: 900,
+    letterSpacing: "0.08em",
+    textTransform: "uppercase" as const,
+    cursor: "pointer",
+  },
+  defaultEntry: {
+    borderStyle: "dashed",
+    borderColor: "var(--syn-selected-border)",
   },
   combinatorButton: {
     flexShrink: 0,

@@ -211,20 +211,22 @@ func writeDeploymentBuildContext(output io.Writer, runtimeDirectory, definition 
 // filled and emptied by tar, never through a bind mount, so it works whatever machine the Docker daemon runs on (on
 // macOS, a virtual machine that does not see every directory). Its last line is the image reference:
 // brique-local/<alias>@sha256:<id>.
-const buildDeploymentImage = `set -eu
-# $1 is the deployment directory (sshScript); the arguments follow.
+const buildDeploymentImage = "set -eu\n" + buildProgressScript + `# $1 is the deployment directory (sshScript); the arguments follow.
 stage=$2; platform=$3; alias=$4; builder=$5; base=$6; go=$7; rust=$8; key=$9; project=${10}
 export COPYFILE_DISABLE=1 # macOS tar: no AppleDouble files in the archives
 cd -- "$stage/build"
+progress 'Preparing the builder image'
 docker build -q --platform "$platform" -f deploy/Dockerfile.builder \
   --build-arg BUILDER_IMAGE="$builder" --build-arg GO_IMAGE="$go" --build-arg RUST_IMAGE="$rust" \
   -t "brique-builder:$key" deploy >&2
 volume=$(docker volume create)
 trap 'docker volume rm -f "$volume" >/dev/null 2>&1 || true' EXIT
 in_builder() { docker run --rm -i --platform "$platform" --user 0:0 --mount "type=volume,src=$volume,dst=/stage" --entrypoint /bin/sh "brique-builder:$key" -ec "$@"; }
+progress 'Copying the instance into the builder'
 tar --no-xattrs -C "$stage" -cf - instance build/runtime | in_builder 'tar -xf - -C /stage && mkdir -p /stage/work'
 in_builder '/stage/build/runtime/bin/brique-launcher deployment prepare-wrappers /stage/instance/root /stage/work "$1"' sh "$platform" >&2
 mkdir -p work manifest
+progress 'Sealing the Wrapper inventory'
 in_builder '/stage/build/runtime/bin/brique-launcher deployment seal-wrappers /stage/instance/root /stage/work/plan.json /stage/work/wrapper-artifacts' > manifest/wrappers.json
 in_builder 'tar -cf - -C /stage/work wrapper-artifacts' | tar -xf - -C work
 ` + assembleRuntimeImage
@@ -233,7 +235,8 @@ in_builder 'tar -cf - -C /stage/work wrapper-artifacts' | tar -xf - -C work
 // work/wrapper-artifacts/ and manifest/wrappers.json: the runtime image from deploy/Dockerfile, labelled with its
 // deployment ($project, deploymentImageLabel) so the retention of another deployment of the same alias on the server
 // leaves it alone, a tag of its own digest, the build files removed, and its reference printed last.
-const assembleRuntimeImage = `if command -v sha256sum >/dev/null; then sum=$(sha256sum manifest/wrappers.json); else sum=$(shasum -a 256 manifest/wrappers.json); fi
+const assembleRuntimeImage = `progress 'Assembling the runtime image'
+if command -v sha256sum >/dev/null; then sum=$(sha256sum manifest/wrappers.json); else sum=$(shasum -a 256 manifest/wrappers.json); fi
 digest="sha256:${sum%% *}"
 docker buildx build --progress plain --load --platform "$platform" -t "brique-local/$alias:$key" \
   --label "brique.deployment=$project" --build-arg BASE_IMAGE="$base" --build-arg WRAPPER_MANIFEST_DIGEST="$digest" \
@@ -256,11 +259,11 @@ printf '%s\n' "$reference"
 
 // rebuildRuntimeImage builds, for an update, the image of a new runtime with the Wrappers of the installed image
 // ($6) taken out of it unchanged with their sealed inventory, so the runtime switch keeps the same Wrapper inventory.
-const rebuildRuntimeImage = `set -eu
-# $1 is the deployment directory (sshScript); the arguments follow.
+const rebuildRuntimeImage = "set -eu\n" + buildProgressScript + `# $1 is the deployment directory (sshScript); the arguments follow.
 stage=$2; platform=$3; alias=$4; base=$5; installed=$6; project=$7; key=update
 cd -- "$stage/build"
 mkdir -p work/wrapper-artifacts manifest
+progress 'Taking the Wrappers of the installed image'
 docker run --rm --platform "$platform" --network none --entrypoint /bin/sh "$installed" -ec 'tar -cf - -C /opt/brique/wrappers .' | tar -xf - -C work/wrapper-artifacts
 docker run --rm --platform "$platform" --network none --entrypoint /bin/cat "$installed" /opt/brique/wrappers.json > manifest/wrappers.json
 ` + assembleRuntimeImage
@@ -325,8 +328,10 @@ func buildImageOnDestination(ctx context.Context, target deploymentTarget, stage
 	if err := sendBuildContext(ctx, target, stage, runtimeDirectory, definition, step); err != nil {
 		return nil, err
 	}
-	step("Building the image on the destination (Wrappers compiled there; the first time takes a few minutes)")
-	raw, err := sshScript(ctx, target, nil, buildDeploymentImage, append([]string{stage}, arguments...)...)
+	const building = "Building the image on the destination"
+	step(building + " (Wrappers compiled there; the first time takes a few minutes)")
+	raw, err := sshScriptReporting(ctx, target, func(progress string) { step(building + " · " + progress) },
+		buildDeploymentImage, append([]string{stage}, arguments...)...)
 	if err != nil {
 		return nil, fmt.Errorf("build the image on the destination (fix the instance's deploy/ if a Wrapper cannot be built): %w", err)
 	}
@@ -346,7 +351,8 @@ func sendBuildContext(ctx context.Context, target deploymentTarget, stage, runti
 // buildImageHere builds the image with this computer's Docker, from the same archive and build context the
 // destination would use, then loads it on the destination, where it keeps its digest. It returns the reference.
 func buildImageHere(ctx context.Context, target deploymentTarget, runtimeDirectory, definition string, archive io.ReadSeeker, arguments []string, step func(string)) ([]byte, error) {
-	step("Building the image on this computer (Wrappers compiled here; the first time takes a few minutes)")
+	const building = "Building the image on this computer"
+	step(building + " (Wrappers compiled here; the first time takes a few minutes)")
 	// Under the user's directory: on macOS, Docker runs in a virtual machine that shares the home directory, not
 	// the system temporary directory, and the build mounts the stage into its containers.
 	cache, err := os.UserCacheDir()
@@ -385,7 +391,7 @@ func buildImageHere(ctx context.Context, target deploymentTarget, runtimeDirecto
 	}
 	// The same script as on a destination: $1 is unused here, the stage and the arguments follow.
 	build := exec.CommandContext(ctx, "sh", append([]string{"-c", buildDeploymentImage, "sh", stage, stage}, arguments...)...)
-	raw, err := commandOutput(build)
+	raw, err := commandOutputReporting(build, func(progress string) { step(building + " · " + progress) })
 	if err != nil {
 		return nil, fmt.Errorf("build the image on this computer (fix the instance's deploy/ if a Wrapper cannot be built): %w", err)
 	}

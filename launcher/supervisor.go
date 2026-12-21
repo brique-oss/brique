@@ -518,6 +518,9 @@ func (supervisor *Supervisor) UpdateRuntime(ctx context.Context, alias, runtimeP
 	supervisor.mu.Lock()
 	delete(supervisor.entries, alias)
 	supervisor.mu.Unlock()
+	if err := supervisor.store.RefreshBrowserNativeHosts(ctx); err != nil {
+		return updated, fmt.Errorf("runtime updated, but the browser native host registration could not follow it: %w", err)
+	}
 	return updated, nil
 }
 

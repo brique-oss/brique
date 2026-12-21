@@ -72,10 +72,14 @@ export const SHORTCUT_CATALOG: ShortcutSection[] = [
   {
     title: "Semantic projection and Inspection",
     entries: [
-      { gesture: "{Mod} + E", effect: "Switch between Edit and Use mode", where: "Semantic projection" },
-      { gesture: "{Mod} + Enter", effect: "Commit the current selection", where: "Semantic projection, Use mode" },
-      { gesture: "{Mod} + Enter", effect: "Run the Browse query with the current filter", where: "Inspection, Browse mode" },
-      { gesture: "{Mod} + Enter", effect: "Apply the meaning changes to the inspected element", where: "Inspection, Inspect mode, Semantic projection" },
+      { gesture: "{Mod} + E", effect: "Switch between Edit and Use mode (Use, or the Use button, selects the default values and shows Browse; {Mod} + Enter runs it)", where: "Semantic projection, while no element is inspected" },
+      { gesture: "Click Default", effect: "Choose the defaults of the window: the values or keys clicked while it is on are selected when the view is used", where: "Semantic projection, Edit mode, window header" },
+      { gesture: "Click a value or key", effect: "Default on: make it a default (dashed outline). Default off: a value is marked for the remove (−) button, a key opens", where: "Semantic projection, Edit mode" },
+      { gesture: "Click a value or key", effect: "Select it for Browse ({Mod} + Enter runs the query): a value finds the elements whose meaning has this value at the window's path, a key the elements whose meaning has this key under it", where: "Semantic projection, Use mode" },
+      { gesture: "Click a value", effect: "Add it to or remove it from the inspected element's meaning ({Mod} + Enter applies). A key is not part of a meaning: it is dimmed, and a click on it changes nothing and says why", where: "Semantic projection, Inspection in Inspect mode" },
+      { gesture: "Click OR / AND", effect: "Match any (OR) or all (AND) of the values or keys selected in the window; windows combine with AND (in Edit, for the default values)", where: "Semantic projection, window header" },
+      { gesture: "{Mod} + Enter", effect: "Run the Browse query with the current selection (Browse says when the selection changed since the last run)", where: "Inspection, Browse mode" },
+      { gesture: "{Mod} + Enter", effect: "Apply the meaning changes to the inspected element (Inspection says when changes are waiting, and when changes not applied were discarded by selecting another element)", where: "Inspection, Inspect mode, Semantic projection" },
       { gesture: "Enter", effect: "Run the search", where: "Search field" },
     ],
   },

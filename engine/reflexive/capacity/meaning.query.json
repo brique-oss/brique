@@ -29,7 +29,7 @@
           },
           "filters": {
             "type": "array",
-            "_comment": "Optional array of {path, op, value?, match?, not?}. All filters combine with AND. EQ accepts a nonblank string, a nonempty array of nonblank strings, or one JSON number. LIKE accepts the same text shapes, interpreted as SQL LIKE patterns (% and _ wildcards). EXISTS tests presence of any indexed node at the path and ignores value. LT, LTE, GT and GTE accept one JSON number. Numeric predicates address an exact scalar path and use finite binary64 values within ±(2^53−1); strings and array values do not qualify. Text and presence filters accept logical paths through arrays. op and match are case-insensitive. match=ANY (default) or ALL combines the requested text values. not=true negates the whole predicate, including ANY or ALL. A missing path satisfies a negated value predicate. Invalid filters fail the whole request with code invalid and the zero-based filter_index for invalid entries."
+            "_comment": "Optional array of {path, op, value?, match?, not?}. All filters combine with AND. EQ accepts a nonblank string, a nonempty array of nonblank strings, or one JSON number. LIKE accepts the same text shapes, interpreted as SQL LIKE patterns (% and _ wildcards). EXISTS without value (or with null) tests presence of any indexed node at the path; with a nonblank key or a nonempty array of nonblank keys (each one path segment, without a dot) it tests presence of path.key, match=ANY (default) for one of the keys and ALL for every key. LT, LTE, GT and GTE accept one JSON number. Numeric predicates address an exact scalar path and use finite binary64 values within ±(2^53−1); strings and array values do not qualify. Text and presence filters accept logical paths through arrays. op and match are case-insensitive. match=ANY (default) or ALL combines the requested text values or keys. not=true negates the whole predicate, including ANY or ALL. A missing path satisfies a negated value predicate. Invalid filters fail the whole request with code invalid and the zero-based filter_index for invalid entries."
           },
           "limit": {
             "type": "integer",
@@ -74,6 +74,7 @@
           "meaning.query is root-only and queries the derived projection read-only.",
           "Text and presence filters resolve index paths through arrays. ALL does not require the values to come from the same array item.",
           "EXISTS checks indexed presence, including null and containers.",
+          "EXISTS with keys checks indexed presence of path.key for the requested keys, through arrays like presence filters: ANY needs one key, ALL every key (not necessarily in the same array item).",
           "Numeric filters and ordering apply to supported numeric scalars at exact paths. They do not coerce strings or expand arrays.",
           "Negation inverts the entire filter. All filters combine with AND.",
           "ctx_mode=strict matches ctx_id exactly; subtree includes that Context and its descendants.",
@@ -85,7 +86,7 @@
         ],
         "failure": [
           "code refused, reason not_root: the call is not addressed to /root.",
-          "code invalid, reason invalid_filters: filters is not an array; reason invalid_filter (details.filter_index): one filter entry is malformed.",
+          "code invalid, reason invalid_filters: filters is not an array; reason invalid_filter (details.filter_index): one filter entry is malformed (including an EXISTS key that is blank, has a dot or is the array marker).",
           "code invalid, reason invalid_order: order_by, order_path or order_direction is malformed or inconsistent.",
           "code unavailable, reason db_open_failed or query_failed: the projection cannot be opened or read."
         ],

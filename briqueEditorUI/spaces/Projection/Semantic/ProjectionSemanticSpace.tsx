@@ -51,7 +51,7 @@ export type ProjectionSemanticSpaceProps = {
   onContextFilterModeChange: (mode: "off" | "strict" | "subtree") => void;
   onWindowListChange: (windows: SemanticWindowConfig[]) => void;
   onCommit: () => void;
-  onReturnToUse: () => void;
+  onReturnToUse: (windows?: SemanticWindowConfig[]) => void;
   onModeChange: (mode: "edit" | "use") => void;
   inspectMode?: boolean;
 };
@@ -115,6 +115,10 @@ export function ProjectionSemanticSpace({
   const onReturnToUseRef = useRef(onReturnToUse);
   const onModeChangeRef = useRef(onModeChange);
   useEffect(() => { modeRef.current = mode; }, [mode]);
+  // While an element is inspected, the windows show and change its meaning: there is no Edit/Use to switch
+  // (the button is hidden), and switching would clear the meaning being changed.
+  const inspectModeRef = useRef(inspectMode);
+  useEffect(() => { inspectModeRef.current = inspectMode; }, [inspectMode]);
   useEffect(() => { onCommitRef.current = onCommit; }, [onCommit]);
   useEffect(() => { onReturnToUseRef.current = onReturnToUse; }, [onReturnToUse]);
   useEffect(() => { onModeChangeRef.current = onModeChange; }, [onModeChange]);
@@ -133,6 +137,7 @@ export function ProjectionSemanticSpace({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (inspectModeRef.current) return;
       if (e.key === "e" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         if (modeRef.current === "use") {
@@ -289,7 +294,9 @@ export function ProjectionSemanticSpace({
           setBrowseMode(restoredMode);
           onModeChangeRef.current(restoredMode);
           onWindowListChange(restoredWindows);
-          onWindowSelectionsChange({});
+          // A view saved in Use opens like Use: its default values selected, Browse shown.
+          if (restoredMode === "use") onReturnToUseRef.current(restoredWindows);
+          else onWindowSelectionsChange({});
         }
       }
       setPersistDialog(null);
@@ -584,6 +591,9 @@ export function ProjectionSemanticSpace({
             <button
               onClick={() => mode === "use" ? enterEditMode() : enterUseMode()}
               style={{ ...styles.headerButton, ...(mode === "use" ? styles.headerButtonActive : {}) }}
+              title={mode === "edit"
+                ? "Use this view: its default values are selected and Browse is shown (⌘ Enter runs it)"
+                : "Edit this view: choose the field of each window and its default values"}
               type="button"
             >
               {mode === "edit" ? "Use" : "Edit"}
@@ -597,7 +607,9 @@ export function ProjectionSemanticSpace({
         snapshot={state.kind === "ready" ? state.snapshot : undefined}
         state={state}
         windowSelections={windowSelections}
-        onCloseWindow={closeWindow}
+        // While an element is inspected the windows show its meaning: the view is not changed then.
+        inspecting={inspectMode}
+        onCloseWindow={inspectMode ? undefined : closeWindow}
         onWindowPathChange={updateWindowPath}
         onWindowPosChange={updateWindowPos}
         onWindowSizeChange={updateWindowSize}
@@ -647,6 +659,7 @@ function SemanticBootstrapView({
   mode,
   snapshot,
   windowSelections,
+  inspecting,
   onCloseWindow,
   onWindowPathChange,
   onWindowPosChange,
@@ -660,7 +673,9 @@ function SemanticBootstrapView({
   mode: "edit" | "use";
   snapshot: SemanticVocabularySnapshot | undefined;
   windowSelections: Record<string, { selectedKeys: string[]; combinator: "AND" | "OR" }>;
-  onCloseWindow: (id: string) => void;
+  /** An element is inspected: the windows show and change its meaning. */
+  inspecting: boolean;
+  onCloseWindow?: (id: string) => void;
   onWindowPathChange: (id: string, path: VocabularyPath) => void;
   onWindowPosChange: (id: string, pos: { x: number; y: number }) => void;
   onWindowSizeChange: (id: string, size: { width: number; height: number }) => void;
@@ -675,6 +690,7 @@ function SemanticBootstrapView({
         mode={mode}
         snapshot={snapshot}
         windowSelections={windowSelections}
+        inspecting={inspecting}
         onCloseWindow={onCloseWindow}
         onWindowPathChange={onWindowPathChange}
         onWindowPosChange={onWindowPosChange}
@@ -743,6 +759,7 @@ function SemanticWorkspaceCanvas({
   windows,
   mode,
   windowSelections,
+  inspecting,
   onCloseWindow,
   onWindowPathChange,
   onWindowPosChange,
@@ -755,7 +772,9 @@ function SemanticWorkspaceCanvas({
   windows: SemanticWindow[];
   mode: "edit" | "use";
   windowSelections: Record<string, { selectedKeys: string[]; combinator: "AND" | "OR" }>;
-  onCloseWindow: (id: string) => void;
+  /** An element is inspected: the windows show and change its meaning. */
+  inspecting: boolean;
+  onCloseWindow?: (id: string) => void;
   onWindowPathChange: (id: string, path: VocabularyPath) => void;
   onWindowPosChange: (id: string, pos: { x: number; y: number }) => void;
   onWindowSizeChange: (id: string, size: { width: number; height: number }) => void;
@@ -897,7 +916,8 @@ function SemanticWorkspaceCanvas({
             scale={scale}
             size={w.size}
             snapshot={snapshot}
-            onClose={() => onCloseWindow(w.id)}
+            onClose={onCloseWindow ? () => onCloseWindow(w.id) : undefined}
+            inspecting={inspecting}
             onPathChange={(path) => onWindowPathChange(w.id, path)}
             onPosChange={(pos) => onWindowPosChange(w.id, pos)}
             onSizeChange={(size) => onWindowSizeChange(w.id, size)}

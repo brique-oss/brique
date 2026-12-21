@@ -169,7 +169,7 @@ func TestColdBackupRestoresIdentityDataAndRefusesAnOlderReplayCheckpoint(t *test
 	writeColdTestJSON(t, checkpointFile, checkpoint)
 	runtimeFile := filepath.Join(fixture.runtimeDirectory, RuntimeManifestName)
 	target := filepath.Join(fixture.directory, "restored")
-	if err := testDeploymentMaintenance.RestoreColdBackup(backup, target, runtimeFile, fixture.image, checkpointFile); err != nil {
+	if err := testDeploymentMaintenance.RestoreColdBackup(backup, target, runtimeFile, fixture.image, checkpointFile, restoreAdministration(t)); err != nil {
 		t.Fatal(err)
 	}
 	if restored, err := testDeploymentMaintenance.TakeColdCheckpoint(target); err != nil || restored != checkpoint {
@@ -208,7 +208,7 @@ func TestColdBackupRestoresIdentityDataAndRefusesAnOlderReplayCheckpoint(t *test
 		t.Fatal(err)
 	}
 	corrupt := filepath.Join(fixture.directory, "corrupt")
-	if err := testDeploymentMaintenance.RestoreColdBackup(backup, corrupt, runtimeFile, fixture.image, checkpointFile); err == nil {
+	if err := testDeploymentMaintenance.RestoreColdBackup(backup, corrupt, runtimeFile, fixture.image, checkpointFile, restoreAdministration(t)); err == nil {
 		t.Fatal("corrupted archive was restored")
 	}
 	if _, err := os.Stat(corrupt); !os.IsNotExist(err) {
@@ -224,7 +224,7 @@ func TestColdBackupRestoresIdentityDataAndRefusesAnOlderReplayCheckpoint(t *test
 	}
 	writeColdTestJSON(t, checkpointFile, later)
 	stale := filepath.Join(fixture.directory, "stale")
-	if err := testDeploymentMaintenance.RestoreColdBackup(backup, stale, runtimeFile, fixture.image, checkpointFile); err == nil {
+	if err := testDeploymentMaintenance.RestoreColdBackup(backup, stale, runtimeFile, fixture.image, checkpointFile, restoreAdministration(t)); err == nil {
 		t.Fatal("stale backup would reopen signed input")
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {

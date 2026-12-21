@@ -39,7 +39,7 @@ export type ProjectionSpaceProps = {
   onContextFilterModeChange: (mode: "off" | "strict" | "subtree") => void;
   onWindowListChange: (windows: SemanticWindowConfig[]) => void;
   onCommit: () => void;
-  onReturnToUse: () => void;
+  onReturnToUse: (windows?: SemanticWindowConfig[]) => void;
   onSemanticModeChange: (mode: "edit" | "use") => void;
   onOpenInNewTab?: (context: string, elementKind: string, elementName: string) => void;
   initialStructureContext?: string;

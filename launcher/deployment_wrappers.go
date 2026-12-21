@@ -30,15 +30,12 @@ type wrapperBuildEntry struct {
 
 // collectDeploymentWrappers follows the declared Context tree. Capacity bindings can
 // point at a Wrapper owned by a different Context.
-func collectDeploymentWrappers(root string, copySources func(context string) error) ([]*wrapperBuildEntry, error) {
+func collectDeploymentWrappers(root string) ([]*wrapperBuildEntry, error) {
 	var ordered []*wrapperBuildEntry
 	wrappers := map[string]*wrapperBuildEntry{}
 	type binding struct{ context, name, mode, owner string }
 	var bindings []binding
 	err := walkDeclaredContexts(root, func(context, directory string, config execution.ExecutionCfg) error {
-		if err := copySources(context); err != nil {
-			return err
-		}
 		for _, options := range config.Wrappers {
 			if !fs.ValidPath(options.Name) || path.Base(options.Name) != options.Name || options.Name == "." || wrappers[options.Name] != nil {
 				return fmt.Errorf("%s: invalid or duplicate Wrapper %s", context, options.Name)
@@ -144,35 +141,36 @@ func (env *localWrapperEnvironment) close()                                {}
 
 // PrepareDeploymentWrappers compiles the compiled Wrappers of the instance whose root/ is instanceRoot, installs the
 // Python environments of the interpreted ones, and writes their launch shims, for platform. It returns the
-// preparation plan and the artifacts directory, both under work, ready for deployment seal-wrappers.
-func PrepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work string, env wrapperEnvironment) (string, string, error) {
-	plan, artifacts, err := prepareDeploymentWrappers(ctx, instanceRoot, platform, work, env)
+// preparation plan and the artifacts directory, both under work, ready for deployment seal-wrappers. progress, when
+// set, receives what is being prepared, one Wrapper after the other.
+func PrepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work string, env wrapperEnvironment, progress func(string)) (string, string, error) {
+	plan, artifacts, err := prepareDeploymentWrappers(ctx, instanceRoot, platform, work, env, progress)
 	env.close()
 	return plan, artifacts, err
 }
 
 // PrepareDeploymentWrappersHere is PrepareDeploymentWrappers in the current process.
-func PrepareDeploymentWrappersHere(ctx context.Context, instanceRoot, platform, work string) (string, string, error) {
-	return PrepareDeploymentWrappers(ctx, instanceRoot, platform, work, &localWrapperEnvironment{artifacts: filepath.Join(work, "wrapper-artifacts")})
+func PrepareDeploymentWrappersHere(ctx context.Context, instanceRoot, platform, work string, progress func(string)) (string, string, error) {
+	return PrepareDeploymentWrappers(ctx, instanceRoot, platform, work, &localWrapperEnvironment{artifacts: filepath.Join(work, "wrapper-artifacts")}, progress)
 }
 
-func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work string, env wrapperEnvironment) (string, string, error) {
+func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work string, env wrapperEnvironment, progress func(string)) (string, string, error) {
+	if progress == nil {
+		progress = func(string) {}
+	}
 	source := filepath.Join(work, "source")
 	artifacts := filepath.Join(work, "wrapper-artifacts")
 	if err := os.Mkdir(artifacts, 0o700); err != nil {
 		return "", "", err
 	}
 	instanceDirectory := filepath.Dir(instanceRoot)
-	entries, err := collectDeploymentWrappers(instanceRoot, func(context string) error {
-		for _, name := range []string{"code", "schema"} {
-			relative := filepath.FromSlash(path.Join(strings.TrimPrefix(context, "/"), name))
-			if err := copyBuildTree(filepath.Join(instanceRoot, filepath.FromSlash(path.Join(strings.TrimPrefix(context, "/root"), name))), filepath.Join(source, relative)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	entries, err := collectDeploymentWrappers(instanceRoot)
 	if err != nil {
+		return "", "", err
+	}
+	// A Wrapper is built against the whole instance, as on the owner's computer: a build can read more than its own
+	// code (agentic_core_rust embeds the schemas of every sub-Context of /root/agentic).
+	if err := copyBuildTree(instanceRoot, filepath.Join(source, "root")); err != nil {
 		return "", "", err
 	}
 	if err := copyBuildTree(filepath.Join(instanceDirectory, "wrapper"), filepath.Join(source, "wrapper")); err != nil {
@@ -186,14 +184,27 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 		return "", "", err
 	}
 	sourceRoot, artifactRoot := source, artifacts
+	// A Python Wrapper runs from the image and finds its Context tree around its code (agentic_core_python reads the
+	// descriptors and schemas of /root/agentic and its sub-Contexts): the image carries the whole instance around it.
+	for _, entry := range entries {
+		if entry.options.Mode == "interpreted" {
+			if err := copyBuildTree(filepath.Join(source, "root"), filepath.Join(artifacts, "python", "root")); err != nil {
+				return "", "", err
+			}
+			break
+		}
+	}
 	if len(entries) != 0 {
 		if sourceRoot, artifactRoot, err = env.open(ctx, source); err != nil {
 			return "", "", err
 		}
 	}
-	for _, entry := range entries {
+	for index, entry := range entries {
 		wrapper := entry.options
 		contextPath := strings.TrimPrefix(entry.context, "/")
+		announce := func(what string) {
+			progress(fmt.Sprintf("Wrapper %d/%d · %s/%s (%s)", index+1, len(entries), entry.context, wrapper.Name, what))
+		}
 		src := path.Join(sourceRoot, contextPath, "code", wrapper.Name)
 		if len(wrapper.Run.Cmd) == 0 || wrapper.Run.Shell {
 			return "", "", fmt.Errorf("%s/%s: supply prepared artifacts for this run command", entry.context, wrapper.Name)
@@ -221,6 +232,7 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 			} else {
 				args = append(args, wrapper.Build.Cmd...)
 			}
+			announce("compile")
 			if err := run(src, compileDeploymentWrapper, args...); err != nil {
 				return "", "", err
 			}
@@ -237,9 +249,6 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 				return "", "", fmt.Errorf("%s/%s: expected a Python script path", entry.context, wrapper.Name)
 			}
 			relative := path.Join("python", contextPath, "code", wrapper.Name)
-			if err := copyBuildTree(filepath.Join(source, contextPath, "code", wrapper.Name), filepath.Join(artifacts, relative)); err != nil {
-				return "", "", err
-			}
 			shim := path.Join(relative, ".brique-python")
 			content := "#!/bin/sh\nset -eu\n"
 			if envName := wrapper.Run.EnvName; envName != "" {
@@ -273,6 +282,7 @@ func prepareDeploymentWrappers(ctx context.Context, instanceRoot, platform, work
 					if err := env.stage(ctx, staged, path.Join(sourceRoot, "requirements.txt")); err != nil {
 						return "", "", err
 					}
+					announce("Python requirements of " + envName)
 					if err := run(sourceRoot, pythonEnvironmentInstall,
 						path.Join(artifactRoot, "envs", envName), path.Join(sourceRoot, "requirements.txt")); err != nil {
 						return "", "", err
@@ -344,6 +354,13 @@ func copyBuildTree(source, target string) error {
 			case ".git", "target", "venv", "node_modules", "__pycache__", ".pytest_cache":
 				return filepath.SkipDir
 			}
+		}
+		// What a deployment never transfers (a Context's build/, tmp/, trace/…) does not enter a build either.
+		if file != source && skipDeploymentData(file, entry) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if entry.Name() == ".DS_Store" || strings.HasSuffix(entry.Name(), ".pyc") {
 			return nil

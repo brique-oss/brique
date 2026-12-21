@@ -25,7 +25,7 @@
           },
           "semantic_filters": {
             "type": "array",
-            "_comment": "Optional. meaning.query filters { path, op, value, match } whose path is under objective.memory.meaning: they narrow the memories found, or search alone when no Context and no element is given."
+            "_comment": "Optional. meaning.query filters { path, op, value, match } with op EQ, LIKE or EXISTS and a path under objective.memory.meaning (EXISTS takes no value, or keys under the path as value: see /root/meaning.query): they narrow the memories found, or search alone when no Context and no element is given."
           },
           "exclude_memories": {
             "type": "array",
@@ -60,7 +60,7 @@
       "transformation_contract": {
         "morphing": "A situated encounter becomes a bounded view of its accessible memories.",
         "invariants": [
-          "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance.",
+          "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance. Semantic filters are meaning.query filters (EXISTS without value tests the path, EXISTS with keys under the path tests those keys); a semantic search that meaning.query refuses is reported in unavailable (kind semantic) and finds nothing.",
           "A situation with no Context, no element and no semantic filter is invalid: it never triggers an exhaustive search of the memory.",
           "Associations cross Context boundaries.",
           "Only ready memories are returned (objective.memory.state = ready in every search).",
@@ -75,7 +75,7 @@
           "A memory related to by others is still returned; the relating memories are named in its related_by, never added to the memories returned, and never subject to the limit."
         ],
         "failure": [
-          "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose path is not under objective.memory.meaning, a limit out of bounds."
+          "invalid: empty situation, an element that is not an element_ref of kind capacity or matter, a semantic filter whose op is not EQ, LIKE or EXISTS or whose path is not under objective.memory.meaning, a limit out of bounds."
         ]
       },
       "resolution": {

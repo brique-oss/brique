@@ -3,6 +3,11 @@
 // registration. Every operation is a real call to the Launcher; nothing is simulated.
 
 import { BUSY, STATE_LABELS, api, instancePath } from "./core.js";
+import { followsDeployment, stepElapsed } from "./deployment_job.js";
+import { remoteOperationKind } from "./remote_operation.js";
+import { remoteActivity } from "./remote_activity.js";
+import { askText } from "./ask_text.js";
+import { GRANT_PRESETS, VERBS, addRights, chosenVerbs } from "./grant_verbs.js";
 import { helpFor, renderHelp } from "./help.js";
 
 // ---- State
@@ -12,6 +17,8 @@ let listing = { instances: [], remotes: [], create: {}, supervisor_up: false, pu
 const ui = new Map();            // alias -> per-instance view state (feedback, logs, models, security, deployment)
 const per = (alias) => { if (!ui.has(alias)) ui.set(alias, {}); return ui.get(alias); };
 const current = () => listing.instances.find((item) => item.alias === state.selected);
+// The instance whose Models or BriqueSec the page shows: a local one, or the remote one selected under Remote.
+const viewed = () => current() || (state.view === "remote" ? remoteSecurityInstance() : undefined);
 const remotePath = (id, operation) => `/api/remotes/${encodeURIComponent(id)}/${operation}`;
 const remoteItem = (id = state.selected) => listing.remotes.find((item) => item.id === id);
 const securityPathFor = (id, operation) => remoteItem(id) ? remotePath(id, "security/" + operation) : instancePath(id, "security/" + operation);
@@ -438,7 +445,7 @@ function modelView(i) {
 function closePicker() { if (popup) { popup.anchor.setAttribute("aria-expanded", "false"); popup.el.remove(); popup = null; } }
 function openPicker(anchor, type, level) {
   closePicker();
-  const m = modelState(current()), el = document.createElement("div");
+  const m = modelState(viewed()), el = document.createElement("div");
   el.className = "catalog-pop models";
   el.style.width = "min(540px, calc(100vw - 20px))";
   el.innerHTML = `<input aria-label="Search ${type === "provider" ? "providers" : "models"}" placeholder="Search ${type === "provider" ? "providers or type your own identifier" : "models or type an identifier"}…"><p class="catalog-note">${type === "provider" ? "Provider catalog" : "USD / 1M tokens · " + esc(providerName(m.selected))}</p><div class="catalog-list"></div>`;
@@ -458,7 +465,7 @@ function openPicker(anchor, type, level) {
 }
 function fillPicker(query) {
   if (!popup) return;
-  const m = modelState(current()), { type, level, el } = popup, filter = query.trim().toLowerCase();
+  const m = modelState(viewed()), { type, level, el } = popup, filter = query.trim().toLowerCase();
   let entries;
   if (type === "provider") entries = catalog.filter((p) => !m.draft.providers[p.id] && (p.id + " " + p.name).toLowerCase().includes(filter)).sort((a, b) => !!b.protocol - !!a.protocol || a.name.localeCompare(b.name)).map((p) => [p.id, p.name, `${p.id}${p.protocol ? " · " + PROTOCOLS.find(([x]) => x === p.protocol)[1] : " · protocol to choose"}${p.api ? " · " + p.api : ""}`, null]);
   else entries = modelsOf(m.selected).filter((x) => (x.id + " " + (x.name || "") + " " + (x.family || "")).toLowerCase().includes(filter)).map((x) => [x.id, x.name || x.id, x.id, x]);
@@ -468,7 +475,7 @@ function fillPicker(query) {
 }
 function chooseCatalog(id) {
   if (!popup) return;
-  const i = current(), m = modelState(i), { type, level } = popup;
+  const i = viewed(), m = modelState(i), { type, level } = popup;
   if (type === "provider") {
     m.draft.providers[id] = { levels: {}, connection: connectionDraft(id) };
     m.selected = id;
@@ -561,7 +568,6 @@ async function operateModel(op, i) {
 // ---- BriqueSec (real inventory and operations)
 
 const secTabs = ["Principals", "Secrets & files", "Instance keys", "Policy", "Refusals"];
-const VERBS = ["call", "read", "write", "create", "define", "control"];
 const shortKey = (key) => (key.length > 34 ? `${key.slice(0, 18)}…${key.slice(-10)}` : key);
 
 function secState(i) {
@@ -635,7 +641,7 @@ const secMetric = (title, value) => `<div class="sec-metric"><small>${title}</sm
 const secFields = {
   "principal-add": ["Add principal", "principal", [["Name", "principal"], ["Type", "kind", ["instance", "service", "user", "local", "public"]], ["Public signing key (external types)", "key"]]],
   "key-add": ["Add public key", "principal-key-add", [["Public signing key", "key"], ["Valid from (optional)", "not_before"]]],
-  "right-add": ["Add right", "grant", [["Action", "verb", VERBS], ["Target(s), comma-separated", "target"], ["Actor (optional)", "actor"], ["Exceptions (optional)", "except"], ["Run as owner (optional)", "owner"]]],
+  "right-add": ["Add right", "grant", [["Actions", "verb", "verbs"], ["Target(s), comma-separated · /ctx/** for a whole Context", "target"], ["Actor (optional)", "actor"], ["Exceptions (optional)", "except"], ["Run as owner (optional)", "owner"]]],
   "test-access": ["Test access", "simulate", [["Action", "verb", VERBS], ["Target", "target"], ["Actor (optional)", "actor"]]],
   encryption: ["Encryption", "principal-encryption", [["Mode", "mode", ["default", "required", "none"]]]],
   limits: ["Rate limits", "principal-limits", [["Mode", "mode", ["default", "unlimited", "rate", "chain"]], ["Requests/s or calls", "rate"], ["Burst", "burst"], ["Chain depth", "depth"]]],
@@ -648,6 +654,9 @@ const secFields = {
   "tls-create": ["Create / replace certificate", "tls-init", [["Hosts and addresses, comma-separated", "hosts"], ["Listening address (optional)", "address"], ["Validity in days (optional)", "days"], ["Replace the existing certificate", "force", "checkbox"]]],
   refusals: ["Show refusals", "denials", [["Principal (optional)", "principal"], ["Period", "since", ["24h", "1h", "7d"]], ["Reason (optional)", "reason"], ["Maximum rows", "limit"]]],
 };
+
+// The actions of a new right: checkboxes, with shortcuts that check a usual set. One right is recorded per action.
+const grantVerbsField = (text, name) => `<fieldset class="grant-verbs"><legend>${esc(text)}${Object.keys(GRANT_PRESETS).map((preset) => ` <button type="button" class="btn" data-grant-preset="${preset}">${preset}</button>`).join("")}</legend>${VERBS.map((verb) => `<label><input type="checkbox" name="${name}" value="${verb}">${verb}</label>`).join("")}</fieldset>`;
 
 function secEditor(i, m) {
   if (!m.editor) return "";
@@ -668,14 +677,14 @@ function secEditor(i, m) {
     return `<form class="sec-editor" id="sec-editor" data-op="${m.editor.op}"><strong>${editing ? "Edit" : "Add"} remote instance</strong>${editing && !endpoint.name ? '<p class="note">This destination has no name yet. Give it the name of the remote instance so intentions can address it.</p>' : ""}<label>Destination name<input name="name" value="${esc(endpoint.name || "")}" required pattern="[A-Za-z0-9_.-]+" autocomplete="off"></label><p class="note">Brique address: @ext_${esc(p.id)}~&lt;name&gt;</p><label>HTTPS endpoint<input name="url" type="url" value="${esc(endpoint.target || "")}" required></label><label>Public keys<select name="key" multiple required>${keys.map((k) => `<option value="${esc(k.key_id)}" ${selected.includes(k.key_id) ? "selected" : ""}>${esc(k.description ? k.description + " · " : "")}${esc(shortKey(k.public_key))}</option>`).join("")}</select></label><label>Remote instance name<input name="audience" value="${esc(endpoint.audience_instance_id || peer?.audience_instance_id || "")}" ${!peer ? "required" : ""} placeholder="its instance ID, shown in its Message signing key" autocomplete="off"></label><details ${!peer ? "open" : ""}><summary>Advanced connection settings</summary><label>Local HTTPS interface<input name="interface" value="${esc(endpoint.interface || peer?.interface || "outerCtx")}" ${!peer ? "required" : ""}></label></details><p class="note">Named destinations share the remote instance name and interface of the peer unless set here.</p><div class="action-row"><button type="submit" class="btn primary">Confirm</button><button type="button" class="btn" data-operation="sec-cancel">Cancel</button></div></form>`;
   }
   const [title, , fields] = secFields[m.editor.op];
-  return `<form class="sec-editor" id="sec-editor" data-op="${esc(m.editor.op)}"><strong>${esc(title)}</strong>${fields.map(([text, name, type]) => (type === "checkbox" ? `<label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="${name}">${esc(text)}</label>` : `<label>${esc(text)}${Array.isArray(type) ? `<select name="${name}">${opts(type.map((x) => [x, x]), "")}</select>` : `<input name="${name}" type="${type || "text"}" autocomplete="off" ${name === "limit" ? 'value="50"' : ""}>`}</label>`)).join("")}<div class="action-row"><button type="submit" class="btn primary">Confirm</button><button type="button" class="btn" data-operation="sec-cancel">Cancel</button></div></form>`;
+  return `<form class="sec-editor" id="sec-editor" data-op="${esc(m.editor.op)}"><strong>${esc(title)}</strong>${fields.map(([text, name, type]) => (type === "verbs" ? grantVerbsField(text, name) : type === "checkbox" ? `<label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="${name}">${esc(text)}</label>` : `<label>${esc(text)}${Array.isArray(type) ? `<select name="${name}">${opts(type.map((x) => [x, x]), "")}</select>` : `<input name="${name}" type="${type || "text"}" autocomplete="off" ${name === "limit" ? 'value="50"' : ""}>`}</label>`)).join("")}<div class="action-row"><button type="submit" class="btn primary">Confirm</button><button type="button" class="btn" data-operation="sec-cancel">Cancel</button></div></form>`;
 }
 
 function securityView(i) {
   const m = secState(i), inv = m.inventory, b = secButton;
   if (!inv) return `<div class="sec-shell"><p class="sec-feedback ${m.error ? "status-alert" : ""}" role="status">${esc(m.feedback || "Loading BriqueSec…")}</p></div>`;
   const p = inv.principals.find((x) => x.id === m.selected);
-  const reviewButton = b(m.review ? "Apply reviewed policy" : "Review & apply", m.review ? "policy-apply" : "policy-review", m.busy, true);
+  const reviewButton = b(m.review ? "Apply reviewed policy" : "Review changes", m.review ? "policy-apply" : "policy-review", m.busy, true);
   let commands = "", body = "";
   if (m.tab === "Principals") {
     commands = secCommandGroup(b("Add principal", "principal-add"));
@@ -735,7 +744,7 @@ function securityView(i) {
     commands = secCommandGroup(b("Show refusals", "refusals"), b("Run diagnosis", "doctor", m.busy));
     body = secCard("Access refusals", "Diagnostics and access events", m.output ? "" : secEmpty("Use Show refusals to choose the filters. A refusal may be the intended result of the policy."), " ", true, "orange");
   }
-  return `<div class="sec-shell"><nav class="sec-tabs" aria-label="BriqueSec sections">${secTabs.map((t) => `<button class="btn ${m.tab === t ? "active" : ""}" data-sec-tab="${esc(t)}">${esc(t)}</button>`).join("")}</nav><div class="sec-toolbar">${secHeading(esc(m.tab), "")}<div class="action-row">${commands}${!["Policy", "Refusals", "Instance keys"].includes(m.tab) ? reviewButton : ""}</div></div><p class="sec-feedback ${m.error ? "status-alert" : ""}" role="status">${esc(m.feedback || (m.source === "pending" ? "Security changes are waiting for Review & apply." : m.source === "in-sync" ? "BriqueSec · source applied" : "BriqueSec"))}</p><div class="sec-scroll">${secEditor(i, m)}${m.output ? `<pre class="sec-output" tabindex="0">${esc(m.output)}</pre>` : ""}${body}</div></div>`;
+  return `<div class="sec-shell"><nav class="sec-tabs" aria-label="BriqueSec sections">${secTabs.map((t) => `<button class="btn ${m.tab === t ? "active" : ""}" data-sec-tab="${esc(t)}">${esc(t)}</button>`).join("")}</nav><div class="sec-toolbar">${secHeading(esc(m.tab), "")}<div class="action-row">${commands}${!["Policy", "Refusals", "Instance keys"].includes(m.tab) ? reviewButton : ""}</div></div><p class="sec-feedback ${m.error ? "status-alert" : ""}" role="status">${esc(m.feedback || (m.source === "pending" ? "Security changes are waiting: Review changes, then Apply reviewed policy." : m.source === "in-sync" ? "BriqueSec · source applied" : "BriqueSec"))}</p><div class="sec-scroll">${secEditor(i, m)}${m.output ? `<pre class="sec-output" tabindex="0">${esc(m.output)}</pre>` : ""}${body}</div></div>`;
 }
 
 async function secOperate(op, i) {
@@ -747,7 +756,7 @@ async function secOperate(op, i) {
     case "principal-toggle": return run(i, p.disabled ? "principal-enable" : "principal-disable", { principal });
     case "principal-remove": return run(i, "principal-remove", { principal }, { confirmText: `Remove ${principal} and all of its rights? Recorded in the source; applied after review.` });
     case "key-remove": { const k = p.keys.find((x) => x.key_id === arg); return run(i, "principal-key-remove", { principal, key: k.public_key }, { confirmText: "Remove this public key from the source?" }); }
-    case "key-revoke": { const k = p.keys.find((x) => x.key_id === arg); return run(i, "principal-key-revoke", { principal, key: k.public_key }, { confirmText: "Revoke this public key? Review & apply makes the revocation effective." }); }
+    case "key-revoke": { const k = p.keys.find((x) => x.key_id === arg); return run(i, "principal-key-revoke", { principal, key: k.public_key }, { confirmText: "Revoke this public key? Review changes, then Apply reviewed policy, to make the revocation effective." }); }
     case "copy-address": return copy(`@ext_${principal}~${arg}:/root`, i.alias).then(() => { m.feedback = "Address copied."; render(); });
     case "destination-diagnose": return run(i, "peer-diagnose", { principal, endpoint: arg }, { refresh: false });
     case "destination-remove": { const many = (p.peer?.endpoints?.length || 0) > 1; return run(i, many ? "peer-endpoint-remove" : "peer-remove", { principal, name: arg }, { confirmText: many ? `Remove the destination ${arg}?` : "Remove all connectivity to this principal? Its keys and rights stay." }); }
@@ -799,6 +808,16 @@ async function submitSecEditor(form) {
     if (result) m.editor = null;
     return render();
   }
+  if (op === "right-add") {
+    const verbs = chosenVerbs(data.getAll("verb"));
+    if (!verbs.length) { m.feedback = "Select at least one action."; m.error = true; return render(); }
+    const right = { target: values.target, actor: values.actor, except: values.except, owner: values.owner, principal };
+    const { added, failed } = await addRights(verbs, async (verb, last) => Boolean(await run(i, "grant", { ...right, verb }, { refresh: last })));
+    if (!failed) m.editor = null;
+    else { if (added.length) await loadInventory(i.alias); m.feedback = `${added.length ? `Added: ${added.join(", ")}. ` : ""}Refused for ${failed}: ${m.feedback}`; m.error = true; }
+    if (!failed) m.feedback = `${added.length} right${added.length > 1 ? "s" : ""} added (${added.join(", ")}). Review changes, then Apply reviewed policy.`;
+    return render();
+  }
   const [, verb, fields] = secFields[op];
   for (const [, field, type] of fields) if (type === "checkbox") values[field] = form.elements[field].checked;
   const scoped = ["key-add", "right-add", "test-access", "encryption", "limits"].includes(op) ? { principal } : {};
@@ -830,24 +849,25 @@ function deploymentView(i) {
       + (d.result ? action("Deploy", "deploy-start", "play", working, true) : "");
   const published = i.publication && i.publication !== "none";
   return `<div class="deployment-shell"><div class="deployment-toolbar"><h2>Deploy a copy</h2><div class="action-row">${controls}</div></div>
+    <p class="deployment-feedback ${d.error || d.job?.error ? "error" : ""}" role="status">${esc(d.job?.error || [d.job?.step, stepElapsed(d.job)].filter(Boolean).join(" · ") || d.feedback)}</p>
+    <p class="note">The server generates its own instance key. Set model keys, secrets and peers afterwards in the remote instance's BriqueSec.</p>
     <div class="deployment-scroll"><div class="deployment-source"><strong>${esc(i.alias)}</strong><code>${esc(i.root_path)}</code></div>
     <div class="deployment-grid"><section class="ov-panel"><h2>Destination</h2>
       <form id="deployment-form" class="creation-fields deployment-fields"><fieldset ${working ? "disabled" : ""}>
       ${deployInput(d, "host", "SSH host", "my-server or user@hostname", true)}
       ${deployInput(d, "alias", "Remote instance name", i.alias, true)}
-      <details ${d.directory || d.web_origin ? "open" : ""}><summary>Advanced</summary>
-        ${deployInput(d, "directory", "Deployment directory", "~/brique/" + (d.alias || i.alias))}
-        ${d.result ? `<label>Build the image<select data-deploy-field="build_on">${opts([["destination", "On the server"], ...(d.result.local_docker ? [["local", `On this computer, then send it (Docker ${d.result.local_docker})`]] : [])], d.build_on || d.result.build_default || "destination")}</select></label>
-        ${d.result.local_docker && d.result.local_docker !== d.result.platform && (d.build_on || d.result.build_default) === "local" ? '<p class="note">This computer\'s Docker is not the server\'s platform: the build goes through emulation and is much slower.</p>' : ""}` : ""}
-        ${published ? `${deployInput(d, "web_origin", "Serve the Web UI at (HTTPS origin)", "https://brique.example.com")}
-        ${deployInput(d, "bind_ip", "Server IPv4", "192.0.2.10")}` : ""}
-      </details></fieldset></form>
+      ${deployInput(d, "directory", "Deployment directory", "~/brique/" + (d.alias || i.alias))}
+      ${published ? `${deployInput(d, "web_origin", "Serve the Web UI at (HTTPS origin)", "https://brique.example.com")}
+      ${deployInput(d, "bind_ip", "Server IPv4", "192.0.2.10")}`
+        : '<p class="note">Web UI not published: publish it in Overview to serve it from the server.</p>'}
+      <label>Build the image<select data-deploy-field="build_on">${opts([["destination", "On the server"], ...(d.result?.local_docker ? [["local", `On this computer, then send it (Docker ${d.result.local_docker})`]] : [])], d.build_on || d.result?.build_default || "destination")}</select></label>
+      ${d.result ? (d.result.local_docker && d.result.local_docker !== d.result.platform && (d.build_on || d.result.build_default) === "local" ? '<p class="note">This computer\'s Docker is not the server\'s platform: the build goes through emulation and is much slower.</p>' : "")
+        : '<p class="note">Building on this computer is offered after the check, when its Docker answers.</p>'}
+      </fieldset></form>
       <p class="deployment-note">The SSH account must run as UID 10001 and may use Docker. The image is built on the server from this instance's deploy/ definition.</p>
     </section><section class="ov-panel"><h2>Destination checks</h2>
       ${checks.length ? `<dl class="deployment-checks">${checks.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : '<p class="note">Check the destination to continue.</p>'}
     </section></div>
-    <p class="deployment-feedback ${d.error || d.job?.error ? "error" : ""}" role="status">${esc(d.job?.error || d.job?.step || d.feedback)}</p>
-    <p class="note">The server generates its own instance key. Set model keys, secrets and peers afterwards in the remote instance's BriqueSec.</p>
     </div></div>`;
 }
 
@@ -901,6 +921,7 @@ function remoteView() {
   return `<header class="view-heading"><div><h1>${esc(entry.alias)}</h1><span class="instance-status">${esc(entry.host)} · ${esc(status ? label(status) : "SSH")}</span></div></header>
     <nav class="view-tabs" aria-label="Remote instance sections">${["Overview", "Models", "BriqueSec"].map(t =>
       `<button data-remote-tab="${t}" class="${tab === t ? "active" : ""}" aria-current="${tab === t ? "page" : "false"}">${t}</button>`).join("")}</nav>
+    ${(() => { const running = remoteActivity({ remote, security: per(entry.id).security, models: per(entry.id).models }); return running ? `<p class="remote-activity" role="status">${esc(running)}</p>` : ""; })()}
     ${tab === "BriqueSec" ? securityView(remoteSecurityInstance()) : tab === "Models" ? modelView(remoteSecurityInstance()) : `<div class="overview"><section class="ov-panel">
       <h2>Runtime</h2><code>${esc(entry.directory)}</code>
       <div class="action-row">${operate("Refresh", "status", "check")}${operate("Start", "start", "play", status?.state === "ready", true)}
@@ -982,7 +1003,7 @@ async function runRemoteGit(entry, operation, body = {}) {
   if (operation === "trust-host") { body = { host_keys: (remote.git?.host_keys || []).join(",") }; operation = "connect"; }
   if (operation === "push") {
     if (!confirm(`Push the changes made on ${entry.alias}? It is stopped while they are committed, started again, then the branch is pushed.`)) return;
-    const message = prompt("Commit message for the changes made on the server:");
+    const message = await askText("Commit message for the changes made on the server:", { confirmLabel: "Commit and push" });
     if (!message || !message.trim()) return;
     body = { message: message.trim() };
   }
@@ -1050,14 +1071,23 @@ async function removeRemote(entry, fromServer) {
   if (!confirm(question)) return;
   // The backups hold the world, the keys and the data: keeping them moves them beside the directory, on the server.
   const keepBackups = fromServer && confirm(`Keep the backups of ${entry.alias} on ${entry.host}? OK moves them to ${entry.directory}-backups-<date> before the removal; Cancel deletes them with the instance.`);
-  if (fromServer && prompt(`Type the instance name (${entry.alias}) to confirm the removal${keepBackups ? " (its backups are kept)" : " with its backups"}.`) !== entry.alias) return;
+  if (fromServer) {
+    const typed = await askText(`Type the instance name (${entry.alias}) to confirm the removal${keepBackups ? " (its backups are kept)" : " with its backups"}.`, { confirmLabel: "Remove from server", placeholder: entry.alias });
+    if (typed === null) return;
+    // A wrong name says so: the removal stays undone, and the page says why.
+    if (typed.trim() !== entry.alias) { const remote = per(entry.id).remote ??= {}; remote.error = true; remote.feedback = `Not removed: the name typed is not ${entry.alias}.`; render(); return; }
+  }
   const remote = per(entry.id).remote ??= {};
   remote.busy = true; remote.error = false; remote.feedback = fromServer ? "Removing it from the server…" : "Forgetting it…"; render();
   try {
     const result = await api(remotePath(entry.id, "remove"), "POST", { delete_from_server: fromServer, keep_backups: keepBackups });
-    if (result?.kept_backups) alert(`The backups of ${entry.alias} are kept on ${entry.host} in ${result.kept_backups}.`);
     await refresh();
     navigate("home");
+    // The Remote entry is gone: the home page says what happened to it, until the next navigation.
+    state.notice = fromServer
+      ? `${entry.alias} was removed from ${entry.host}: its containers are stopped and ${entry.directory} is deleted.${result?.kept_backups ? ` Its backups are kept in ${result.kept_backups}.` : ""}`
+      : `${entry.alias} was forgotten: it is still installed and running on ${entry.host}, in ${entry.directory}. Add remote registers it again.`;
+    render();
   } catch (error) { remote.error = true; remote.feedback = error.message; remote.busy = false; render(); }
 }
 
@@ -1229,6 +1259,7 @@ const creationSteps = [
   ["security", "Signing key, local principals & security policy", "Initializing BriqueSec"],
   ["mcp", "MCP authority & private files", "Configuring MCP authority"],
   ["environments", "Environments", "Preparing environments"],
+  ["dependencies", "Editor dependencies (npm)", "Installing npm dependencies"],
   ["wrappers", "Compiled wrappers", "Compiling wrappers"],
   ["publication", "Web publication", "Publishing the Web UI"],
   ["registration", "Registration", "Registering the instance"],
@@ -1252,7 +1283,7 @@ function creationView() {
     if (phase === 0 || phase === 1 && stageIndex < index) return "Pending";
     if (phase === 1) return stageIndex === index ? "Running…" : "Finished";
     if (key === "mcp") return authority.public_key ? "Done" : authority.skipped ? "Skipped" : "See warnings";
-    if (key === "environments" && !c.result.environments_ready || key === "wrappers" && !c.result.wrappers_ready) return "See warnings";
+    if (key === "environments" && !c.result.environments_ready || key === "dependencies" && !c.result.dependencies_ready || key === "wrappers" && !c.result.wrappers_ready) return "See warnings";
     if (key === "publication") return c.result.publication === "published" ? "Done" : c.result.publication === "failed" ? "See warnings" : "Skipped";
     return "Done";
   };
@@ -1266,16 +1297,16 @@ function creationView() {
     ? `<label>Existing instance folder<input id="create-directory" value="${esc(c.directory)}" placeholder="/path/to/instance"></label><p class="creation-summary">Choose the folder containing <code>root/context.json</code>. The Launcher initializes it in place.</p>`
     : `<label>Parent directory<input id="create-location" value="${esc(c.location)}" placeholder="/path/to/instances"></label><p class="creation-summary">Instance directory<br><strong id="create-target">${esc(target)}</strong></p>`;
   const left = phase === 0
-    ? `<div class="creation-fields"><label>Source<select id="create-source">${opts([["template", "Brique template"], ["folder", "Existing folder"]], c.source)}</select></label><label>${activate ? "Launcher alias" : "Instance name"}<input id="create-name" placeholder="my-brique" value="${esc(c.name)}" autocomplete="off" maxlength="64"></label>${folder}${available ? `<p class="creation-summary">Wrapper setup uses Go, Cargo and Python installed on this computer. The Prolog environment also needs SWI-Prolog.</p>` : `<p class="creation-summary status-alert">Setup unavailable: ${esc(listing.create?.reason || "")}</p>`}</div>`
-    : phase === 1 ? `<progress class="creation-progress" aria-label="Initialization stages completed" max="${steps.length}" value="${stageIndex}"></progress><p class="creation-summary" role="status"><strong>${steps[stageIndex][2]}</strong>${c.job?.current ? `<br><code>${esc(c.job.current)}</code> · ${c.job.index}/${c.job.total}` : ""}</p><p class="creation-summary">The first setup can take several minutes while build tools and Python download dependencies.</p>`
-      : `<div class="creation-fields"><p class="creation-summary"><strong>${esc(c.result.alias)}</strong><br>${esc(c.result.root)}</p>${authority.public_key ? `<p class="creation-summary">MCP authority created and authorized for ${esc((authority.wrappers || []).join(", "))}.</p>` : authority.skipped ? `<p class="creation-summary">MCP authority: ${esc(authority.skipped)}.</p>` : ""}${(c.result.warnings || []).map((w) => `<p class="creation-summary status-alert">${esc(w)}</p>`).join("")}${c.result.policy_notes?.length ? `<details class="creation-summary"><summary>What the access policy grants (${c.result.policy_notes.length} notes)</summary><p>These are the choices of the template for a local instance: local stays open, and you can restrict it in <code>security/access.json</code>, then apply with <code>brique-sec</code>. Defining capacities and controlling contexts amount to running code on this computer.</p><ul>${c.result.policy_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}<p class="creation-summary">The instance is registered. Open its Models page to add a provider, set its API key and configure Fast, Standard and Deep.</p></div>`;
+    ? `<div class="creation-fields"><label>Source<select id="create-source">${opts([["template", "Brique template"], ["folder", "Existing folder"]], c.source)}</select></label><label>${activate ? "Launcher alias" : "Instance name"}<input id="create-name" placeholder="my-brique" value="${esc(c.name)}" autocomplete="off" maxlength="64"></label>${folder}${available ? `<p class="creation-summary">Setup uses Go, Cargo, Python and npm installed on this computer. The Prolog environment also needs SWI-Prolog.</p>` : `<p class="creation-summary status-alert">Setup unavailable: ${esc(listing.create?.reason || "")}</p>`}</div>`
+    : phase === 1 ? `<progress class="creation-progress" aria-label="Initialization stages completed" max="${steps.length}" value="${stageIndex}"></progress><p class="creation-summary" role="status"><strong>${steps[stageIndex][2]}</strong>${c.job?.current ? `<br><code>${esc(c.job.current)}</code> · ${c.job.index}/${c.job.total}` : ""}</p><p class="creation-summary">The first setup can take several minutes while build tools, Python and npm download dependencies.</p>`
+      : `<div class="creation-fields"><p class="creation-summary"><strong>${esc(c.result.alias)}</strong><br>${esc(c.result.root)}</p>${authority.public_key ? `<p class="creation-summary">MCP authority created and authorized for ${esc((authority.wrappers || []).join(", "))}.</p>` : authority.skipped ? `<p class="creation-summary">MCP authority: ${esc(authority.skipped)}.</p>` : ""}${(c.result.warnings || []).map((w) => `<p class="creation-summary status-alert">${esc(w)}</p>`).join("")}${c.result.policy_notes?.length ? `<details class="creation-summary"><summary>What the access policy grants (${c.result.policy_notes.length} notes)</summary><p>These are the choices of the template for a local instance: local stays open, and you can restrict it in <code>security/access.json</code>, then apply with <code>brique-sec</code>. Defining capacities and controlling contexts amount to running code on this computer.</p><ul>${c.result.policy_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}<p class="creation-summary"><strong>Next: models.</strong> The instance is registered but has no model yet. Its Models page (instance › Models) is where you add a provider, set its API key and configure Fast, Standard and Deep.</p><div class="action-row">${createBtn("Open Models", "models", "external", true)}</div></div>`;
   const title = ["Instance details", "Initializing instance", preparationWarning ? "Setup completed with warnings" : "Instance ready"][phase];
   const subtitle = [activate ? "Alias and existing folder" : "Name and parent directory", "Automatic setup", preparationWarning ? "" : webReady ? "Web UI published" : "Wrappers and environments prepared"][phase];
   const checklist = steps.map(([key, text], index) => {
     const status = stepState(key, index);
     return `<li class="${status === "Running…" ? "active" : status === "Done" ? "done" : ""}">${text}<small>${status}</small></li>`;
   }).join("");
-  return `<div class="creation"><header class="view-heading accent-title"><div><h1>Create instance</h1><span class="note">Initialize a new local Brique world</span></div></header><nav class="creation-toolbar"><div class="creation-track" style="margin:0">${["Instance", "Initialization", "Models"].map((x, n) => `<span class="${phase > n ? "done" : phase === n ? "active" : ""}">${x}</span>`).join("")}</div><div class="action-row">${commands}</div></nav><div class="creation-scroll"><div class="creation-layout"><section class="ov-panel"><div class="ov-heading heading-accent ${phase === 2 && !preparationWarning ? "green" : "blue"}"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ""}</div></div>${left}<p class="feedback ${c.error ? "status-alert" : ""}" role="status">${esc(c.feedback)}</p></section><section class="ov-panel"><ul class="creation-plan">${checklist}</ul><p class="creation-note">HTTPS certificates are configured when exposing the instance, not during local creation. No provider key is included.</p></section></div></div></div>`;
+  return `<div class="creation"><header class="view-heading accent-title"><div><h1>Create instance</h1><span class="note">Initialize a new local Brique world</span></div></header><nav class="creation-toolbar"><div class="creation-track" style="margin:0">${["Instance", "Initialization", "Models"].map((x, n) => n === 2 && phase === 2 ? `<button class="track-link active" data-create="models" title="Open the Models page of this instance">Models: configure ›</button>` : `<span class="${phase > n ? "done" : phase === n ? "active" : ""}">${x}</span>`).join("")}</div><div class="action-row">${commands}</div></nav><div class="creation-scroll"><div class="creation-layout"><section class="ov-panel"><div class="ov-heading heading-accent ${phase === 2 && !preparationWarning ? "green" : "blue"}"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ""}</div></div>${left}<p class="feedback ${c.error ? "status-alert" : ""}" role="status">${esc(c.feedback)}</p></section><section class="ov-panel"><ul class="creation-plan">${checklist}</ul><p class="creation-note">HTTPS certificates are configured when exposing the instance, not during local creation. No provider key is included.</p></section></div></div></div>`;
 }
 
 const emptyRegistration = () => ({ alias: "", root: "", autostart: false, feedback: "", busy: false });
@@ -1393,7 +1424,7 @@ async function startSupervisor() {
 
 const views = {
   add: registrationView, create: creationView, settings: settingsView, extension: extensionView, instance: instanceView, remote: remoteView, remoteAdd: remoteAddView,
-  home: () => `<div class="home"><h1>Your Brique worlds</h1><p class="empty-message">${listing.instances.length ? "Select an instance or create a new Brique world." : "Welcome to Brique. Create or connect to a world in which information, knowledge and capacities can be structured, related and mobilized."}</p></div>`,
+  home: () => `<div class="home"><h1>Your Brique worlds</h1><p class="empty-message">${listing.instances.length ? "Select an instance or create a new Brique world." : "Welcome to Brique. Create or connect to a world in which information, knowledge and capacities can be structured, related and mobilized."}</p>${state.notice ? `<p class="note" role="status">${esc(state.notice)}</p>` : ""}</div>`,
 };
 
 let lastHtml = "";
@@ -1452,8 +1483,8 @@ function restoreTypedFields(root, typed) {
 }
 
 function leaveModels() {
-  const i = current(), m = i && per(i.alias).models;
-  if (state.view === "instance" && state.tab === "Models" && m && modelDirty(m)) {
+  const i = viewed(), m = i && per(i.alias).models;
+  if ((state.view === "instance" || state.view === "remote") && state.tab === "Models" && m && modelDirty(m)) {
     if (!confirm("The model configuration has unsaved changes. Leave and discard them?")) return false;
     m.draft = JSON.parse(m.saved);
   }
@@ -1462,7 +1493,7 @@ function leaveModels() {
 
 function navigate(view, selected = null, tab = "Overview") {
   if (!leaveModels()) return;
-  state.view = view; state.selected = selected; state.tab = tab;
+  state.view = view; state.selected = selected; state.tab = tab; state.notice = "";
   if (view === "settings" || view === "extension") { settingsState.section = null; settingsState.feedback = ""; }
   render();
   if (view === "instance" && tab === "Models" && catalogStatus === "idle") void loadCatalog();
@@ -1477,7 +1508,8 @@ document.addEventListener("click", async (e) => {
   if (popup && !popup.el.contains(e.target) && !popup.anchor.contains(e.target)) closePicker();
   if (!b || b.disabled) return;
   const i = current() || remoteSecurityInstance();
-  if (b.dataset.secTab) { const m = secState(i); m.tab = b.dataset.secTab; m.editor = null; m.output = ""; m.feedback = ""; render(); }
+  if (b.dataset.grantPreset) { for (const box of b.closest("fieldset").querySelectorAll('input[type="checkbox"]')) box.checked = GRANT_PRESETS[b.dataset.grantPreset].includes(box.value); }
+  else if (b.dataset.secTab) { const m = secState(i); m.tab = b.dataset.secTab; m.editor = null; m.output = ""; m.feedback = ""; render(); }
   else if (b.dataset.secPrincipal) { const m = secState(i); m.selected = b.dataset.secPrincipal; m.editor = null; m.output = ""; render(); }
   else if (b.dataset.catalogChoice) chooseCatalog(b.dataset.catalogChoice);
   else if (b.dataset.modelPicker !== undefined) { if (popup?.anchor === b) closePicker(); else openPicker(b, "model", b.dataset.modelPicker); }
@@ -1496,8 +1528,10 @@ document.addEventListener("click", async (e) => {
   else if (b.dataset.copyText !== undefined) copy(b.dataset.copyText, null);
   else if (b.dataset.remoteGit) void runRemoteGit(remoteItem(), b.dataset.remoteGit);
   else if (b.dataset.operation) {
-    if (state.view === "remote" && b.dataset.operation.startsWith("sec-")) void secOperate(b.dataset.operation.slice(4), i);
-    else operate(b.dataset.operation);
+    const kind = state.view === "remote" ? remoteOperationKind(b.dataset.operation) : "";
+    if (kind === "security") void secOperate(b.dataset.operation.slice(4), i);
+    else if (kind === "models") void operateModel(b.dataset.operation, i);
+    else if (state.view !== "remote") operate(b.dataset.operation);
   }
   else if (b.dataset.browser) { settingsState.selected = b.dataset.browser; settingsState.feedback = ""; render(); }
   else if (b.dataset.setting) settingOperate(b.dataset.setting);
@@ -1510,9 +1544,9 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("change", async (e) => {
   const t = e.target, i = current();
   if (t.id === "create-source") { creation.source = t.value; creation.feedback = ""; creation.error = false; render(); }
-  else if (t.matches("[data-model-default]")) { const m = modelState(i); m.draft[t.dataset.modelDefault] = t.value; m.feedback = ""; render(); }
-  else if (t.matches("[data-model-effort]")) { const m = modelState(i), route = m.draft.providers[m.selected].levels[t.dataset.modelEffort]; if (t.value) route.effort = t.value; else delete route.effort; m.feedback = ""; render(); }
-  else if (t.matches("[data-model-connection]")) { const instance = i || remoteSecurityInstance(); const m = modelState(instance); m.draft.providers[m.selected].connection[t.dataset.modelConnection] = t.value.trim(); m.verified.delete(m.selected); void loadCredentials(instance.alias); render(); }
+  else if (t.matches("[data-model-default]")) { const m = modelState(viewed()); m.draft[t.dataset.modelDefault] = t.value; m.feedback = ""; render(); }
+  else if (t.matches("[data-model-effort]")) { const m = modelState(viewed()), route = m.draft.providers[m.selected].levels[t.dataset.modelEffort]; if (t.value) route.effort = t.value; else delete route.effort; m.feedback = ""; render(); }
+  else if (t.matches("[data-model-connection]")) { const instance = viewed(), m = modelState(instance); m.draft.providers[m.selected].connection[t.dataset.modelConnection] = t.value.trim(); m.verified.delete(m.selected); void loadCredentials(instance.alias); render(); }
   else if (t.matches("[data-autostart]")) {
     t.disabled = true;
     try { await api(instancePath(i.alias, "autostart"), "POST", { enabled: t.checked }); i.autostart = t.checked; }
@@ -1569,7 +1603,7 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("resize", closePicker);
 document.addEventListener("scroll", (e) => { if (popup && !popup.el.contains(e.target)) closePicker(); }, true);
-window.addEventListener("beforeunload", (e) => { const i = current(), m = i && per(i.alias).models; if (m && modelDirty(m)) e.preventDefault(); });
+window.addEventListener("beforeunload", (e) => { const i = viewed(), m = i && per(i.alias).models; if (m && modelDirty(m)) e.preventDefault(); });
 
 // ---- Contextual help: help.js describes the screen from this summary of the real state.
 
@@ -1652,7 +1686,7 @@ function refresh() {
           if (job.step) {
             const draft = d || (per(i.alias).deployment = { host: job.target?.host || "", directory: job.target?.directory || "", alias: i.alias });
             if (draft.job?.running && job.remote) listing.remotes = listing.remotes.some(r => r.id === job.remote.id) ? listing.remotes : [...listing.remotes, job.remote];
-            if (!draft.busy && job.target?.host === draft.host.trim() && job.target?.directory === draft.directory.trim()) draft.job = job;
+            if (!draft.busy && followsDeployment(job, draft)) draft.job = job;
           }
         } catch { /* the next refresh will retrieve the job */ }
       }

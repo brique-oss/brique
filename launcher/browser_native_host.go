@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -109,6 +110,37 @@ func (s Store) hostBinaryOf(ctx context.Context, alias string) (string, error) {
 		}
 	}
 	return "", errors.New("the runtime of the identity instance has no native host")
+}
+
+// RefreshBrowserNativeHosts makes what each associated browser uses follow the runtime its identity
+// instance uses now: the extension folder is prepared again from that runtime (left untouched when its
+// files are the same) and the native host registrations are rewritten. A browser reads what was written
+// at association time: without this, a runtime update (or a Launcher update, which replaces its support
+// directory) leaves the registration naming a binary that no longer exists, and the extension reaches
+// nothing.
+func (s Store) RefreshBrowserNativeHosts(ctx context.Context) error {
+	associations, err := s.BrowserAssociations()
+	if err != nil {
+		return err
+	}
+	if len(associations.Entries) == 0 {
+		return nil
+	}
+	if err := s.withLock(func(registry *Registry) error {
+		for _, entry := range associations.Entries {
+			index := slices.IndexFunc(registry.Instances, func(instance Instance) bool { return instance.Alias == entry.Identity })
+			if index < 0 || registry.Instances[index].RuntimePath == "" {
+				return fmt.Errorf("the identity instance %q of the %s extension has no runtime package, which carries the browser bridge", entry.Identity, entry.Browser)
+			}
+			if err := PrepareBrowserExtension(s.Directory, registry.Instances[index].RuntimePath, entry.Browser); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.syncBrowserNativeHosts(ctx)
 }
 
 // syncBrowserNativeHosts makes the native host registrations say what the associations say: one

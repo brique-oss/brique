@@ -110,12 +110,15 @@ backup_create() (
     apply_retention
 )
 
+# backup_restore restores into BRIQUE_DEPLOY_DIR, a new directory, and installs there this deployment's ./admin,
+# deploy/ and host/brique-launcher: the restored deployment is then administered from its own directory.
 backup_restore() (
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
     runtime_manifest="$scratch/brique-runtime.json"
     copy_runtime_manifest "${BRIQUE_IMAGE:-}" "$runtime_manifest"
-    host_launcher backup restore "$1" "$BRIQUE_DEPLOY_DIR" "$runtime_manifest" "$BRIQUE_IMAGE" "$2" "$3"
+    host_launcher backup restore "$1" "$BRIQUE_DEPLOY_DIR" "$runtime_manifest" "$BRIQUE_IMAGE" "$2" \
+        "$(dirname -- "$deployment_files")" "$3"
     record restore complete
 )
 

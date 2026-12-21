@@ -560,6 +560,34 @@ func prepareEnvironments(ctx context.Context, instanceDirectory string, progress
 	return warnings
 }
 
+// lookNPM finds npm; a variable so that tests can make it absent.
+var lookNPM = func() (string, error) { return exec.LookPath("npm") }
+
+// prepareNodeDependencies installs the npm dependencies of the instance (its package.json): the editor
+// (Spark) takes Electron from there, and the postinstall of that package.json downloads the Electron
+// binary, which Electron 42+ no longer does during npm install. With a package-lock.json, npm ci installs
+// exactly the locked versions. A failure is reported without failing instance creation.
+func prepareNodeDependencies(ctx context.Context, instanceDirectory string) []string {
+	if !isFile(filepath.Join(instanceDirectory, "package.json")) {
+		return nil
+	}
+	args := []string{"install", "--no-audit", "--no-fund"}
+	if isFile(filepath.Join(instanceDirectory, "package-lock.json")) {
+		args[0] = "ci"
+	}
+	hint := fmt.Sprintf("The editor (Spark) needs them: run npm %s in %s.", args[0], instanceDirectory)
+	npm, err := lookNPM()
+	if err != nil {
+		return []string{"The npm dependencies of the instance were not installed (npm was not found; install Node.js). " + hint}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	if err := runEnvironmentCommand(ctx, instanceDirectory, npm, args...); err != nil {
+		return []string{fmt.Sprintf("The npm dependencies of the instance were not installed (%v). %s", err, hint)}
+	}
+	return nil
+}
+
 func prepareEnvironmentCommands(ctx context.Context, directory string, commands [][]string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()

@@ -184,7 +184,9 @@ func (maintenance DeploymentMaintenance) CreateColdBackup(directory, backupDirec
 	return target, nil
 }
 
-func (maintenance DeploymentMaintenance) RestoreColdBackup(backupDirectory, target, runtimeFile, imageReference, checkpointFile string) error {
+// RestoreColdBackup restores a cold backup into target, a new directory, and installs there the administration of
+// the deployment that restores it (administration: the directory of its ./admin, deploy/ and host/brique-launcher).
+func (maintenance DeploymentMaintenance) RestoreColdBackup(backupDirectory, target, runtimeFile, imageReference, checkpointFile, administration string) error {
 	if err := protectedfile.ValidateProtectedDirectory(backupDirectory, nil); err != nil {
 		return err
 	}
@@ -272,6 +274,9 @@ func (maintenance DeploymentMaintenance) RestoreColdBackup(backupDirectory, targ
 		return err
 	}
 	if err := protectedfile.WriteProtectedFile(staged, "launcher/"+firstStartStoppedFile, []byte("stopped\n"), 0o600); err != nil {
+		return err
+	}
+	if err := installRestoredAdministration(administration, staged); err != nil {
 		return err
 	}
 	if err := requiresAbsent(target); err != nil {

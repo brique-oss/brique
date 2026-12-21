@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { InspectionSpace } from "../Inspection/InspectionSpace.js";
 import type { InspectionDisplayMode, InspectionMode, InspectionTarget } from "../Inspection/contracts.js";
 import { OverlaySpaceProvider } from "../Overlay/OverlaySpace.js";
@@ -22,6 +22,7 @@ import { OperationalStateSpace } from "../OperationalState/OperationalStateSpace
 import { ProjectionSpace } from "../Projection/ProjectionSpace.js";
 import type { ProjectionStructureSpaceHandle } from "../Projection/Structure/ProjectionStructureSpace.js";
 import type { SemanticWindowConfig, SemanticWindowSelections } from "../Projection/Semantic/contracts.js";
+import { reconcileBrowseSelection } from "../Inspection/browseFilter.js";
 import type { FlowCapacityTarget } from "../Projection/contracts.js";
 import type { FlowBriqueRefCallbacks } from "../Projection/Flow/SectionFlow/FlowLayoutRenderer.js";
 import type { TabId, TabState } from "./contracts.js";
@@ -44,7 +45,8 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
   const structureRef = useRef<ProjectionStructureSpaceHandle>(null);
   const inspectionModeRef = useRef<InspectionMode>("inspect");
   const inspectBaseRef = useRef<SemanticWindowSelections>({});
-  const browseFilterRef = useRef<SemanticWindowSelections>({});
+  // The Browse selection to restore; null: none yet, so the default values of the windows.
+  const browseFilterRef = useRef<SemanticWindowSelections | null>(null);
 
   const {
     activeProjection,
@@ -140,23 +142,13 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
     };
   }, [patch, onNewSeededTab]);
 
-  const applyBrowseFilter = useCallback((browseFilter: SemanticWindowSelections) => {
-    const browseIsEmpty = !Object.values(browseFilter).some((e) => e.selectedKeys.length > 0);
-    const reconciled: SemanticWindowSelections = {};
-    for (const w of tab.windowList) {
-      if (browseIsEmpty) {
-        if (w.defaultKeys.length > 0) {
-          reconciled[w.id] = { selectedKeys: w.defaultKeys, combinator: w.defaultCombinator };
-        }
-      } else {
-        const saved = browseFilter[w.id];
-        if (saved && saved.selectedKeys.length > 0) reconciled[w.id] = saved;
-      }
-    }
-    patch({ windowSelections: reconciled });
+  // null applies the default values of the windows; a selection (even emptied on purpose) is kept as it is,
+  // for the windows that still exist.
+  const applyBrowseFilter = useCallback((browseFilter: SemanticWindowSelections | null, windows: SemanticWindowConfig[] = tab.windowList) => {
+    patch({ windowSelections: reconcileBrowseSelection(windows, browseFilter) });
   }, [patch, tab.windowList]);
 
-  const handleBrowseRestore = useCallback((browseFilter: SemanticWindowSelections) => {
+  const handleBrowseRestore = useCallback((browseFilter: SemanticWindowSelections | null) => {
     browseFilterRef.current = browseFilter;
     applyBrowseFilter(browseFilter);
   }, [applyBrowseFilter]);
@@ -166,13 +158,14 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
     patch({ inspectSelections: seed, inspectSelectedKinds: new Set() });
   }, [patch]);
 
-  const handleReturnToUse = useCallback(() => {
-    if (inspectionModeRef.current === "browse") {
-      applyBrowseFilter(browseFilterRef.current);
-    } else {
-      // Edit → Use: apply defaultKeys for each window (browseFilter empty → defaultKeys)
-      applyBrowseFilter({});
-    }
+  // Edit → Use: the default values of each window become the selection, and Inspection shows Browse,
+  // where Cmd+Enter runs them.
+  const [browseRequest, setBrowseRequest] = useState(0);
+  // A view just restored passes its windows (the tab's list is not updated yet).
+  const handleReturnToUse = useCallback((windows?: SemanticWindowConfig[]) => {
+    browseFilterRef.current = null;
+    applyBrowseFilter(null, windows);
+    setBrowseRequest((n) => n + 1);
   }, [applyBrowseFilter]);
 
   const handleInspectionModeChange = useCallback((m: InspectionMode) => {
@@ -265,6 +258,7 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
               onDisplayModeChange={handleInspectionDisplayModeChange}
               target={selectedElement}
               windowSelections={semanticSelections}
+              inspectSelections={inspectSelections}
               selectedKinds={semanticKinds}
               windowList={windowList}
               activeProjection={activeProjection}
@@ -275,6 +269,7 @@ export function TabInstance({ tab, active, onPatch, onNewSeededTab, onSelectFrom
               semanticWorkspaceMode={semanticWorkspaceMode}
               onActivateContext={handleActivateContext}
               onOpenInNewTab={onNewSeededTab}
+              browseRequest={browseRequest}
             />
           </div>
         </div>

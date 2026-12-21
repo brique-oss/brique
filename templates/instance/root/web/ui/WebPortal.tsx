@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { PulseRuntime } from "@spark/pulse/runtime";
 import { applications } from "./applications";
 import { BriqueLogo } from "./BriqueLogo";
+import { REFUSED_TEXT, portalAnswer, waitingText } from "./portalStatus";
 
 export type WebPortalProps = {
   pulse?: PulseRuntime;
@@ -15,7 +16,7 @@ export type WebPortalProps = {
 };
 
 type Entry = { contextPath: string; uiName: string; url: string };
-type Listing = { state: "loading" | "connecting" } | { state: "ready"; entries: Entry[] };
+type Listing = { state: "loading" | "refused" } | { state: "connecting"; unanswered: number } | { state: "ready"; entries: Entry[] };
 
 // The host gives the page its pulse (the connection to the engine); a page opened without a host
 // (development) makes its own. The page uses it directly: it needs no context provider.
@@ -38,24 +39,24 @@ function Portal({ pulse }: { pulse: PulseRuntime }) {
 
   // The page starts on the anonymous connection and may be switched to the identified one (the browser
   // extension) a moment later, after the person's first click: a request sent before the switch fails.
-  // It is therefore asked again until the engine answers, instead of staying on the first failure.
+  // It is therefore asked again until the engine answers, instead of staying on the first failure. A refusal of the
+  // policy is final: the visitor may not list the applications, and asking again changes nothing.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unanswered = 0;
     const attempt = () => {
       pulse.emitUIIntentionAndWait({
         to: { context: "/root", type: "reflexive", cap: "ui.list" },
         params: {},
         sourcePathUI: "/web",
         targetPathUI: "/web",
-      }).then((response) => {
+      }).then(portalAnswer, portalAnswer).then((answer) => {
         if (!active) return;
-        const result = (response as { payload?: { result?: unknown } })?.payload?.result;
-        if ((response as { status?: string })?.status !== "ok" || !Array.isArray(result)) throw new Error("The engine did not return the list of interfaces.");
-        setListing({ state: "ready", entries: result.filter(isEntry) });
-      }).catch(() => {
-        if (!active) return;
-        setListing({ state: "connecting" });
+        if (answer.kind === "listed") { setListing({ state: "ready", entries: answer.result.filter(isEntry) }); return; }
+        if (answer.kind === "refused") { setListing({ state: "refused" }); return; }
+        unanswered += 1;
+        setListing({ state: "connecting", unanswered });
         timer = setTimeout(attempt, RETRY_MS);
       });
     };
@@ -85,10 +86,9 @@ function Portal({ pulse }: { pulse: PulseRuntime }) {
           <h2 id="available-applications" style={styles.sectionTitle}>Applications</h2>
           {listing.state === "loading" && <p role="status" style={styles.status}>Loading applications…</p>}
           {listing.state === "connecting" && (
-            <p role="status" style={styles.status}>
-              Connecting to the instance… If this continues, open the Web UI in the browser associated with this instance in Brique Launcher.
-            </p>
+            <p role="status" style={styles.status}>{waitingText(listing.unanswered, location.protocol === "https:")}</p>
           )}
+          {listing.state === "refused" && <p role="status" style={styles.status}>{REFUSED_TEXT}</p>}
           {listing.state === "ready" && availableApps.length === 0 && (
             <p style={styles.status}>No applications are available to you on this instance.</p>
           )}

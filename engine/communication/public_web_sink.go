@@ -231,6 +231,18 @@ func (sink *PublicWebSink) forget(channelID string) {
 	sink.mu.Unlock()
 }
 
+// publicWebOutbound says what may travel to a public browser channel: the responses to its requests, and the events of
+// the Matter subscriptions it owns, emitted by the Matter loop of a local Context (engine/SECURITY.md §3.3.1). Any other
+// intention addressed to it is dropped.
+func publicWebOutbound(message circulation.Message) bool {
+	if message.Kind == circulation.ValueKindResponse {
+		return true
+	}
+	from := message.Intention.From
+	return message.Kind == circulation.ValueKindIntention && from.Type == circulation.ValueTypeMatter &&
+		from.Cap == circulation.ValueCapMatterEvent && strings.HasPrefix(string(from.Context), "/")
+}
+
 func (loop *CommLoop) sendToPublicBrowserUI(path string, message circulation.Message) bool {
 	parts := strings.Split(path, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {

@@ -454,9 +454,8 @@ func TestReflexiveSQLite_N1_RSQ_04_CapSQLiteMeaningQuery(t *testing.T) {
 			Params: map[string]any{
 				circulation.KeyFilters: []any{
 					map[string]any{
-						circulation.KeyPath:  "functional.tags",
-						circulation.KeyOp:    circulation.ValueOpEXISTS,
-						circulation.KeyValue: "ignored",
+						circulation.KeyPath: "functional.tags",
+						circulation.KeyOp:   circulation.ValueOpEXISTS,
 					},
 				},
 			},
@@ -511,9 +510,8 @@ func TestReflexiveSQLite_N1_RSQ_04_CapSQLiteMeaningQuery(t *testing.T) {
 			Params: map[string]any{
 				circulation.KeyFilters: []any{
 					map[string]any{
-						circulation.KeyPath:  "functional.score",
-						circulation.KeyOp:    circulation.ValueOpEXISTS,
-						circulation.KeyValue: "ignored",
+						circulation.KeyPath: "functional.score",
+						circulation.KeyOp:   circulation.ValueOpEXISTS,
 					},
 				},
 			},

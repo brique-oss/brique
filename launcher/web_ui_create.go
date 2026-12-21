@@ -37,6 +37,7 @@ type createInstanceResult struct {
 	Root              string             `json:"root"`
 	Authority         MCPAuthorityResult `json:"mcp_authority"`
 	EnvironmentsReady bool               `json:"environments_ready"`
+	DependenciesReady bool               `json:"dependencies_ready"`
 	WrapperReady      bool               `json:"wrappers_ready"`
 	Publication       string             `json:"publication"`
 	Warnings          []string           `json:"warnings,omitempty"`
@@ -212,6 +213,10 @@ func prepareNewInstance(ctx context.Context, securityBinary, root string,
 	})
 	result.EnvironmentsReady = len(environmentWarnings) == 0
 	result.Warnings = append(result.Warnings, environmentWarnings...)
+	progress("dependencies", "", 0, 0)
+	dependencyWarnings := prepareNodeDependencies(ctx, filepath.Dir(root))
+	result.DependenciesReady = len(dependencyWarnings) == 0
+	result.Warnings = append(result.Warnings, dependencyWarnings...)
 	progress("wrappers", "", 0, 0)
 	wrapperWarnings := prepareLocalWrappers(ctx, root, func(name string, index, total int) {
 		progress("wrappers", name, index, total)

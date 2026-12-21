@@ -875,7 +875,7 @@ func (l *CommLoop) routeIngressRoot(
 				return
 			}
 
-			if tag == "public_web" && msg.Kind == circulation.ValueKindResponse {
+			if tag == "public_web" && publicWebOutbound(msg) {
 				l.routeEgressRoot(msg, source...)
 				return
 			}

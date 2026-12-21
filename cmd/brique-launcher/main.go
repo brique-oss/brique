@@ -43,7 +43,7 @@ Usage :
   brique-launcher deployment caddyfile <deployment.json>
   brique-launcher deployment backup checkpoint <deployment-directory>
   brique-launcher deployment backup create <deployment-directory> <backup-directory> <runtime-manifest> <publication-id>
-  brique-launcher deployment backup restore <backup> <new-directory> <runtime-manifest> <image-reference> <source-checkpoint> --source-stopped
+  brique-launcher deployment backup restore <backup> <new-directory> <runtime-manifest> <image-reference> <source-checkpoint> <administration-directory> --source-stopped
   brique-launcher deployment retention <deployment-directory> <backup-directory>
   brique-launcher [--data-dir <directory>] instance add --alias <name> --root <root> (--runtime <directory> | --engine <binary>) [--publication <directory>] [--security-dir <directory>] [--supervision managed|external] [--autostart]
   brique-launcher [--data-dir <directory>] instance list [--json]
@@ -500,6 +500,11 @@ func serve(ctx context.Context, store launcher.Store, runtimeDirectory, controlR
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "Brique supervisor ready.")
+	// The registrations a browser reads may name the native host of a runtime replaced since the
+	// association (a Launcher update replaces its support directory): they follow the current one.
+	if err := store.RefreshBrowserNativeHosts(ctx); err != nil {
+		fmt.Fprintf(stdout, "Browser native host registration not refreshed: %v\n", err)
+	}
 	if pageAddress != "" {
 		// The page is a convenience: a busy port never stops the supervisor.
 		page, pageErr := startManagementPage(store, runtimeDirectory, controlRuntimeDirectory, pageAddress)

@@ -29,7 +29,7 @@
           },
           "semantic_filters": {
             "type": "array",
-            "_comment": "Optional. meaning.query filters { path, op, value, match } with op EQ, LIKE or EXISTS and a path strictly under objective.requirement.meaning: they narrow the Requirements found, or search alone when no Context and no element is given."
+            "_comment": "Optional. meaning.query filters { path, op, value, match } with op EQ, LIKE or EXISTS and a path strictly under objective.requirement.meaning (EXISTS takes no value, or keys under the path as value: see /root/meaning.query): they narrow the Requirements found, or search alone when no Context and no element is given."
           },
           "scope": {
             "type": "string",
@@ -72,7 +72,7 @@
       "transformation_contract": {
         "morphing": "A situated encounter, or the explicit browsing of the world, becomes a bounded view of the accessible Requirements of the requested status.",
         "invariants": [
-          "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance.",
+          "Situated and associative matches are united; semantic filters then restrict the union; with neither Contexts nor elements, the semantic filters search the whole instance. Semantic filters are meaning.query filters (EXISTS without value tests the path, EXISTS with keys under the path tests those keys); a semantic search that meaning.query refuses is reported in unavailable (kind semantic) and finds nothing.",
           "A situation with no Context, no element and no semantic filter is invalid unless scope is world: an exhaustive search is never implicit.",
           "With scope world, every search is the one meaning.query over /root (ctx_mode subtree) with the ready and status filters, narrowed by the situation when one is given.",
           "Associations cross Context boundaries.",

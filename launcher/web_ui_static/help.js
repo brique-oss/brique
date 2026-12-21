@@ -43,7 +43,7 @@ const TERMS = {
   destination: ["Remote destination", "Where this instance sends to a principal of kind instance: the remote instance name, its HTTPS endpoint and the keys expected from it."],
   address: ["Intention address", "@ext_<principal>~<remote instance>:/root sends an intention to that remote instance through this principal. The name after ~ chooses the destination."],
   audience: ["Remote instance name", "The instance ID of the remote world. Signed messages name it as their audience, so a message meant for one instance is refused by any other."],
-  source: ["Source and active policy", "Changes are written to the policy source first. Review & apply signs exactly the reviewed source as a new policy generation; the engine adopts it when it reloads."],
+  source: ["Source and active policy", "Changes are written to the policy source first. Review changes, then Apply reviewed policy, signs exactly the reviewed source as a new policy generation; the engine adopts it when it reloads."],
   protected: ["Protected capacity", "A capacity that a caller without an explicit right cannot run, even a local one. /root/mcp/client/** is protected at creation."],
   secret: ["Secret", "A value BriqueSec keeps in the machine's protected directory (readable by your account only, outside the instance) and gives only to the wrappers authorized for it. It is never shown again."],
   wrapperFile: ["Wrapper private file", "A file installed in the private directory of one wrapper, readable only by it."],
@@ -164,7 +164,7 @@ const REFERENCE = {
   principals: [
     ["Toolbar", [
       ["Add principal", "Declares a new principal: its name, its type and, for an external type, its public key."],
-      ["Review & apply", "Shows what the source changes compared with the active policy, then Apply reviewed policy signs exactly that and the engine adopts it."],
+      ["Review changes", "Shows what the source changes compared with the active policy, then Apply reviewed policy signs exactly that and the engine adopts it."],
       ["Status line", "Source applied when nothing waits; otherwise what waits for review or reload."],
     ]],
     ["Principal list", [
@@ -198,7 +198,7 @@ const REFERENCE = {
     ]],
     ["Rights", [
       ["Right", "verb target(s), with its exceptions, the owner it runs as and the actor it is limited to."],
-      ["Add right / Remove", "Adds or removes one right in the source."],
+      ["Add right / Remove", "Adds one right per checked action, or removes one right, in the source."],
     ]],
   ],
   secrets: [
@@ -261,7 +261,7 @@ const REFERENCE = {
     ["Protected capacities", [
       ["Path", "Each protected capacity or pattern; /root/mcp/client/** is protected at creation."],
       ["Protect capacity / Remove", "Adds or removes a protection in the source."],
-      ["Review & apply / Apply reviewed policy", "Reviews the changes, then signs and installs exactly what was reviewed."],
+      ["Review changes / Apply reviewed policy", "Reviews the changes, then signs and installs exactly what was reviewed."],
     ]],
   ],
   refusals: [
@@ -302,9 +302,9 @@ const REFERENCE = {
     ["Destination", [
       ["SSH host", "A host of your SSH configuration, or user@hostname. Your SSH keys and known hosts are used."],
       ["Remote instance name", "The name of the deployed instance: lower-case letters, digits, hyphens or underscores. It becomes its instance ID."],
-      ["Advanced · Deployment directory", "Where the instance lives on the server, as an absolute path. Empty means ~/brique/<remote instance name> of the SSH account. It must not exist yet."],
-      ["Advanced · Build the image", "Shown once the destination is checked. On the server (the default of the instance's deploy/images.json unless it says otherwise) compiles there. On this computer builds with this computer's Docker, then sends the image over SSH (about 200 MB): for a server without Internet access or too small to compile. Offered only when this computer's Docker answers; another architecture than the server's goes through emulation, much slower."],
-      ["Advanced · Serve the Web UI at", "Shown when the local Web UI is published: the HTTPS origin (port 443) and the server IPv4 that listens. With it the server instance is both a public page at / (what visitors may do is what the policy grants public.web) reachable by other instances at <origin>/brique/msg. A DNS name gets a Let's Encrypt certificate peers trust as is; an IP gets Caddy's internal CA and must be a LAN, VPN or loopback address, listened on by the same kind of address."],
+      ["Deployment directory", "Where the instance lives on the server, as an absolute path. Empty means ~/brique/<remote instance name> of the SSH account. It must not exist yet."],
+      ["Serve the Web UI at · Server IPv4", "Shown when the local Web UI is published (otherwise a note says to publish it in Overview): the HTTPS origin (port 443) and the server IPv4 that listens. With it the server instance is both a public page at / (what visitors may do is what the policy grants public.web) reachable by other instances at <origin>/brique/msg. A DNS name gets a Let's Encrypt certificate peers trust as is; an IP gets Caddy's internal CA and must be a LAN, VPN or loopback address, listened on by the same kind of address."],
+      ["Build the image", "On the server (the default of the instance's deploy/images.json unless it says otherwise) compiles there. On this computer builds with this computer's Docker, then sends the image over SSH (about 200 MB): for a server without Internet access or too small to compile. Offered once the destination is checked and only when this computer's Docker answers; another architecture than the server's goes through emulation, much slower."],
     ]],
     ["Destination checks", [
       ["SSH access · Deployment directory · Docker platform · Docker Compose", "What Check destination found. Change a field and the checks must be run again."],
@@ -335,7 +335,7 @@ const REFERENCE = {
       ["Back up", "Stops it, copies its world, machine state and selections cold into backups/ on the server, and starts it again. Restoring is done on the server (./admin backup restore). After a backup, an update or a pull, the server keeps the 5 newest backups, the active and the previous image and the 3 newest Web UI publications (\"retention\" in its deployment.json)."],
       ["Publish Web UI", "Shown when it serves a Web UI: sends the current Web UI publication of the local instance it was deployed from and selects it there."],
       ["Forget", "Takes it out of the Remote list. It stays installed and running on the server; Add remote registers it again."],
-      ["Remove from server", "Stops its containers and deletes its deployment directory, with its world, keys and data and its backups, then forgets it. It offers to keep the backups, moved beside the directory on the server (<directory>-backups-<date>), and asks you to type its name. Its images stay in the server's Docker."],
+      ["Remove from server", "Stops and removes its containers and its Docker network, and deletes its deployment directory, with its world, keys and data and its backups, then forgets it. It offers to keep the backups, moved beside the directory on the server (<directory>-backups-<date>), and asks you to type its name. Its images stay in the server's Docker."],
       ["Update", "Moves it to this Launcher's Brique version: a new image built on the server from its deploy/ definition, this Launcher's runtime and the Wrappers of the installed image, unchanged (nothing is compiled), then a backup, a switch and a start; the previous image comes back by itself, with its scripts and proxy configuration, if the new one does not become ready. Its identity, policy, secrets and data stay."],
       ["Open Web UI", "Opens its Web UI, when it was exposed at deployment."],
     ]],
@@ -449,7 +449,7 @@ function models(ctx) {
 const EDITOR_HELP = {
   "principal-add": ["Add principal", ["Name: how rights and destinations refer to it; a local principal is named local.<wrapper>.", "Type: instance for another Brique world; service or user for any other key holder; local for an internal component (no key); public for anonymous web access (no key).", "Public signing key: required for instance, service and user; the owner reads it in their Message signing key."]],
   "key-add": ["Add public key", ["Public signing key: the key the owner gives you.", "Valid from (optional): the date the key starts to verify, for a planned rotation; empty means now."]],
-  "right-add": ["Add right", ["Action: the verb (call, read, write, create, define, control); see Verbs below.", "Target(s): one or more paths separated by commas; /ctx/** covers a whole subtree, /ctx/capacity/name one capacity.", "Actor (optional): the right applies only to requests that name that actor.", "Exceptions (optional): paths removed from the target.", "Run as owner (optional, call only): the capacity runs with the rights of that local principal instead of the caller's. Grant it sparingly."]],
+  "right-add": ["Add right", ["Actions: check one or more verbs (call, read, write, create, define, control); see Verbs below. Use checks call, read, write and create; All checks every verb. One right is recorded per action, each removable on its own; if one is refused, the ones before it stay in the source.", "Target(s): one or more paths separated by commas; /ctx/** covers a whole Context and its sub-Contexts, /ctx/capacity/name one capacity. A whole Context in one go: /ctx/** with Use or All.", "Actor (optional): the right applies only to requests that name that actor.", "Exceptions (optional): paths removed from the target.", "Run as owner (optional, call only): the capacity runs with the rights of that local principal instead of the caller's. Grant it sparingly."]],
   "test-access": ["Test access", ["Action and Target: what to simulate. Actor (optional): as if the request named that actor.", "The answer is the decision of the current source policy. Nothing is sent and nothing changes."]],
   encryption: ["Encryption", ["default: messages of an instance are sealed, those of a service or user travel in the clear.", "required: sealed whatever the kind; none: in the clear, for a peer that cannot seal."]],
   limits: ["Rate limits", ["Mode default: 20 requests per second with a burst of 40 over the network, and 256 derived calls 16 deep per request.", "Mode rate: Requests/s is the sustained rate, Burst the short excess allowed above it (twice the rate when empty).", "Mode chain: Requests/s or calls is the number of calls one admitted request may set off, Chain depth how deep they may nest.", "Mode unlimited: no budget at all; use it only for a trusted peer."]],
@@ -469,7 +469,7 @@ const EDITOR_HELP = {
 function security(ctx) {
   const s = ctx.security || {}, tab = ctx.secTab, now = [];
   if (s.error) now.push(tone(s.error, "alert"));
-  if (s.source === "pending") now.push(tone("The source has changes that are not active yet: Review & apply to sign and install them.", "alert"));
+  if (s.source === "pending") now.push(tone("The source has changes that are not active yet: Review changes, then Apply reviewed policy, to sign and install them.", "alert"));
   if (s.reviewed) now.push(tone("A review is ready: Apply reviewed policy installs exactly what you reviewed."));
   const editor = ctx.editor && EDITOR_HELP[ctx.editor];
   const common = { now, editor: editor ? { title: editor[0], items: editor[1] } : null };
@@ -481,7 +481,7 @@ function security(ctx) {
     if (p?.unnamed) now.push(tone("A destination has no name: Edit it to give the remote instance name, so intentions can address it.", "alert"));
     return { ...common, title: "Principals", summary: "Who may do what on this instance, and where it sends to other instances.",
       steps: [
-        ["Connect another instance", ["Add principal of type instance with the public key its operator gives you.", "Add remote instance: its destination name, HTTPS endpoint and instance name.", "Add right for what it may do here, then Review & apply. Do the same on the other side."]],
+        ["Connect another instance", ["Add principal of type instance with the public key its operator gives you.", "Add remote instance: its destination name, HTTPS endpoint and instance name.", "Add right for what it may do here, then Review changes and Apply reviewed policy. Do the same on the other side."]],
         ["Check a decision", ["Test access simulates one action against the source policy.", "Refusals shows what was actually refused."]],
         ["Limit a principal", ["Rate limits sets its request rate and burst, or the chain budget of what one of its requests may set off.", "A refused request over budget appears in Refusals; unlimited removes every budget."]],
       ],
@@ -513,7 +513,7 @@ function security(ctx) {
   if (tab === "Policy") {
     return { ...common, title: "Policy", summary: "The policy source you edit and the signed policy the engine applies.",
       steps: [
-        ["Apply your changes", ["Show diff compares the source with the installed policy.", "Review & apply shows the changes and their digest, then Apply reviewed policy installs exactly them."]],
+        ["Apply your changes", ["Show diff compares the source with the installed policy.", "Review changes shows the changes and their digest, then Apply reviewed policy installs exactly them."]],
         ["Protect a capacity", ["Protect capacity requires an explicit right to run it, even locally."]],
       ],
       reference: REFERENCE.policy, terms: term("source", "protected", "generation"), links: [link.generations, link.protected] };
