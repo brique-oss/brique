@@ -25,6 +25,8 @@
 // --dry-run prints what would be done and the service definition, and changes nothing.
 
 import { spawnSync } from "node:child_process";
+import { npmCommand } from "./npm-command.mjs";
+import { spawnCommand } from "./windows-command.mjs";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -187,6 +189,17 @@ export function parseArgs(args) {
   return options;
 }
 
+// How a command of this script is started: npm through node on Windows (npm.cmd needs cmd.exe), a .cmd or .bat
+// through cmd.exe with its arguments quoted, everything else directly. Never `shell: true`, which cuts a path with
+// a space in two on Windows.
+export function startable(command, args, platform = process.platform) {
+  if (command === "npm") {
+    const npm = npmCommand(args, { platform });
+    return { command: npm.command, args: npm.args, options: {} };
+  }
+  return spawnCommand(command, args, { platform });
+}
+
 function main() {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const options = parseArgs(process.argv.slice(2));
@@ -198,7 +211,8 @@ function main() {
   const run = (command, args, { allowFailure = false, cwd = rootDir } = {}) => {
     console.log(`$ ${command} ${args.join(" ")}`);
     if (options.dryRun) return 0;
-    const result = spawnSync(command, args, { cwd, stdio: "inherit", shell: process.platform === "win32" });
+    const started = startable(command, args);
+    const result = spawnSync(started.command, started.args, { cwd, stdio: "inherit", ...started.options });
     if (result.status !== 0 && !allowFailure) {
       console.error(`Failed: ${command} ${args.join(" ")}`);
       process.exit(result.status ?? 1);
@@ -227,7 +241,8 @@ function main() {
   }
 
   for (const tool of ["go", "node", "npm"]) {
-    if (spawnSync(tool, ["version"], { stdio: "ignore", shell: process.platform === "win32" }).error) {
+    const started = startable(tool, ["--version"]);
+    if (spawnSync(started.command, started.args, { stdio: "ignore", ...started.options }).error) {
       console.error(`${tool} is required.`);
       process.exit(1);
     }

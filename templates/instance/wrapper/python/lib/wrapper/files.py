@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from typing import Any
 
 
@@ -23,7 +24,7 @@ def write_json_atomic(path: str | os.PathLike[str], value: Any) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        replace_retrying(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -31,6 +32,29 @@ def write_json_atomic(path: str | os.PathLike[str], value: Any) -> None:
             pass
         raise
     _sync_directory(directory)
+
+
+# The waits between attempts to replace a file another process holds open. On Windows a file being read (by the engine,
+# an editor, an antivirus) cannot be replaced until it is closed: the replacement is retried for about two seconds, as
+# the engine and every runtime do.
+REPLACE_DELAYS_S = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8)
+
+
+def _held_open(error: OSError) -> bool:
+    return os.name == "nt" and getattr(error, "winerror", None) in (5, 32, 33)
+
+
+def replace_retrying(source, target, replace=os.replace, held=_held_open, sleep=time.sleep) -> None:
+    """os.replace, retried while the target is held open by another process (Windows)."""
+    for delay in REPLACE_DELAYS_S:
+        try:
+            replace(source, target)
+            return
+        except OSError as error:
+            if not held(error):
+                raise
+        sleep(delay)
+    replace(source, target)
 
 
 def _sync_directory(directory: str) -> None:

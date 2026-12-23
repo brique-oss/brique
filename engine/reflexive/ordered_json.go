@@ -258,6 +258,14 @@ func decodeOrderedJSONValue(decoder *json.Decoder) (*orderedJSONValue, error) {
 
 func orderedJSONFromAny(value any) *orderedJSONValue {
 	switch value := value.(type) {
+	case *orderedJSONValue:
+		// Already ordered (an operation value of semantic_patch_json): kept as written, copied.
+		if value == nil {
+			return &orderedJSONValue{kind: 's'}
+		}
+		return value.SemanticClone().(*orderedJSONValue)
+	case shared.SemanticPatchNode:
+		return orderedJSONFromAny(value.SemanticAny())
 	case map[string]any:
 		keys := make([]string, 0, len(value))
 		for key := range value {

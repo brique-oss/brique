@@ -28,6 +28,7 @@ func NewSemanticPatchDocument(value any) SemanticPatchNode {
 }
 
 func newSemanticAnyNode(value any) *semanticAnyNode {
+	value = SemanticPlainValue(value)
 	switch value := value.(type) {
 	case map[string]any:
 		node := &semanticAnyNode{kind: SemanticNodeObject, object: make(map[string]*semanticAnyNode, len(value))}

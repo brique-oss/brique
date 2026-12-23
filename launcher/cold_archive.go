@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -63,11 +64,9 @@ func archiveTreeFiltered(writer *tar.Writer, name, source string, skip func(stri
 			return fmt.Errorf("backup cannot preserve special permissions on %q", archiveName)
 		}
 		header.Name = archiveName
-		if err := writer.WriteHeader(header); err != nil {
-			return err
-		}
 		if !info.Mode().IsRegular() {
-			return nil
+			header.Mode = portableArchiveMode(runtime.GOOS, info, header.Mode, nil)
+			return writer.WriteHeader(header)
 		}
 		input, err := os.Open(file)
 		if err != nil {
@@ -77,6 +76,12 @@ func archiveTreeFiltered(writer *tar.Writer, name, source string, skip func(stri
 		opened, err := input.Stat()
 		if err != nil || !os.SameFile(info, opened) || info.Size() != opened.Size() {
 			return fmt.Errorf("file changed while taking a cold backup: %s", archiveName)
+		}
+		head := make([]byte, 4)
+		count, _ := input.ReadAt(head, 0)
+		header.Mode = portableArchiveMode(runtime.GOOS, info, header.Mode, head[:count])
+		if err := writer.WriteHeader(header); err != nil {
+			return err
 		}
 		_, err = io.Copy(writer, input)
 		return err
@@ -209,4 +214,29 @@ func restoreArchiveMetadata(root *os.Root, header tar.Header) error {
 		return errors.Join(directory.Sync(), directory.Close())
 	}
 	return nil
+}
+
+// portableArchiveMode is the mode an archive gives an entry, for a Linux destination as for this computer. macOS
+// and Linux keep the file's own mode. Windows has none: every file reads 0666 and every directory 0777, without an
+// executable bit, so a Linux binary or a script sent from Windows would arrive writable by all and not executable.
+// There a directory is 0755, a file 0644, and 0755 when it is a program: an ELF binary or a script starting with #!.
+func portableArchiveMode(goos string, info fs.FileInfo, mode int64, head []byte) int64 {
+	if goos != "windows" {
+		return mode
+	}
+	if info.IsDir() {
+		return 0o755
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return 0o777
+	}
+	if looksExecutable(head) {
+		return 0o755
+	}
+	return 0o644
+}
+
+// looksExecutable reports whether content starts as a program: an ELF binary or a script with its interpreter line.
+func looksExecutable(head []byte) bool {
+	return strings.HasPrefix(string(head), "\x7fELF") || strings.HasPrefix(string(head), "#!")
 }

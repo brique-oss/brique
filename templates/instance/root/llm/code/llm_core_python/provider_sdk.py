@@ -19,17 +19,6 @@ import openai_responses
 from native_tools import check_tool_pairing, uses_native_tools, validate_tools
 from retry import ATTEMPTS, RETRIABLE_STATUS, delay_s
 
-# Compatibility for the Python 3.9-compatible LiteLLM pin, which predates sampling metadata.
-# https://platform.claude.com/docs/en/build-with-claude/extended-thinking
-_ANTHROPIC_DEFAULT_SAMPLING = {
-    "claude-haiku-5-5",
-    "claude-sonnet-5", "claude-sonnet-5-5",
-    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
-    "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
-    "claude-mythos-preview", "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
-}
-
-
 def _configuration(reason, message):
     return CapacityCallError("configuration", message, {"reason": reason})
 
@@ -319,8 +308,6 @@ async def _invoke(protocol, endpoint, key, body):
     if protocol == "anthropic" and ("temperature" in body or "top_p" in body):
         catalog_entry = litellm.model_cost.get("anthropic/" + model) or litellm.model_cost.get(model, {})
         fixed_sampling = catalog_entry.get("supports_sampling_params") is False
-        if version("litellm") == "1.83.9" and model in _ANTHROPIC_DEFAULT_SAMPLING:
-            fixed_sampling = True
         supported = (() if fixed_sampling else litellm.get_supported_openai_params(
             model=model, custom_llm_provider="anthropic"))
         if supported is not None:

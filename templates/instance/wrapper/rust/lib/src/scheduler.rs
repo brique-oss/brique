@@ -68,6 +68,9 @@ struct PoolState {
     /// For a test: thread creation fails, as when the system has no more threads to give.
     #[cfg(test)]
     refuse_threads: bool,
+    /// For a test: the threads created since the start.
+    #[cfg(test)]
+    created: usize,
 }
 
 impl Pool {
@@ -97,6 +100,10 @@ impl Pool {
             pool.work(first);
         });
         if spawned.is_ok() {
+            #[cfg(test)]
+            {
+                self.lock().created += 1;
+            }
             return Ok(());
         }
         self.lock().threads -= 1;
@@ -288,14 +295,17 @@ impl Scheduler {
         }
     }
 
-    /// Runs one work on the thread of the pool that took it; its slot is already counted.
+    /// Runs one work on the thread of the pool that took it; its slot is already counted. The thread then takes the next ready
+    /// work itself, while a slot is free: a new thread is only for a slot that no ending work gives to its own thread.
     fn run(&self, queued: Queued) {
-        let Queued { key, ordered, work, .. } = queued;
-        let lease = Arc::new(Lease { scheduler: self.clone(), state: Mutex::new(LeaseState { holding: true, ..LeaseState::default() }) });
-        // Runtime work owns detailed logging and answers its own panics; this keeps the chain alive.
-        let _ = catch_unwind(AssertUnwindSafe(|| work(lease.clone())));
-        lease.finish();
-        self.finish(&key, ordered);
+        let mut next = Some(queued);
+        while let Some(Queued { key, ordered, work, .. }) = next.take() {
+            let lease = Arc::new(Lease { scheduler: self.clone(), state: Mutex::new(LeaseState { holding: true, ..LeaseState::default() }) });
+            // Runtime work owns detailed logging and answers its own panics; this keeps the chain alive.
+            let _ = catch_unwind(AssertUnwindSafe(|| work(lease.clone())));
+            let held = lease.end();
+            next = self.complete(&key, ordered, held);
+        }
     }
 
     /// The next ordered work of `key` becomes ready; the key is free when none waits.
@@ -308,9 +318,14 @@ impl Scheduler {
         }
     }
 
-    fn finish(&self, key: &str, ordered: bool) {
-        {
+    /// The work of `key` is over (`held`: it still had its slot): the next ready work for this thread, if a slot allows it.
+    fn complete(&self, key: &str, ordered: bool, held: bool) -> Option<Queued> {
+        let taken = {
             let mut state = self.state();
+            if held {
+                state.active -= 1;
+                self.shared.slot_freed.notify_all();
+            }
             state.pending -= 1;
             if ordered {
                 self.advance_chain(&mut state, key);
@@ -318,8 +333,18 @@ impl Scheduler {
             if state.pending == 0 {
                 self.shared.idle.notify_all();
             }
-        }
+            if state.active < self.shared.max_concurrency && state.resuming == 0 {
+                let taken = state.ready.pop_front();
+                if taken.is_some() {
+                    state.active += 1;
+                }
+                taken
+            } else {
+                None
+            }
+        };
         self.dispatch();
+        taken
     }
 
     fn acquire_slot(&self) {
@@ -397,6 +422,16 @@ impl Scheduler {
     pub(crate) fn refuse_threads(&self, refuse: bool) {
         self.shared.pool.lock().refuse_threads = refuse;
     }
+
+    #[cfg(test)]
+    pub(crate) fn threads_created(&self) -> usize {
+        self.shared.pool.lock().created
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_threads(&self) -> usize {
+        self.shared.pool.lock().idle
+    }
 }
 
 /// The execution slot one work holds, and how many of its calls wait for an answer.
@@ -453,13 +488,11 @@ impl Lease {
         state.holding = true;
     }
 
-    fn finish(&self) {
+    /// The work is over: true when it still held its slot, which the scheduler then takes back.
+    fn end(&self) -> bool {
         let mut state = self.lock();
         state.ended = true;
-        if state.holding {
-            state.holding = false;
-            self.scheduler.release_slot();
-        }
+        std::mem::take(&mut state.holding)
     }
 }
 

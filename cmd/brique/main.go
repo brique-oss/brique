@@ -153,7 +153,7 @@ func parseEngineFlags() engineFlags {
 	flag.IntVar(&f.auditMaxFileMiB, "audit_max_file_mib", 0, "Maximum size in MiB of one denial-journal file (default 64)")
 	flag.IntVar(&f.auditRetentionDays, "audit_retention_days", 0, "Days of denial journal kept (default 14)")
 	flag.BoolVar(&f.buildInfoJSON, "build_info_json", false, "Print brique.build-info/1 as JSON and exit")
-	flag.StringVar(&f.supervisorLifetimeHandle, "supervisor_lifetime_handle", "", "Inherited launcher lifetime handle (launcher-managed engines only)")
+	flag.StringVar(&f.supervisorLifetimeHandle, "supervisor_lifetime_handle", "", "Inherited launcher lifetime handle (launcher-managed engines only), or stdin to take the standard input as that pipe")
 	flag.Parse()
 	return f
 }

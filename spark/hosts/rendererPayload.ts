@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { frameOrigins } from "../core/frameOrigins.js";
 import { sparkAssetsDirectory } from "../util/sparkAssets.js";
 
 import path from "path";
@@ -34,6 +35,8 @@ export type SparkRendererPayload = {
   adapterRendererPath: string;
   adapterImportMap: Record<string, string>;
   adapterStyleUrls: string[];
+  /** The external origins the UI may show in a frame (ui_config.frame_origins), checked; empty when none. */
+  frameOrigins: string[];
 };
 
 export type AssetUrlMapper = (sourcePathOrUrl: string) => string;
@@ -58,6 +61,7 @@ export function createRendererPayload(
       mapAssetUrl
     ),
     adapterStyleUrls: (input.ui.adapter.renderer.styleUrls ?? []).map(mapAssetUrl),
+    frameOrigins: frameOrigins(input.context.brique.ui_config?.frame_origins),
   };
 }
 

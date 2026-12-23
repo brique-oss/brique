@@ -6,15 +6,21 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { npmCommand } from "./npm-command.mjs";
 
 // A runtime is only built from the dependencies its lockfile fixes (INV-12).
 // `npm ci --dry-run` resolves package.json against package-lock.json and fails on
 // any divergence without installing, running scripts or touching the network.
 export function verifyLockfile(directory) {
-  const result = spawnSync("npm", ["ci", "--dry-run", "--ignore-scripts", "--offline"], {
+  const npm = npmCommand(["ci", "--dry-run", "--ignore-scripts", "--offline"]);
+  const result = spawnSync(npm.command, npm.args, {
     cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.status !== 0 || result.error) {
+  // npm that cannot start says nothing about the lockfile: report it as such, not as a mismatch.
+  if (result.error) {
+    throw new Error(`cannot run npm to check package-lock.json (${result.error.code || result.error.message})`);
+  }
+  if (result.status !== 0) {
     throw new Error("package-lock.json does not match package.json (or a dependency is not locked): refusing to build a runtime");
   }
 }

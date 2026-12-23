@@ -192,3 +192,7 @@ pub fn outcome_of(content: &Value) -> String {
         state
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_signature_test.rs"]
+mod signature_test;

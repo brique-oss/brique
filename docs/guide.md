@@ -795,7 +795,7 @@ Version architectural definitions and appropriate code, not generated builds, pr
 
 #### Prepare the environment.
 
-Install Git, Node.js with npm, and Go. The source declares `go 1.26.0` and `toolchain go1.26.10`; the VS Code extension declares `^1.97.0`. Python 3 and the relevant wrapper dependencies are needed for Python-backed Capacities; C++ tools are needed when using C++ wrappers, and Rust with Cargo when using Rust wrappers. No universally tested Node or Python version range is asserted here. Check `git --version`, `node --version`, `npm --version`, `go version` and `python3 --version`. The setup can download dependencies, compile executables and install local integration components.
+Install Git, Node.js with npm, and Go. The source declares `go 1.26.0` and `toolchain go1.26.10`; the VS Code extension declares `^1.97.0`. Python 3.10 or newer and the relevant wrapper dependencies are needed for Python-backed Capacities (the `python3` of macOS is 3.9: install a newer one); C++ tools are needed when using C++ wrappers, and Rust 1.88 or newer with Cargo when using Rust wrappers. No universally tested Node version range is asserted here. Check `git --version`, `node --version`, `npm --version`, `go version` and `python3 --version`. The setup can download dependencies, compile executables and install local integration components.
 
 #### Install from the repository.
 
@@ -1217,7 +1217,7 @@ Retrieve the canonical template before creating an element:
   }
 }
 ```
-Use `edit.create` for Contexts, Capacities, Schemas and Documents. The `content_json` seed is a serialized JSON object. Matters and Structures belong to their own native family. `edit.patch_meaning` replaces supplied top-level sections or uses precise ordered `semantic_patch.operations` with key/index path segments. For example, a patch operation (not a complete invocation) can be `{"op":"set","path":["objective","description"],"value":"Echo a message."}`. Read the current descriptor first. A batch can partially succeed: inspect every result item. A failed individual semantic operation leaves that descriptor unchanged.
+Use `edit.create` for Contexts, Capacities, Schemas and Documents. The `content_json` seed is a serialized JSON object. Matters and Structures belong to their own native family. `edit.patch_meaning` replaces supplied top-level sections or uses precise ordered `semantic_patch.operations` with key/index path segments. For example, a patch operation (not a complete invocation) can be `{"op":"set","path":["objective","description"],"value":"Echo a message."}`. A value given as an object loses its key order when the intention is decoded; to keep it, for instance the order of a template's `functional.#root`, send the same patch serialized as a JSON string in `semantic_patch_json`, as `patch_json` does for `patch`. Read the current descriptor first. A batch can partially succeed: inspect every result item. A failed individual semantic operation leaves that descriptor unchanged.
 
 #### Express a transformation before writing its computation.
 
@@ -1349,6 +1349,8 @@ A Context has one root view. Compose the child view inside the parent component 
 </picture>
 
 Declare `brique.ui_config` with the adapter, host, name, `root_view` and `ws_path`. The matching UI WebSocket interface lives under `engine_config.communication.interfaces`. `ui/<root_view>.tsx` exports the named and default component; `root_view` uses only letters, digits, `_` and `-`. Spark builds `.spark/dist/ui/` on demand; never hand-edit generated files. The trusted host opens the connection and provides Pulse. Browser publication has a separate trust boundary.
+
+A UI shows no external page by default: every host refuses frames. To embed one, for example a video player, list its exact origins in `ui_config.frame_origins`, such as `["https://www.youtube-nocookie.com"]`: at most 16 `https://` origins, lowercase, without path, wildcard or duplicate. An invalid value refuses the publication and the opening of the UI. Each host then allows frames from those origins for that UI only (`frame-src` of its Content Security Policy, and full screen for those frames in the desktop window); nothing else opens. Set `referrerpolicy="strict-origin-when-cross-origin"` on the frame when the embedded site needs the address of the page. A published UI open to the public makes each visitor load the embedded site, which sees their address.
 
 ```bash
 npm run publish:web -- --context "$INSTANCE/root/context.json" --output /path/to/new-publication

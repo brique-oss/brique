@@ -15,7 +15,7 @@ from typing import Any
 
 from .constants import STATUS_ERROR, TYPE_MATTER
 from .execution import current_delegation, current_intention
-from .matter_client import LEASE_OPENER
+from .matter_client import LEASE_OPENER, lease_error_text
 from .transit import MARK_MATTER, TransitError, TransitTarget, _decode
 
 
@@ -312,24 +312,26 @@ class TransientMatterClient:
 
     @classmethod
     def _http_put(cls, handle: dict[str, Any], data: bytes) -> dict[str, Any]:
-        request = urllib.request.Request(cls._lease_url(handle), data=data, method="PUT")
+        url = cls._lease_url(handle)
         try:
+            request = urllib.request.Request(url, data=data, method="PUT")
             with LEASE_OPENER.open(request) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception as exc:
-            raise TransitError("unreadable", f"Matter upload failed: {exc}") from exc
+            raise TransitError("unreadable", f"Matter upload failed: {lease_error_text(exc, url)}") from None
         if not isinstance(payload, dict):
             raise TransitError("unreadable", "Matter upload returned an invalid response")
         return payload
 
     @classmethod
     def _http_get(cls, handle: dict[str, Any], expected_size: int) -> bytes:
-        request = urllib.request.Request(cls._lease_url(handle), method="GET")
+        url = cls._lease_url(handle)
         try:
+            request = urllib.request.Request(url, method="GET")
             with LEASE_OPENER.open(request) as response:
                 data = response.read(expected_size + 1)
         except Exception as exc:
-            raise TransitError("unreadable", f"Matter download failed: {exc}") from exc
+            raise TransitError("unreadable", f"Matter download failed: {lease_error_text(exc, url)}") from None
         if len(data) > expected_size:
             raise TransitError("unreadable", "Matter download exceeds the declared transit size")
         return data

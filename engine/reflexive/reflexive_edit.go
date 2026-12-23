@@ -207,12 +207,15 @@ type editItem struct {
 	DestinationCtxID string
 	// For edit.patch_meaning: Patch is treated as a SECTION MERGE object (only 4 known sections).
 	// For edit.duplicate: Patch is NOT supported (UI duplicates then calls edit.patch_meaning).
-	Patch           any
-	PatchJSON       string
-	SemanticPatch   any
-	Content         map[string]any // for create: meaning json (no document content here)
-	ContentJSON     string
-	ResourceProfile any
+	Patch         any
+	PatchJSON     string
+	SemanticPatch any
+	// SemanticPatchJSON is semantic_patch serialized as a JSON string: parsed here, it keeps the key order of every
+	// operation value, which a decoded object cannot (edit.patch_meaning).
+	SemanticPatchJSON string
+	Content           map[string]any // for create: meaning json (no document content here)
+	ContentJSON       string
+	ResourceProfile   any
 }
 
 // parseItems
@@ -315,6 +318,9 @@ func parseItems(params map[string]any) ([]editItem, error) {
 		}
 		if v, ok := m[circulation.KeySemanticPatch]; ok {
 			e.SemanticPatch = v
+		}
+		if v, ok := m[circulation.KeySemanticPatchJSON].(string); ok {
+			e.SemanticPatchJSON = v
 		}
 		if v, ok := m[circulation.KeyContent].(map[string]any); ok {
 			e.Content = v

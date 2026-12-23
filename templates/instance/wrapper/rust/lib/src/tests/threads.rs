@@ -64,6 +64,12 @@ fn a_background_job_runs_beside_the_works_without_a_slot() {
     let (done, finished) = channel::<()>();
     assert!(scheduler.spawn(Box::new(move || done.send(()).unwrap())).is_ok());
     finished.recv_timeout(Duration::from_secs(2)).expect("the job ran while the only slot was held");
+    // the job has sent its answer, its thread may not be idle yet: wait until it is
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while scheduler.idle_threads() != 1 {
+        assert!(std::time::Instant::now() < deadline, "the thread of the job never became idle");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(scheduler.stats().active, 1);
     scheduler.refuse_threads(true);
     let (open_too, held) = channel::<()>();

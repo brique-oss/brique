@@ -549,12 +549,14 @@ async function patchInspectionTargetMeaning(
     });
   }
 
+  // A descriptor keeps the key order of the values written into it (its template's order): sent as JSON text, the
+  // patch reaches the engine in that order (edit.patch_meaning, semantic_patch_json).
   return capabilityClient.edit.patchMeaning(target.context, {
     items: [{
       ctx_id: target.context,
       element_kind: target.elementKind,
       element_name: target.elementName,
-      semantic_patch,
+      semantic_patch_json: JSON.stringify(semantic_patch),
     }],
   });
 }

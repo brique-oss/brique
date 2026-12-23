@@ -24,12 +24,20 @@ import (
 	"brique_engine/engine/security/hostdir"
 	"brique_engine/engine/security/policysrc"
 	"brique_engine/engine/security/secadmin"
+	"brique_engine/engine/shared"
 	"brique_engine/platform/locking"
+	"brique_engine/platform/python"
 )
 
 const templateInstanceName = "my-brique-instance" // the name the template carries; init refuses it for a real instance
 
 var instanceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+
+// validNewInstanceName: the name of a new instance is the name of its folder, so it must be one on every system
+// (shared.ValidElementName: no name Windows reserves such as con or nul, no trailing '.', which Windows drops).
+func validNewInstanceName(name string) bool {
+	return instanceNamePattern.MatchString(name) && shared.ValidElementName(name) == nil && name != templateInstanceName
+}
 
 // CreateInstanceOptions describes a new local instance or the activation of an existing checkout.
 type CreateInstanceOptions struct {
@@ -105,8 +113,8 @@ func isFile(path string) bool {
 // that it removes if setup fails.
 func (s Store) CreateInstance(ctx context.Context, options CreateInstanceOptions) (Instance, error) {
 	name := options.Name
-	if !instanceNamePattern.MatchString(name) || !validAlias(name) || name == templateInstanceName {
-		return Instance{}, errors.New("instance name: lowercase letters, digits, '.', '_' or '-', starting with a letter")
+	if !validNewInstanceName(name) || !validAlias(name) {
+		return Instance{}, errors.New("instance name: lowercase letters, digits, '.', '_' or '-', starting with a letter, not ending with '.', and not a name Windows reserves (con, nul, aux…)")
 	}
 	if !isFile(options.SecurityBinary) ||
 		(options.RuntimePath == "" && !isFile(options.EnginePath)) || (options.RuntimePath != "" && !isDirectory(options.RuntimePath)) {
@@ -548,8 +556,8 @@ func prepareEnvironments(ctx context.Context, instanceDirectory string, progress
 		case "python-venv":
 			requirements := filepath.Join(directory, preparation.Requirements)
 			if err := buildPythonEnvironment(ctx, directory, requirements); err != nil {
-				warnings = append(warnings, fmt.Sprintf("Python environment %q was not built (%v). The wrappers written in Python need it: run python3 -m venv %s, then %s install -r %s",
-					name, err, filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
+				warnings = append(warnings, fmt.Sprintf("Python environment %q was not built (%v). The wrappers written in Python need it: run %s -m venv %s, then %s install -r %s",
+					name, err, pythonVenvHint(runtime.GOOS), filepath.Join(directory, "venv"), filepath.Join(directory, "venv", pythonVenvBin(), "pip"), requirements))
 			}
 		case "commands":
 			if err := prepareEnvironmentCommands(ctx, directory, preparation.Commands); err != nil {
@@ -622,6 +630,41 @@ func pythonVenvBin() string {
 	return "bin"
 }
 
+// pythonInterpreter, minimumPythonMinor, pythonVersion and parsePythonVersion are those of platform/python, shared with the
+// engine.
+func pythonInterpreter(goos string, lookPath func(string) (string, error), version func([]string) (int, int, bool)) ([]string, error) {
+	return python.Interpreter(goos, lookPath, version)
+}
+
+const minimumPythonMinor = python.MinimumMinor
+
+func pythonVersion(command []string) (int, int, bool) { return python.Version(command) }
+
+func parsePythonVersion(text string) (int, int, bool) { return python.ParseVersion(text) }
+
+// venvPythonVersion reads the version a virtual environment was made with (the "version" line of pyvenv.cfg).
+func venvPythonVersion(venv string) (int, int, bool) {
+	data, err := os.ReadFile(filepath.Join(venv, "pyvenv.cfg"))
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(key) == "version" {
+			return parsePythonVersion(strings.TrimSpace(value))
+		}
+	}
+	return 0, 0, false
+}
+
+// pythonVenvHint is how the warning tells the user to start Python by hand.
+func pythonVenvHint(goos string) string {
+	if goos == "windows" {
+		return "py -3"
+	}
+	return "python3"
+}
+
 func buildPythonEnvironment(ctx context.Context, directory, requirements string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -632,14 +675,11 @@ func buildPythonEnvironment(ctx context.Context, directory, requirements string)
 	info, err := os.Lstat(venv)
 	created := errors.Is(err, fs.ErrNotExist)
 	if created {
-		python, err := exec.LookPath("python3")
+		python, err := pythonInterpreter(runtime.GOOS, exec.LookPath, pythonVersion)
 		if err != nil {
-			python, err = exec.LookPath("python")
-			if err != nil {
-				return errors.New("python3 was not found")
-			}
+			return err
 		}
-		if err := run(python, "-m", "venv", venv); err != nil {
+		if err := run(python[0], append(python[1:], "-m", "venv", venv)...); err != nil {
 			_ = os.RemoveAll(venv)
 			return err
 		}
@@ -647,6 +687,12 @@ func buildPythonEnvironment(ctx context.Context, directory, requirements string)
 		return err
 	} else if !info.IsDir() || !isFile(filepath.Join(venv, "pyvenv.cfg")) {
 		return errors.New("venv already exists and is not a local Python virtual environment")
+	}
+	if !created {
+		if major, minor, ok := venvPythonVersion(venv); ok && (major != 3 || minor < minimumPythonMinor) {
+			// never removed here: the user deletes it, and the next preparation makes it again with a newer Python
+			return fmt.Errorf("%s was made with Python %d.%d; Python 3.%d or newer is required: delete it to make it again", venv, major, minor, minimumPythonMinor)
+		}
 	}
 	err = run(filepath.Join(venv, pythonVenvBin(), "python"), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", requirements)
 	if err != nil && created {

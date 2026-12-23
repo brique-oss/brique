@@ -153,6 +153,9 @@ export type EditPatchMeaningItem = {
   /** Complete top-level meaning sections to replace. Unspecified sections are preserved. */
   patch?: Partial<Record<"objective" | "functional" | "subjective" | "brique", Record<string, unknown> | null>>;
   semantic_patch?: SemanticValuePatch;
+  /** semantic_patch serialized as JSON: the engine keeps the key order of every operation value, which a decoded
+   *  object loses. Authoritative over semantic_patch when both are given. */
+  semantic_patch_json?: string;
 };
 
 // read.meaning input item

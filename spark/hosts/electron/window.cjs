@@ -197,7 +197,9 @@ async function openSparkWindow({ payload, assets, renderer, title, editor, recon
     `<script type="importmap" nonce="${nonce}">${JSON.stringify({ imports: converted.adapterImportMap }).replace(/</g, "\\u003c")}</script>`,
     `<script type="module" src="${asset(pathToFileURL(path.join(path.dirname(renderer), "main.js")).href)}"></script>`,
   ].join("\n"));
-  const csp = `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+  const frames = frameOriginsOf(payload);
+  const csp = `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` +
+    (frames.length ? `; frame-src ${frames.join(" ")}` : "");
   const partition = editor
     ? "persist:brique-editor-" + createHash("sha256").update(payload.contextPath).digest("hex").slice(0, 24)
     : "spark-projection-" + randomUUID();
@@ -218,9 +220,10 @@ async function openSparkWindow({ payload, assets, renderer, title, editor, recon
   const contents = win.webContents;
   const send = (channel, value) => { if (!contents.isDestroyed()) contents.send(channel, value); };
   windowSession.setPermissionRequestHandler((source, permission, callback, details) => {
-    callback(source === contents && details.isMainFrame && permission === "clipboard-sanitized-write");
+    callback(source === contents && permissionAllowed(permission, details.isMainFrame, details.requestingUrl, frames));
   });
-  windowSession.setPermissionCheckHandler((source, permission) => source === contents && permission === "clipboard-sanitized-write");
+  windowSession.setPermissionCheckHandler((source, permission, requestingOrigin, details) =>
+    source === contents && permissionAllowed(permission, details?.isMainFrame ?? true, requestingOrigin, frames));
   for (const event of ["will-navigate", "will-redirect", "will-attach-webview"]) {
     contents.on(event, (event) => event.preventDefault());
   }
@@ -283,4 +286,18 @@ function focusEditorWindow() {
   editor.win.focus();
 }
 
-module.exports = { scheme, installIPC, openSparkWindow, focusEditorWindow };
+// The frame origins the UI declares (ui_config.frame_origins, checked when the payload was made): exact https origins only.
+function frameOriginsOf(payload) {
+  const origins = Array.isArray(payload.frameOrigins) ? payload.frameOrigins : [];
+  return origins.filter((origin) => typeof origin === "string" && /^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(origin));
+}
+
+// The page itself may only write to the clipboard; a frame of a declared origin may only go full screen (a video player).
+function permissionAllowed(permission, isMainFrame, requesting, frames) {
+  if (isMainFrame) return permission === "clipboard-sanitized-write";
+  let origin = "";
+  try { origin = new URL(requesting).origin; } catch { return false; }
+  return permission === "fullscreen" && frames.includes(origin);
+}
+
+module.exports = { scheme, installIPC, openSparkWindow, focusEditorWindow, frameOriginsOf, permissionAllowed };

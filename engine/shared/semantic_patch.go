@@ -363,7 +363,7 @@ func applyOneSemanticOperation(root SemanticPatchNode, operation SemanticPatchOp
 			return err
 		}
 		if !found || !SemanticValuesEqual(node.SemanticAny(), operation.Value) {
-			return applySemanticError(operation, operationIndex, len(operation.Path)-1, "test_failed", "semantic patch test operation failed", fmt.Sprint(operation.Value), semanticActualValue(node, found))
+			return applySemanticError(operation, operationIndex, len(operation.Path)-1, "test_failed", "semantic patch test operation failed", fmt.Sprint(SemanticPlainValue(operation.Value)), semanticActualValue(node, found))
 		}
 		return nil
 	default:
@@ -591,7 +591,17 @@ func semanticActualValue(node SemanticPatchNode, found bool) string {
 	return fmt.Sprint(node.SemanticAny())
 }
 
+// SemanticPlainValue is the decoded JSON form of an operation value. A value can be a SemanticPatchNode, which keeps
+// its key order (semantic_patch_json of edit.patch_meaning); a comparison or a message uses its plain form.
+func SemanticPlainValue(value any) any {
+	if node, ok := value.(SemanticPatchNode); ok && node != nil {
+		return node.SemanticAny()
+	}
+	return value
+}
+
 func SemanticValuesEqual(a, b any) bool {
+	a, b = SemanticPlainValue(a), SemanticPlainValue(b)
 	ab, aerr := json.Marshal(a)
 	bb, berr := json.Marshal(b)
 	if aerr == nil && berr == nil && string(ab) == string(bb) {

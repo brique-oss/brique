@@ -32,6 +32,7 @@ export type SparkContextConfig = {
       ws_addr?: string;
       ws_path?: string;
       name?: string;
+      frame_origins?: string[];
     };
   };
 };

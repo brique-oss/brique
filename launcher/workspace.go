@@ -411,12 +411,7 @@ func findVSCode() (func(context.Context, string) error, error) {
 		}, nil
 	}
 	if runtime.GOOS == "windows" {
-		binary, _ := exec.LookPath("Code.exe")
-		if binary == "" {
-			if cli, err := exec.LookPath("code"); err == nil {
-				binary = filepath.Join(filepath.Dir(cli), "..", "Code.exe")
-			}
-		}
+		binary := windowsVSCodePath(os.Getenv, isFile, exec.LookPath)
 		if isFile(binary) {
 			return func(ctx context.Context, folder string) error {
 				if err := ctx.Err(); err != nil {
@@ -432,4 +427,31 @@ func findVSCode() (func(context.Context, string) error, error) {
 		}
 	}
 	return nil, errors.New("VS Code was not found; install its code command on PATH")
+}
+
+// windowsVSCodePath is Code.exe: on PATH, next to the code command (…\bin\code.cmd), then where the user and the
+// system installers put it.
+func windowsVSCodePath(getenv func(string) string, exists func(string) bool, lookPath func(string) (string, error)) string {
+	var candidates []string
+	if found, err := lookPath("Code.exe"); err == nil {
+		candidates = append(candidates, found)
+	}
+	if cli, err := lookPath("code"); err == nil {
+		candidates = append(candidates, windowsDir(windowsDir(cli))+`\Code.exe`)
+	}
+	for _, root := range []struct{ env, relative string }{
+		{"LOCALAPPDATA", `\Programs\Microsoft VS Code\Code.exe`},
+		{"ProgramFiles", `\Microsoft VS Code\Code.exe`},
+		{"ProgramW6432", `\Microsoft VS Code\Code.exe`},
+	} {
+		if base := strings.TrimRight(getenv(root.env), `\/`); base != "" {
+			candidates = append(candidates, base+root.relative)
+		}
+	}
+	for _, candidate := range candidates {
+		if exists(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }

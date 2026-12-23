@@ -8,6 +8,6 @@
   },
   "devDependencies": {
     "react-test-renderer": "^19.2.5",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   }
 }

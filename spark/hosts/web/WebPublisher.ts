@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import { frameOrigins } from "../../core/frameOrigins.js";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, type Dirent } from "node:fs";
 import {
@@ -66,6 +67,8 @@ export type SparkWebBootstrap = {
   rootViewName: string;
   rootViewPath: string;
   adapterName: string;
+  /** The external origins this UI may show in a frame (ui_config.frame_origins); absent when none. */
+  frameOrigins?: string[];
 };
 
 export type PublishSparkWebInput = {
@@ -138,6 +141,8 @@ export async function publishSparkWeb(
         rootViewPath: "/" + rootPath,
         adapterName: plan.ui.adapter.name,
       };
+      const framed = frameOrigins(plan.context.brique.ui_config?.frame_origins);
+      if (framed.length) current.frameOrigins = framed;
       await mkdir(path.dirname(path.join(publication, bootstrapRelative)), { recursive: true });
       await writeJSON(path.join(publication, bootstrapRelative), current);
       await writeFile(path.join(publication, indexRelative), htmlDocument(appPath, stylePath), { mode: 0o600 });

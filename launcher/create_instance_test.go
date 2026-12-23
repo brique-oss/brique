@@ -663,8 +663,8 @@ func TestPrepareEnvironmentsBuildsDeclaredPythonVenv(t *testing.T) {
 	}
 	bin := t.TempDir()
 	record := filepath.Join(bin, "record")
-	// a python3 that makes the venv it is asked for (its own bin/python repeats the record) and accepts pip
-	script := "#!/bin/sh\necho \"$0 $@\" >> " + record + "\nif [ \"$1\" = \"-m\" ] && [ \"$2\" = \"venv\" ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; fi\n"
+	// a python3 3.13 that makes the venv it is asked for (its own bin/python repeats the record) and accepts pip
+	script := "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo 3.13; exit 0; fi\necho \"$0 $@\" >> " + record + "\nif [ \"$1\" = \"-m\" ] && [ \"$2\" = \"venv\" ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; fi\n"
 	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

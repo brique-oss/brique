@@ -6,11 +6,6 @@
 //   c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/redaction_test.cpp -lcurl -o redaction_test
 //   ./redaction_test
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <iostream>
 #include <string>
 #include <thread>
@@ -18,39 +13,23 @@
 #include <vector>
 
 #include "../wrapper/ws_client.hpp"
-
-namespace {
-
-int listener(int& port) {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-    socklen_t length = sizeof(address);
-    ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
-    port = ntohs(address.sin_port);
-    ::listen(fd, 8);
-    return fd;
-}
-
-}  // namespace
+#include "test_platform.hpp"
 
 int main() {
     const std::string secret = "v12-launch-secret-0123456789abcdef";
     int refused_port = 0;
-    ::close(listener(refused_port));
+    wrapper::platform::close_socket(test::listen_loopback(refused_port));
     int rejecting_port = 0;
-    const int rejecting = listener(rejecting_port);
+    const wrapper::platform::socket_t rejecting = test::listen_loopback(rejecting_port);
     std::thread server([rejecting] {
         for (;;) {
-            const int client = ::accept(rejecting, nullptr, nullptr);
-            if (client < 0) return;
+            const wrapper::platform::socket_t client = ::accept(rejecting, nullptr, nullptr);
+            if (client == wrapper::platform::invalid_socket) return;
             char buffer[4096];
-            (void)::recv(client, buffer, sizeof(buffer), 0);
+            (void)wrapper::platform::receive_some(client, buffer, sizeof(buffer));
             const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            (void)::send(client, answer.data(), answer.size(), 0);
-            ::close(client);
+            (void)wrapper::platform::send_some(client, answer.data(), answer.size());
+            wrapper::platform::close_socket(client);
         }
     });
     const std::vector<std::pair<std::string, std::string>> cases = {
@@ -74,8 +53,7 @@ int main() {
             }
         }
     }
-    ::shutdown(rejecting, SHUT_RDWR);
-    ::close(rejecting);
+    test::close_listener(rejecting);
     server.join();
     if (failures != 0) return 1;
     std::cout << "redaction_test: OK\n";

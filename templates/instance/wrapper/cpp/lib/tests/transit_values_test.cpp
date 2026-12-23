@@ -19,6 +19,7 @@
 
 #include "../wrapper/json.hpp"
 #include "../wrapper/runtime.hpp"
+#include "test_platform.hpp"
 
 namespace json = wrapper::json;
 
@@ -71,9 +72,9 @@ int main() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_values_" + wrapper::new_id());
     std::filesystem::create_directories(dir);
     { std::ofstream(dir / "context.json") << "{}"; }
-    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
-    setenv("BRIQUE_CTX_ID", "/root", 1);
-    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    test::set_env("BRIQUE_CTX_DIR", dir.string());
+    test::set_env("BRIQUE_CTX_ID", "/root");
+    test::set_env("BRIQUE_WRAPPER_NAME", "test");
     std::size_t count = 0;
     {
         wrapper::Runtime runtime;

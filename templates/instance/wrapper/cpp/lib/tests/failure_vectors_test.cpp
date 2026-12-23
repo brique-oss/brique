@@ -16,6 +16,7 @@
 
 #include "../wrapper/json.hpp"
 #include "../wrapper/runtime.hpp"
+#include "test_platform.hpp"
 
 namespace json = wrapper::json;
 
@@ -64,9 +65,9 @@ struct Instance {
     explicit Instance(const std::string& wrapper_name) {
         transit = root / "tmp" / ("wrapper_" + wrapper_name) / "transit";
         { std::ofstream(root / "context.json") << "{}"; }
-        setenv("BRIQUE_CTX_DIR", root.c_str(), 1);
-        setenv("BRIQUE_CTX_ID", "/root", 1);
-        setenv("BRIQUE_WRAPPER_NAME", wrapper_name.c_str(), 1);
+        test::set_env("BRIQUE_CTX_DIR", root.string());
+        test::set_env("BRIQUE_CTX_ID", "/root");
+        test::set_env("BRIQUE_WRAPPER_NAME", wrapper_name.c_str());
     }
     ~Instance() {
         std::error_code ec;

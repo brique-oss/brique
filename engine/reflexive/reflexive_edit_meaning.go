@@ -349,6 +349,39 @@ func applyOrderedSemanticPatch(doc *orderedJSONValue, raw any) (*orderedJSONValu
 	if err != nil {
 		return nil, err
 	}
+	return applyParsedSemanticPatch(doc, patch)
+}
+
+// applyOrderedSemanticPatchJSON applies a semantic patch parsed in order: the shared parser validates its shape, and
+// every operation value is then the ordered value the caller wrote, so its keys keep their order at every depth.
+func applyOrderedSemanticPatchJSON(doc *orderedJSONValue, raw *orderedJSONValue) (*orderedJSONValue, error) {
+	patch, err := shared.ParseSemanticPatch(raw.toAny())
+	if err != nil {
+		return nil, err
+	}
+	// The parser reads operations, or else the legacy add then remove lists, in this order.
+	var items []*orderedJSONValue
+	if operations, ok := raw.get("operations"); ok {
+		items = operations.array
+	} else {
+		for _, legacy := range []string{"add", "remove"} {
+			if list, ok := raw.get(legacy); ok {
+				items = append(items, list.array...)
+			}
+		}
+	}
+	if len(items) != len(patch.Operations) {
+		return nil, fmt.Errorf("semantic patch operations could not be matched to their ordered values")
+	}
+	for index, item := range items {
+		if value, ok := item.get("value"); ok {
+			patch.Operations[index].Value = value
+		}
+	}
+	return applyParsedSemanticPatch(doc, patch)
+}
+
+func applyParsedSemanticPatch(doc *orderedJSONValue, patch shared.SemanticPatch) (*orderedJSONValue, error) {
 	result, err := shared.ApplySemanticPatch(doc, patch, semanticMeaningPatchOptions())
 	if err != nil {
 		return nil, err
@@ -472,8 +505,26 @@ func (l *ReflexiveLoop) capEditPatchMeaning(msg circulation.Message) {
 			}
 			it.Patch = parsedPatch.toAny()
 		}
-		if it.Patch == nil && it.SemanticPatch == nil {
-			results = append(results, editErr(base, circulation.ValueCodeInvalid, "missing patch or semantic_patch", map[string]any{circulation.KeyReason: "invalid_payload"}))
+		// semantic_patch_json is authoritative over semantic_patch, as patch_json is over patch: parsed here, it keeps
+		// the caller's key order inside every operation value.
+		var semanticOrdered *orderedJSONValue
+		if it.SemanticPatchJSON != "" {
+			parsedSemantic, perr := parseOrderedJSON([]byte(it.SemanticPatchJSON))
+			if perr != nil {
+				msg, details := jsonParseErrorDetail(perr, it.SemanticPatchJSON)
+				results = append(results, editErr(base, circulation.ValueCodeInvalid, msg, details))
+				unlockEdit()
+				continue
+			}
+			if parsedSemantic.kind != 'o' {
+				results = append(results, editErr(base, circulation.ValueCodeInvalid, "semantic_patch_json must be a json object (top-level value is not an object)", map[string]any{circulation.KeyReason: "invalid_payload"}))
+				unlockEdit()
+				continue
+			}
+			semanticOrdered = parsedSemantic
+		}
+		if it.Patch == nil && it.SemanticPatch == nil && semanticOrdered == nil {
+			results = append(results, editErr(base, circulation.ValueCodeInvalid, "missing patch, semantic_patch or semantic_patch_json", map[string]any{circulation.KeyReason: "invalid_payload"}))
 			unlockEdit()
 			continue
 		}
@@ -507,8 +558,14 @@ func (l *ReflexiveLoop) capEditPatchMeaning(msg circulation.Message) {
 			}
 		}
 
-		if it.SemanticPatch != nil {
-			patched, serr := applyOrderedSemanticPatch(curOrdered, it.SemanticPatch)
+		if semanticOrdered != nil || it.SemanticPatch != nil {
+			var patched *orderedJSONValue
+			var serr error
+			if semanticOrdered != nil {
+				patched, serr = applyOrderedSemanticPatchJSON(curOrdered, semanticOrdered)
+			} else {
+				patched, serr = applyOrderedSemanticPatch(curOrdered, it.SemanticPatch)
+			}
 			if serr != nil {
 				results = append(results, editErr(base, circulation.ValueCodeInvalid, serr.Error(), map[string]any{circulation.KeyReason: "invalid_payload"}))
 				unlockEdit()

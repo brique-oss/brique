@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -82,6 +83,62 @@ type Bootstrap struct {
 	RootViewName      string   `json:"rootViewName"`
 	RootViewPath      string   `json:"rootViewPath"`
 	AdapterName       string   `json:"adapterName"`
+	// FrameOrigins are the external origins this UI may show in a frame (ui_config.frame_origins); absent: none.
+	FrameOrigins []string `json:"frameOrigins,omitempty"`
+}
+
+// MaxFrameOrigins bounds ui_config.frame_origins.
+const MaxFrameOrigins = 16
+
+var frameOriginPattern = regexp.MustCompile(`^https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[1-9][0-9]{0,4})?$`)
+
+// FrameOriginsValid checks the frame origins of a UI as Spark does (spark/core/frameOrigins.ts): exact lowercase https
+// origins, at most MaxFrameOrigins, no duplicate.
+func FrameOriginsValid(origins []string) bool {
+	if len(origins) > MaxFrameOrigins {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, origin := range origins {
+		if !frameOriginPattern.MatchString(origin) || seen[origin] {
+			return false
+		}
+		if _, port, found := strings.Cut(strings.TrimPrefix(origin, "https://"), ":"); found {
+			if number, err := strconv.Atoi(port); err != nil || number > 65535 {
+				return false
+			}
+		}
+		seen[origin] = true
+	}
+	return true
+}
+
+// FrameOrigins is, for the URL of each UI of a verified publication ("/" or "/ui/<token>/"), the origins it may show in
+// a frame (none: an empty list). Every UI is listed, so that a path is matched to its own UI and never to the root one.
+func FrameOrigins(assets map[string]Asset) (map[string][]string, error) {
+	var manifest Manifest
+	if err := DecodeStrictJSON(assets["/"+ManifestName].Data, &manifest); err != nil {
+		return nil, errors.New("invalid publication manifest JSON")
+	}
+	bootstraps := map[string]string{"/": "/bootstrap.json"}
+	if manifest.Format != FormatV1 {
+		var catalog UICatalog
+		if err := DecodeStrictJSON(assets["/"+UICatalogName].Data, &catalog); err != nil {
+			return nil, errors.New("invalid Spark UI catalog")
+		}
+		for _, entry := range catalog.Entries {
+			bootstraps[entry.URL] = entry.Bootstrap
+		}
+	}
+	result := make(map[string][]string, len(bootstraps))
+	for route, bootstrapPath := range bootstraps {
+		var bootstrap Bootstrap
+		if err := DecodeStrictJSON(assets[bootstrapPath].Data, &bootstrap); err != nil || !FrameOriginsValid(bootstrap.FrameOrigins) {
+			return nil, errors.New("invalid Spark web bootstrap frame origins")
+		}
+		result[route] = bootstrap.FrameOrigins
+	}
+	return result, nil
 }
 
 type Inspection struct {
@@ -242,6 +299,9 @@ func verifyBootstrapAt(assets map[string]Asset, bootstrapPath string) error {
 		strings.TrimSpace(bootstrap.UIName) == "" || bootstrap.UIAddressPrefix != "@ui_"+bootstrap.UIName ||
 		strings.TrimSpace(bootstrap.RootViewName) == "" || !publicationAssetPath(bootstrap.RootViewPath) {
 		return errors.New("invalid Spark web bootstrap identity")
+	}
+	if !FrameOriginsValid(bootstrap.FrameOrigins) {
+		return errors.New("invalid Spark web bootstrap frame origins")
 	}
 	if _, ok := assets[bootstrap.RootViewPath]; !ok {
 		return errors.New("Spark web bootstrap root view is missing")

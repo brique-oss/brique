@@ -1249,6 +1249,24 @@ func (supervisor *Supervisor) reapWeb(entry *supervisedProcess) {
 	supervisor.mu.Unlock()
 }
 
+// requestWebHostStop asks the web host to close its server. An interrupt where there is one; on Windows, which has
+// no interrupt for another process, the end of its supervisor lifetime pipe, which brique-web reads as the same
+// request. Only when neither can be delivered is it killed; past stopTimeout it is killed anyway.
+func requestWebHostStop(process webHostProcess, lifetime *supervisorLifetime) {
+	if process.Signal(os.Interrupt) == nil {
+		return
+	}
+	if lifetime != nil && lifetime.lose() == nil {
+		return
+	}
+	_ = process.Kill()
+}
+
+type webHostProcess interface {
+	Signal(os.Signal) error
+	Kill() error
+}
+
 func (supervisor *Supervisor) stopWeb(entry *supervisedProcess) error {
 	supervisor.mu.Lock()
 	if entry.webCommand == nil || entry.webDone == nil {
@@ -1263,12 +1281,10 @@ func (supervisor *Supervisor) stopWeb(entry *supervisedProcess) error {
 	}
 	requestStop := !entry.webStopping
 	entry.webStopping = true
-	process, done := entry.webCommand.Process, entry.webDone
+	process, done, lifetime := entry.webCommand.Process, entry.webDone, entry.webLifetime
 	supervisor.mu.Unlock()
 	if requestStop {
-		if err := process.Signal(os.Interrupt); err != nil {
-			_ = process.Kill()
-		}
+		requestWebHostStop(process, lifetime)
 	}
 	timer := time.NewTimer(supervisor.stopTimeout)
 	defer timer.Stop()

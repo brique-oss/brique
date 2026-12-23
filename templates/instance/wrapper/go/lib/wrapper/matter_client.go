@@ -199,10 +199,22 @@ func newMatterClient(call func(cap string, params map[string]any, context string
 
 // leaseHTTPClient reaches the engine for a Matter lease. A lease URL carries a one-shot token: it goes straight to the
 // engine, never through a proxy of the environment, whatever the engine's address (Wrapper.md section 14.1, vector V13).
+// A redirect is not followed: its answer is refused as any status outside 2xx, as in every runtime.
 func leaseHTTPClient(timeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &http.Client{Timeout: timeout, Transport: transport}
+	return &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
+// leaseError is err without the URL a *url.Error repeats: a lease URL carries a one-shot token.
+func leaseError(err error) error {
+	var located *url.Error
+	if errors.As(err, &located) {
+		return fmt.Errorf("%s: %w", located.Op, located.Err)
+	}
+	return err
 }
 
 func (c *MatterClient) where(context []string) string {
@@ -223,7 +235,7 @@ func (c *MatterClient) text(data any) (text string, stale bool, err error) {
 	}
 	response, err := c.http.Get(found.url)
 	if err != nil {
-		return "", false, consistency(fmt.Sprintf("the substance lease could not be fetched: %v", err), "lease_unreachable", nil)
+		return "", false, consistency(fmt.Sprintf("the substance lease could not be fetched: %v", leaseError(err)), "lease_unreachable", nil)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusConflict {
@@ -480,11 +492,11 @@ func (c *MatterClient) AppendLines(matterID string, lines []map[string]any, expe
 	}
 	request, err := http.NewRequest(http.MethodPut, leaseAt, strings.NewReader(text))
 	if err != nil {
-		return 0, err
+		return 0, leaseError(err)
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return 0, consistency(fmt.Sprintf("the append lease could not be used: %v", err), "lease_unreachable", nil)
+		return 0, consistency(fmt.Sprintf("the append lease could not be used: %v", leaseError(err)), "lease_unreachable", nil)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusConflict {

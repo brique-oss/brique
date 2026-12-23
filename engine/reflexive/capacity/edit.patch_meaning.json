@@ -17,7 +17,7 @@
         "params": {
           "items": {
             "type": "array",
-            "_comment": "Required non-empty patch batch. Each item accepts patch/patch_json for top-level section replacement and semantic_patch for precise ordered edits. Canonical semantic_patch is { operations: [{ op: 'set'|'add'|'remove'|'delete'|'insert'|'test', path: (string|non-negative integer)[], value?: any }] }. Numeric segments address arrays; string segments, including '0', address object keys. delete omits value; every other op requires it. Legacy {add:[...], remove:[...]} remains accepted but cannot be mixed with operations. Example: {\"semantic_patch\":{\"operations\":[{\"op\":\"set\",\"path\":[\"brique\",\"engine_config\",\"interfaces\",0,\"name\"],\"value\":\"llm_llm\"}]}}."
+            "_comment": "Required non-empty patch batch. Each item accepts patch/patch_json for top-level section replacement and semantic_patch/semantic_patch_json for precise ordered edits; semantic_patch_json is the same patch serialized as a JSON string. Canonical semantic_patch is { operations: [{ op: 'set'|'add'|'remove'|'delete'|'insert'|'test', path: (string|non-negative integer)[], value?: any }] }. Numeric segments address arrays; string segments, including '0', address object keys. delete omits value; every other op requires it. Legacy {add:[...], remove:[...]} remains accepted but cannot be mixed with operations. Example: {\"semantic_patch\":{\"operations\":[{\"op\":\"set\",\"path\":[\"brique\",\"engine_config\",\"interfaces\",0,\"name\"],\"value\":\"llm_llm\"}]}}."
           }
         }
       },
@@ -43,7 +43,8 @@
           "semantic_patch supports ordered set, add, remove, delete, insert, and test operations with object-key and array-index path segments.",
           "A failed semantic operation leaves the descriptor unchanged, and concurrent edits of the same descriptor are serialized across the complete read-modify-write cycle.",
           "Existing descriptor keys retain their source order, replaced sections retain their existing position, and newly introduced sections are appended.",
-          "patch_json is authoritative when supplied and preserves the order inside replacement sections."
+          "patch_json is authoritative when supplied and preserves the order inside replacement sections.",
+          "semantic_patch_json is authoritative over semantic_patch when supplied, must be a JSON object, and preserves recursively the key order of every operation value."
         ],
         "success": [
           "On success, each result item reports ok=true with the normalized type and name of the patched element.",
@@ -56,7 +57,7 @@
         ],
         "notes": [
           "Patch semantics remain section replacement semantics for patch/patch_json. semantic_patch.operations is the canonical precise mutation form; legacy add/remove remains compatible.",
-          "Structured patch objects remain supported for compatibility but cannot preserve caller key order after map decoding; use patch_json when replacement-section order matters.",
+          "Structured patch objects remain supported for compatibility but cannot preserve caller key order after map decoding; use patch_json when replacement-section order matters, and semantic_patch_json when the order inside an operation value matters (an object value given through semantic_patch is written with its keys sorted).",
           "Item-level errors are part of the normal payload contract for mixed edit batches."
         ]
       }

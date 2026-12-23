@@ -6,13 +6,16 @@
 mod engine;
 mod failures;
 mod file_modes;
+mod replace_retry;
 mod lease_proxy;
+mod lease_redirect;
 mod leases;
 mod lock_order;
 mod matter_client;
 mod redaction;
 mod scheduler;
 mod threads;
+mod thread_reuse;
 mod transit;
 mod transit_values;
 mod vectors;

@@ -230,8 +230,10 @@ func writeWithIdleDeadline(writer http.ResponseWriter, data []byte) {
 }
 
 func publicationHandler(assets map[string]publication.Asset, authorities map[string]bool, publicWebSocketOrigins []string) http.Handler {
+	// Load has verified every bootstrap, its frame origins included: a failure here only leaves the frames refused.
+	frames, _ := publication.FrameOrigins(assets)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		setSecurityHeaders(writer.Header(), publicWebSocketOrigins)
+		setSecurityHeaders(writer.Header(), publicWebSocketOrigins, frameOriginsFor(frames, request.URL.Path)...)
 		if !authorities[webprofile.NormalizeAuthority(request.Host)] {
 			http.Error(writer, "host not allowed", http.StatusMisdirectedRequest)
 			return
@@ -290,12 +292,28 @@ func publicationHandler(assets map[string]publication.Asset, authorities map[str
 	})
 }
 
-func setSecurityHeaders(header http.Header, publicWebSocketOrigins []string) {
+// frameOriginsFor is the frame origins of the UI that serves path: the UI of the longest route that contains it.
+func frameOriginsFor(frames map[string][]string, requestPath string) []string {
+	best := ""
+	for route := range frames {
+		if (requestPath == strings.TrimSuffix(route, "/") || strings.HasPrefix(requestPath, route)) && len(route) > len(best) {
+			best = route
+		}
+	}
+	return frames[best]
+}
+
+// setSecurityHeaders refuses every frame unless frameOrigins (those its UI declares) are given: only they are allowed.
+func setSecurityHeaders(header http.Header, publicWebSocketOrigins []string, frameOrigins ...string) {
 	connect := "'self'"
 	for _, origin := range publicWebSocketOrigins {
 		connect += " " + origin
 	}
-	header.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src "+connect+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
+	frames := ""
+	if len(frameOrigins) > 0 {
+		frames = "; frame-src " + strings.Join(frameOrigins, " ")
+	}
+	header.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src "+connect+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"+frames)
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("X-Content-Type-Options", "nosniff")

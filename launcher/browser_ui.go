@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 const extensionCopyDirectory = "browser-extension"
@@ -173,7 +174,8 @@ func browserApplication(browser string) (string, bool) {
 		}
 		return name, false
 	case "windows":
-		return map[string]string{"chrome": "chrome", "brave": "brave", "chromium": "chromium", "firefox": "firefox"}[browser], true
+		path := windowsBrowserPath(browser, os.Getenv, isFile, exec.LookPath)
+		return path, path != ""
 	default:
 		for _, candidate := range map[string][]string{"chrome": {"google-chrome", "google-chrome-stable"}, "brave": {"brave-browser", "brave"},
 			"chromium": {"chromium", "chromium-browser"}, "firefox": {"firefox"}}[browser] {
@@ -183,6 +185,35 @@ func browserApplication(browser string) (string, bool) {
 		}
 		return "", false
 	}
+}
+
+// windowsBrowserPath is the executable of a browser on Windows: its usual installation places (per machine, then per
+// user), then PATH. Empty when it is not installed.
+func windowsBrowserPath(browser string, getenv func(string) string, exists func(string) bool, lookPath func(string) (string, error)) string {
+	relative := map[string][]string{
+		"chrome":   {`Google\Chrome\Application\chrome.exe`},
+		"brave":    {`BraveSoftware\Brave-Browser\Application\brave.exe`},
+		"chromium": {`Chromium\Application\chrome.exe`},
+		"firefox":  {`Mozilla Firefox\firefox.exe`},
+	}[browser]
+	for _, root := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LOCALAPPDATA"} {
+		base := getenv(root)
+		if base == "" {
+			continue
+		}
+		for _, file := range relative {
+			if candidate := strings.TrimRight(base, `\/`) + `\` + file; exists(candidate) {
+				return candidate
+			}
+		}
+	}
+	name := map[string]string{"chrome": "chrome.exe", "brave": "brave.exe", "chromium": "chromium.exe", "firefox": "firefox.exe"}[browser]
+	if name != "" {
+		if found, err := lookPath(name); err == nil {
+			return found
+		}
+	}
+	return ""
 }
 
 // extensionsPage is the browser's own page where an unpacked extension is loaded.
@@ -207,9 +238,8 @@ func OpenInBrowser(browser, url string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", "-a", application, url).Start()
-	case "windows":
-		return exec.Command("cmd", "/c", "start", "", application, url).Start()
 	default:
+		// The browser's executable itself, never through cmd.exe: a URL is an argument, not a command line.
 		return exec.Command(application, url).Start()
 	}
 }

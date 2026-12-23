@@ -814,11 +814,11 @@ func destinationContext(raw string) string {
 func (s *TransitService) httpPut(handle map[string]any, data []byte) (map[string]any, error) {
 	req, err := http.NewRequest(http.MethodPut, leaseURL(handle), bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, leaseError(err)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, leaseError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -831,11 +831,11 @@ func (s *TransitService) httpPut(handle map[string]any, data []byte) (map[string
 func (s *TransitService) httpGet(handle map[string]any, size int) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, leaseURL(handle), nil)
 	if err != nil {
-		return nil, err
+		return nil, leaseError(err)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, leaseError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

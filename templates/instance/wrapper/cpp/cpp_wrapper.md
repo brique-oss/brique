@@ -50,6 +50,17 @@ The implementation is header-only on purpose so a minimal compiled wrapper can b
 c++ -std=c++17 -O2 -pthread -I<instance>/wrapper/cpp/lib main.cpp -lcurl -o sandbox_cpp
 ```
 
+The library builds on macOS, Linux and Windows. Everything that differs between them (the TCP socket to the engine, the
+creation, sync and atomic replacement of files) is in `lib/wrapper/platform.hpp`. On Windows the program also links Winsock
+(`ws2_32`) and needs libcurl installed (for instance with vcpkg, or the MSYS2 `mingw-w64-x86_64-curl` package):
+
+```bash
+g++ -std=c++17 -O2 -I<instance>/wrapper/cpp/lib main.cpp -lcurl -lws2_32 -o sandbox_cpp.exe
+```
+
+On Windows a file the runtime writes takes the access of its folder (the engine protects the instance folders) instead of mode
+0600, and a replacement of a file another process holds open is retried for about two seconds, as the engine does.
+
 ## Binding Model
 
 Bindings are static and code-defined.
@@ -113,7 +124,7 @@ handle-free local traffic.
 - a capacity runs for at most its maximum duration (`brique.max_duration_s` of its descriptor, passed by the engine, or `BRIQUE_MAX_DURATION_MS`, 2 min; Wrapper.md §9.1): past it the caller is answered `timeout` (`max_duration_exceeded`), `notify_running` and the keepalive send nothing more, and the result returned later is dropped (`event=late_result_dropped`); the handler is not interrupted
 - a call refused `busy` is asked again with bounded backoff and jitter (`emit_and_wait`; `OutboundParams::busy_attempts` to insist longer)
 - an error response is a `CallError` (`code()`, `details()`, `reason()`, `kind()`, `outcome_unknown()`)
-- `SIGUSR1` writes `$TMPDIR/brique_wrapper_tasks_<pid>.txt` (slots and settings not at their default; threads have no portable stack to read)
+- `SIGUSR1` (macOS and Linux; Windows has no such signal, as for the Go wrapper) writes `$TMPDIR/brique_wrapper_tasks_<pid>.txt` (slots and settings not at their default; threads have no portable stack to read)
 - generic internal errors carrying a public `error_id`, with details kept in local logs
 
 Build and run the runtime test with:
@@ -122,7 +133,7 @@ Build and run the runtime test with:
 cd lib
 c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/runtime_test.cpp -lcurl -o runtime_test
 ./runtime_test
-for test in failure_vectors_test transit_values_test file_modes_test lock_order_test threads_test lease_proxy_test redaction_test; do
+for test in failure_vectors_test transit_values_test file_modes_test lock_order_test threads_test thread_reuse_test lease_proxy_test lease_redirect_test redaction_test; do
   c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/$test.cpp -lcurl -o $test && (cd tests && ../$test)
 done
 ```

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -173,8 +174,9 @@ func writeDeploymentBuildContext(output io.Writer, runtimeDirectory, definition 
 				if err != nil {
 					return err
 				}
+				// From Windows no file has an executable bit: the program is recognised by its content.
 				mode := int64(0o644)
-				if info.Mode()&0o111 != 0 {
+				if info.Mode()&0o111 != 0 || runtime.GOOS == "windows" && looksExecutable(content) {
 					mode = 0o755
 				}
 				if err := archive.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(content)), Typeflag: tar.TypeReg, ModTime: info.ModTime()}); err != nil {
@@ -352,6 +354,10 @@ func sendBuildContext(ctx context.Context, target deploymentTarget, stage, runti
 // destination would use, then loads it on the destination, where it keeps its digest. It returns the reference.
 func buildImageHere(ctx context.Context, target deploymentTarget, runtimeDirectory, definition string, archive io.ReadSeeker, arguments []string, step func(string)) ([]byte, error) {
 	const building = "Building the image on this computer"
+	shell, err := localPOSIXShell()
+	if err != nil {
+		return nil, err
+	}
 	step(building + " (Wrappers compiled here; the first time takes a few minutes)")
 	// Under the user's directory: on macOS, Docker runs in a virtual machine that shares the home directory, not
 	// the system temporary directory, and the build mounts the stage into its containers.
@@ -390,7 +396,7 @@ func buildImageHere(ctx context.Context, target deploymentTarget, runtimeDirecto
 		return nil, fmt.Errorf("stage the build context: %w", err)
 	}
 	// The same script as on a destination: $1 is unused here, the stage and the arguments follow.
-	build := exec.CommandContext(ctx, "sh", append([]string{"-c", buildDeploymentImage, "sh", stage, stage}, arguments...)...)
+	build := shell.command(ctx, buildDeploymentImage, append([]string{"sh", shell.scriptPath(stage), shell.scriptPath(stage)}, arguments...)...)
 	raw, err := commandOutputReporting(build, func(progress string) { step(building + " · " + progress) })
 	if err != nil {
 		return nil, fmt.Errorf("build the image on this computer (fix the instance's deploy/ if a Wrapper cannot be built): %w", err)

@@ -33,6 +33,7 @@
 #include <process.h>
 #define getpid _getpid
 #endif
+#include "platform.hpp"
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -1578,20 +1579,13 @@ private:
     std::string write_transit_file(const std::string& data, const std::string& format) {
         const std::filesystem::path path = transit_dir_ / ("transit_" + new_id() + ".bin");
         const std::filesystem::path pending = path.string() + ".tmp";
-        {
-            // readable by its owner only from its creation (0600), as in every runtime
-            const int fd = ::open(pending.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-            if (fd < 0) throw std::runtime_error("cannot create transit file");
-            std::size_t written = 0;
-            while (written < data.size()) {
-                const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) { ::close(fd); std::filesystem::remove(pending); throw std::runtime_error("cannot write transit file"); }
-                written += static_cast<std::size_t>(n);
-            }
-            if (::close(fd) != 0) { std::filesystem::remove(pending); throw std::runtime_error("cannot write transit file"); }
+        // readable by its owner only from its creation (0600 on macOS and Linux), as in every runtime
+        try {
+            platform::write_new_private_file(pending, data, false);
+        } catch (const std::system_error&) {
+            throw std::runtime_error("cannot write transit file");
         }
-        std::filesystem::rename(pending, path);
+        platform::replace_file(pending, path);
         return "{\"@file\":" + json::quote(path.string()) + ",\"format\":" + json::quote(format) + "}";
     }
 

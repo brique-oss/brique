@@ -21,6 +21,7 @@ import (
 	"brique_engine/engine/configuration"
 	"brique_engine/engine/junction"
 	"brique_engine/engine/shared"
+	"brique_engine/platform/python"
 	"context"
 	"encoding/json"
 	"errors"
@@ -804,6 +805,12 @@ func (l *ExecutionLoop) startWrapperProcess(cfg WrapperRuntimeCfg) (pid int, err
 		}
 		if venvBin, ok := l.instancePythonVenvBin(run.EnvName); ok {
 			run.Cmd = rewriteCmdForVenv(run.Cmd, venvBin)
+		} else if !run.Shell {
+			cmd, err := systemPythonCommand(runtime.GOOS, exec.LookPath, python.Version, run.Cmd)
+			if err != nil {
+				return 0, fmt.Errorf("wrapper %s: %w", cfg.Name, err)
+			}
+			run.Cmd = cmd
 		}
 	}
 	cmd := buildRunCommand(run)
@@ -1138,6 +1145,21 @@ func rewriteCmdForVenv(cmd []string, venvBin string) []string {
 	default:
 		return cmd
 	}
+}
+
+// systemPythonCommand starts a Python wrapper that has no virtual environment. "python3" (or "python") is the portable
+// name the descriptors use; it becomes the Python 3.10 or newer the Launcher also takes for the virtual environments
+// (platform/python): on macOS python3 is often the 3.9 of the system, on Windows at best the Microsoft Store alias. When
+// no such Python is found the wrapper is not started, with the reason. Any other program is left as written.
+func systemPythonCommand(goos string, lookPath func(string) (string, error), version func([]string) (int, int, bool), cmd []string) ([]string, error) {
+	if len(cmd) == 0 || (cmd[0] != "python3" && cmd[0] != "python") {
+		return cmd, nil
+	}
+	interpreter, err := python.Interpreter(goos, lookPath, version)
+	if err != nil {
+		return nil, err
+	}
+	return append(interpreter, cmd[1:]...), nil
 }
 
 // wrapperSecretIssuer is implemented by the registry that owns the websocket

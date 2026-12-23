@@ -16,10 +16,7 @@
 
 #pragma once
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "platform.hpp"
 
 #include <array>
 #include <cerrno>
@@ -152,9 +149,9 @@ public:
 
     void close() {
         std::lock_guard<std::mutex> lock(send_mu_);
-        if (socket_fd_ >= 0) {
-            ::close(socket_fd_);
-            socket_fd_ = -1;
+        if (socket_fd_ != platform::invalid_socket) {
+            platform::close_socket(socket_fd_);
+            socket_fd_ = platform::invalid_socket;
         }
     }
 
@@ -215,7 +212,7 @@ public:
     }
 
 private:
-    int socket_fd_ = -1;
+    platform::socket_t socket_fd_ = platform::invalid_socket;
     std::mutex send_mu_;
 
     static std::string random_key() {
@@ -227,39 +224,15 @@ private:
         return base64_encode(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
     }
 
-    static int connect_tcp(const std::string& host, const std::string& port) {
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* result = nullptr;
-        const int rc = ::getaddrinfo(host.c_str(), port.c_str(), &hints, &result);
-        if (rc != 0) {
-            throw std::runtime_error("getaddrinfo failed for " + host + ":" + port + ": " + gai_strerror(rc));
-        }
-        int fd = -1;
-        for (addrinfo* rp = result; rp != nullptr; rp = rp->ai_next) {
-            fd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-            if (fd < 0) {
-                continue;
-            }
-            if (::connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
-                break;
-            }
-            ::close(fd);
-            fd = -1;
-        }
-        ::freeaddrinfo(result);
-        if (fd < 0) {
-            throw std::runtime_error("tcp connect failed for " + host + ":" + port);
-        }
-        return fd;
+    static platform::socket_t connect_tcp(const std::string& host, const std::string& port) {
+        return platform::connect_tcp(host, port);
     }
 
     std::string read_http_response() {
         std::string out;
         std::array<char, 1024> buf{};
         while (out.find("\r\n\r\n") == std::string::npos) {
-            const ssize_t n = ::recv(socket_fd_, buf.data(), buf.size(), 0);
+            const long n = platform::receive_some(socket_fd_, buf.data(), buf.size());
             if (n <= 0) {
                 throw std::runtime_error("websocket handshake response read failed");
             }
@@ -272,7 +245,7 @@ private:
         const char* ptr = static_cast<const char*>(data);
         std::size_t sent = 0;
         while (sent < len) {
-            const ssize_t n = ::send(socket_fd_, ptr + sent, len - sent, 0);
+            const long n = platform::send_some(socket_fd_, ptr + sent, len - sent);
             if (n <= 0) {
                 throw std::runtime_error("socket write failed");
             }
@@ -360,12 +333,12 @@ private:
         char* ptr = static_cast<char*>(out);
         std::size_t got = 0;
         while (got < len) {
-            const ssize_t n = ::recv(socket_fd_, ptr + got, len - got, 0);
+            const long n = platform::receive_some(socket_fd_, ptr + got, len - got);
             if (n == 0) {
                 return false;
             }
             if (n < 0) {
-                if (errno == EINTR) {
+                if (platform::interrupted()) {
                     continue;
                 }
                 throw std::runtime_error("socket read failed");

@@ -31,6 +31,29 @@ export type BriqueLaunchOptions = {
   auditRetentionDays?: number;
 };
 
+// engineLifetime is how the engine receives the lifetime pipe on this platform: the flag and the stdio of spawn.
+export function engineLifetime(platform: NodeJS.Platform): { args: string[]; stdio: ("ignore" | "pipe")[] } {
+  if (platform === "win32") {
+    return { args: ["-supervisor_lifetime_handle", "stdin"], stdio: ["pipe", "pipe", "pipe"] };
+  }
+  return { args: ["-supervisor_lifetime_handle", "3"], stdio: ["ignore", "pipe", "pipe", "pipe"] };
+}
+
+// stopEngine asks the engine to stop in order. On macOS and Linux a SIGTERM does. Windows has no signal for another
+// process (kill terminates it at once): there the end of its lifetime pipe, its standard input, is the request,
+// and it is terminated only if it is still running after ENGINE_STOP_GRACE_MS.
+export const ENGINE_STOP_GRACE_MS = 5_000;
+
+export function stopEngine(proc: ChildProcess, platform: NodeJS.Platform): void {
+  if (proc.killed || proc.exitCode !== null) return;
+  if (platform === "win32" && proc.stdin && !proc.stdin.destroyed) {
+    proc.stdin.end();
+    setTimeout(() => { if (proc.exitCode === null && !proc.killed) proc.kill(); }, ENGINE_STOP_GRACE_MS).unref();
+    return;
+  }
+  proc.kill();
+}
+
 export function launchBrique(
   binaryPath: string,
   contextPath: string,
@@ -63,16 +86,12 @@ export function launchBrique(
     args.push("-audit_retention_days", String(options.auditRetentionDays));
   }
 
-  // A lifetime pipe on descriptor 3, as the Launcher gives its engines: when this host dies, even killed, the engine
-  // reads its end and stops in order instead of surviving with the instance lock. Windows passes handles, not
-  // descriptor numbers: there the engine is only stopped by stop().
-  const lifetime = process.platform !== "win32";
-  if (lifetime) {
-    args.push("-supervisor_lifetime_handle", "3");
-  }
-  const proc = spawn(absBinary, args, {
-    stdio: lifetime ? ["ignore", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
-  });
+  // A lifetime pipe, as the Launcher gives its engines: when this host dies, even killed, the engine reads its end
+  // and stops in order instead of surviving with the instance lock. Descriptor 3 on macOS and Linux; Windows passes
+  // a child only its stdio, so there the pipe is the engine's standard input.
+  const { args: lifetimeArgs, stdio } = engineLifetime(process.platform);
+  args.push(...lifetimeArgs);
+  const proc = spawn(absBinary, args, { stdio });
 
   proc.stdout?.on("data", (data) => {
     console.log(`[brique] ${data.toString()}`);
@@ -92,11 +111,7 @@ export function launchBrique(
 
   return {
     process: proc,
-    stop: () => {
-      if (!proc.killed) {
-        proc.kill();
-      }
-    },
+    stop: () => stopEngine(proc, process.platform),
   };
 }
 

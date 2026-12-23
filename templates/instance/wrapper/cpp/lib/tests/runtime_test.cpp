@@ -20,6 +20,7 @@
 #include "../wrapper/matter_client.hpp"
 #include "../wrapper/runtime.hpp"
 #include "../wrapper/scheduler.hpp"
+#include "test_platform.hpp"
 
 // The shared corpus of wrapper frames (templates/instance/wrapper/vectors): this
 // runtime must agree with the engine and with the Go and Python runtimes.
@@ -140,9 +141,9 @@ static void run() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_list_vectors_" + wrapper::new_id());
     std::filesystem::create_directories(dir);
     { std::ofstream(dir / "context.json") << "{}"; }
-    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
-    setenv("BRIQUE_CTX_ID", "/root", 1);
-    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    test::set_env("BRIQUE_CTX_DIR", dir.string());
+    test::set_env("BRIQUE_CTX_ID", "/root");
+    test::set_env("BRIQUE_WRAPPER_NAME", "test");
     wrapper::Runtime runtime;
     wrapper::BindingsFragment fragment;
     fragment.capacities.push_back(wrapper::CapacityBinding{"", "consume", [](const wrapper::ParamsView&) { return std::string("{}"); }, false});
@@ -309,16 +310,16 @@ static void run() {
         }
     }
     for (const auto& item : array_items(array_field(corpus, "settings"))) {
-        ::unsetenv("BRIQUE_BUSY_ATTEMPTS");
+        test::unset_env("BRIQUE_BUSY_ATTEMPTS");
         const std::string env = wrapper::json::object_field(item, "env", "{}");
         const std::string value = string_field(env, "BRIQUE_BUSY_ATTEMPTS");
-        if (!value.empty()) ::setenv("BRIQUE_BUSY_ATTEMPTS", value.c_str(), 1);
+        if (!value.empty()) test::set_env("BRIQUE_BUSY_ATTEMPTS", value.c_str());
         if (wrapper::busy_attempts() != wrapper::json::integer_field(item, "attempts")) {
             std::cerr << "busy attempts disagree for env " << env << "\n";
             std::abort();
         }
     }
-    ::unsetenv("BRIQUE_BUSY_ATTEMPTS");
+    test::unset_env("BRIQUE_BUSY_ATTEMPTS");
 }
 }  // namespace busyvec
 
@@ -564,7 +565,7 @@ static void run() {
     }
     // update: starts again after a lost race, writes nothing when there is nothing to write, gives up after the attempts
     {
-        ::setenv("BRIQUE_CAS_PAUSE_BASE_MS", "0", 1);
+        test::set_env("BRIQUE_CAS_PAUSE_BASE_MS", "0");
         Script script;
         script.answers = {R"({"data":{"bytes":"{\"n\": 1}"},"brique":{"revision":1}})", revision_refused(),
                           R"({"data":{"bytes":"{\"n\": 2}"},"brique":{"revision":2}})", R"({"revision":3})"};
@@ -577,7 +578,7 @@ static void run() {
         assert(wrote && wrapper::json::string_field(script.params.back(), "expected_revision") == "2");
         script.answers = {R"({"data":{"bytes":"{\"n\": 1}"},"brique":{"revision":1}})"};
         assert(!client.update("m1", [](const std::string&, std::string&) -> std::optional<std::string> { return std::nullopt; }));
-        ::setenv("BRIQUE_CAS_ATTEMPTS", "3", 1);
+        test::set_env("BRIQUE_CAS_ATTEMPTS", "3");
         script.answers.clear();
         for (int i = 0; i < 3; ++i) { script.answers.push_back(R"({"data":{"bytes":"{}"},"brique":{"revision":1}})"); script.answers.push_back(revision_refused()); }
         try {
@@ -589,8 +590,8 @@ static void run() {
             assert(std::string(e.what()) == "revision conflicts on m1 exhausted 3 attempts");
             assert(wrapper::json::string_field(e.details(), "what") == "m1" && e.details().find("\"attempts\":3") != std::string::npos);
         }
-        ::unsetenv("BRIQUE_CAS_ATTEMPTS");
-        ::unsetenv("BRIQUE_CAS_PAUSE_BASE_MS");
+        test::unset_env("BRIQUE_CAS_ATTEMPTS");
+        test::unset_env("BRIQUE_CAS_PAUSE_BASE_MS");
     }
 }
 }  // namespace mattervec
@@ -613,33 +614,33 @@ static void run_settings() {
                           !wrapper::json::string_field(declared[i], "what").empty() && !wrapper::json::string_field(declared[i], "unit").empty();
         if (!same) { std::cerr << "settings: " << mine[i].name << " differs from the shared file\n"; std::abort(); }
     }
-    for (const auto& setting : mine) ::unsetenv(setting.name.c_str());
+    for (const auto& setting : mine) test::unset_env(setting.name.c_str());
     assert(wrapper::setting_value("BRIQUE_BUSY_ATTEMPTS") == 8 && wrapper::settings_not_default().empty());
     for (const char* bad : {"abc", "1.5", "-3", "0"}) {
-        ::setenv("BRIQUE_BUSY_ATTEMPTS", bad, 1);
+        test::set_env("BRIQUE_BUSY_ATTEMPTS", bad);
         assert(wrapper::setting_value("BRIQUE_BUSY_ATTEMPTS") == 8);
     }
-    ::setenv("BRIQUE_BUSY_BASE_MS", "0", 1);
+    test::set_env("BRIQUE_BUSY_BASE_MS", "0");
     assert(wrapper::setting_value("BRIQUE_BUSY_BASE_MS") == 0);
     for (const char* bad : {"abc", "0", "-1"}) {
-        ::setenv("BRIQUE_MAX_CONCURRENCY", bad, 1);
+        test::set_env("BRIQUE_MAX_CONCURRENCY", bad);
         try { wrapper::strict_setting("BRIQUE_MAX_CONCURRENCY"); assert(false); } catch (const std::runtime_error&) {}
     }
-    ::unsetenv("BRIQUE_MAX_CONCURRENCY");
-    ::setenv("BRIQUE_CAS_ATTEMPTS", "3", 1);
-    ::setenv("BRIQUE_LEASE_RETRIES", "nope", 1);
+    test::unset_env("BRIQUE_MAX_CONCURRENCY");
+    test::set_env("BRIQUE_CAS_ATTEMPTS", "3");
+    test::set_env("BRIQUE_LEASE_RETRIES", "nope");
     std::map<std::string, std::string> sources;
     for (const auto& state : wrapper::describe_settings()) sources[state.setting.name] = state.source;
     assert(sources["BRIQUE_CAS_ATTEMPTS"] == "env" && sources["BRIQUE_LEASE_RETRIES"] == "ignored" && sources["BRIQUE_BUSY_CAP_MS"] == "default");
     const auto changed = wrapper::settings_not_default();
     assert(changed.size() == 2 && changed.at("BRIQUE_CAS_ATTEMPTS") == 3 && changed.at("BRIQUE_BUSY_BASE_MS") == 0);
-    ::setenv("BRIQUE_TEST_COUNT", "7", 1);
+    test::set_env("BRIQUE_TEST_COUNT", "7");
     wrapper::declare_setting("BRIQUE_TEST_COUNT", 4, 1, "a count");
     wrapper::declare_setting("BRIQUE_TEST_COUNT", 9, 0, "again");
     assert(wrapper::setting_value("BRIQUE_TEST_COUNT") == 7 && wrapper::declared_setting("BRIQUE_TEST_COUNT").default_value == 4);
     assert(wrapper::settings_not_default().count("BRIQUE_TEST_COUNT") == 1);
-    ::unsetenv("BRIQUE_TEST_COUNT");
-    for (const auto& setting : wrapper::declared_settings()) ::unsetenv(setting.name.c_str());
+    test::unset_env("BRIQUE_TEST_COUNT");
+    for (const auto& setting : wrapper::declared_settings()) test::unset_env(setting.name.c_str());
 }
 
 // The classification of the errors of a call is the shared one (vectors/errors.json).
@@ -714,7 +715,7 @@ static void run_max_duration() {
     using wrapper::json::string_field;
     assert(wrapper::capacity_duration_key("/finance/", "invoice.check") == "finance/invoice.check");
     assert(wrapper::capacity_duration_key("", "solve") == "solve");
-    ::unsetenv("BRIQUE_MAX_DURATION_MS");
+    test::unset_env("BRIQUE_MAX_DURATION_MS");
     const std::string declared = "{\"finance/invoice.check\": 1800000, \"solve\": 0, \"bad\": \"x\"}";
     assert(wrapper::capacity_max_duration(declared, "finance", "invoice.check") == std::chrono::milliseconds(1800000));
     assert(wrapper::capacity_max_duration(declared, "", "solve") == std::chrono::milliseconds(120000));
@@ -724,10 +725,10 @@ static void run_max_duration() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_max_duration_" + wrapper::new_id());
     std::filesystem::create_directories(dir);
     { std::ofstream(dir / "context.json") << "{}"; }
-    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
-    setenv("BRIQUE_CTX_ID", "/root", 1);
-    setenv("BRIQUE_WRAPPER_NAME", "w", 1);
-    setenv("BRIQUE_CAPACITY_MAX_DURATION_MS", "{\"sub/cpp.slow\": 150, \"cpp.quick\": 5000}", 1);
+    test::set_env("BRIQUE_CTX_DIR", dir.string());
+    test::set_env("BRIQUE_CTX_ID", "/root");
+    test::set_env("BRIQUE_WRAPPER_NAME", "w");
+    test::set_env("BRIQUE_CAPACITY_MAX_DURATION_MS", "{\"sub/cpp.slow\": 150, \"cpp.quick\": 5000}");
     std::mutex mu;
     std::condition_variable cv;
     std::vector<std::string> sent;
@@ -783,7 +784,7 @@ static void run_max_duration() {
         const std::string quick = finals().back();
         if (string_field(quick, "intention_id") != "quick" || string_field(quick, "status") != "ok") fail("quick answered " + quick);
     }
-    ::unsetenv("BRIQUE_CAPACITY_MAX_DURATION_MS");
+    test::unset_env("BRIQUE_CAPACITY_MAX_DURATION_MS");
     std::filesystem::remove_all(dir);
 }
 
@@ -799,9 +800,9 @@ static void run_call_releases() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("brique_cpp_call_releases_" + wrapper::new_id());
     std::filesystem::create_directories(dir);
     { std::ofstream(dir / "context.json") << "{}"; }
-    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
-    setenv("BRIQUE_CTX_ID", "/root", 1);
-    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    test::set_env("BRIQUE_CTX_DIR", dir.string());
+    test::set_env("BRIQUE_CTX_ID", "/root");
+    test::set_env("BRIQUE_WRAPPER_NAME", "test");
     wrapper::Runtime runtime;
     runtime.register_bindings(wrapper::BindingsFragment{});
     const std::string read = runtime.post_file("\"read\"");
@@ -826,9 +827,9 @@ static void run_cancelled_waits() {
     const auto dir = std::filesystem::temp_directory_path() / ("brique_cpp_cancel_" + wrapper::new_id());
     std::filesystem::create_directories(dir);
     { std::ofstream(dir / "context.json") << "{}"; }
-    setenv("BRIQUE_CTX_DIR", dir.c_str(), 1);
-    setenv("BRIQUE_CTX_ID", "/root", 1);
-    setenv("BRIQUE_WRAPPER_NAME", "test", 1);
+    test::set_env("BRIQUE_CTX_DIR", dir.string());
+    test::set_env("BRIQUE_CTX_ID", "/root");
+    test::set_env("BRIQUE_WRAPPER_NAME", "test");
     wrapper::Runtime runtime;
     runtime.register_bindings(wrapper::BindingsFragment{});
     runtime.cancel_all("stopped");

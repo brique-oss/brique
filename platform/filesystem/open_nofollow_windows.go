@@ -24,7 +24,7 @@ const fileShareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | window
 
 // OpenNoFollow opens an object without following a final reparse point.
 func OpenNoFollow(name string, access, disposition uint32, directory bool) (windows.Handle, error) {
-	pointer, err := windows.UTF16PtrFromString(name)
+	pointer, err := windows.UTF16PtrFromString(WindowsLongPath(name))
 	if err != nil {
 		return windows.InvalidHandle, err
 	}

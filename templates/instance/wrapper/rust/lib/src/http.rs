@@ -38,23 +38,50 @@ impl std::error::Error for HttpStatus {}
 pub(crate) struct Ureq;
 
 /// A lease URL carries a one-shot token: straight to the engine, never through a proxy of the environment (vector V13).
+/// HTTPS checks the certificate with the system's trust store, as the other runtimes do. A redirect is not followed: its
+/// answer is refused as any status outside 2xx, as in every runtime.
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).try_proxy_from_env(false).build()
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .proxy(None)
+        .max_redirects(0)
+        .tls_config(tls)
+        .build()
+        .into()
 }
 
 fn refused(err: ureq::Error, what: &'static str) -> Error {
-    match err {
-        ureq::Error::Status(status, _) => Box::new(HttpStatus { status, what }),
-        // the URL carries the token of the lease: never repeat it
-        ureq::Error::Transport(transport) => format!("Matter {what} failed: {}", transport.kind()).into(),
+    // the URL carries the token of the lease: never repeat it, so no text of the error that may hold it (a bad URI)
+    let cause = match err {
+        ureq::Error::StatusCode(status) => return Box::new(HttpStatus { status, what }),
+        ureq::Error::Io(io) => format!("{:?}", io.kind()),
+        ureq::Error::Timeout(_) => "timeout".to_string(),
+        ureq::Error::HostNotFound => "host not found".to_string(),
+        ureq::Error::ConnectionFailed => "connection failed".to_string(),
+        ureq::Error::BadUri(_) => "bad URI".to_string(),
+        ureq::Error::Tls(reason) => format!("TLS: {reason}"),
+        ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => "redirect refused".to_string(),
+        _ => "transport error".to_string(),
+    };
+    format!("Matter {what} failed: {cause}").into()
+}
+
+/// A status outside 2xx that is not an error of ureq (a redirect, not followed) is refused as the others.
+fn refuse_unless_success(status: u16, what: &'static str) -> Result<(), Error> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(Box::new(HttpStatus { status, what }))
     }
 }
 
 impl LeaseHttp for Ureq {
     fn put(&self, url: &str, data: &[u8], timeout: Duration) -> Result<Map<String, Value>, Error> {
-        let response = agent(timeout).put(url).send_bytes(data).map_err(|err| refused(err, "upload"))?;
+        let response = agent(timeout).put(url).send(data).map_err(|err| refused(err, "upload"))?;
+        refuse_unless_success(response.status().as_u16(), "upload")?;
         let mut body = Vec::new();
-        response.into_reader().take(1 << 20).read_to_end(&mut body)?;
+        response.into_body().into_reader().take(1 << 20).read_to_end(&mut body)?;
         match serde_json::from_slice(&body)? {
             Value::Object(map) => Ok(map),
             _ => Err("Matter upload answered no object".into()),
@@ -63,8 +90,9 @@ impl LeaseHttp for Ureq {
 
     fn get(&self, url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, Error> {
         let response = agent(timeout).get(url).call().map_err(|err| refused(err, "download"))?;
+        refuse_unless_success(response.status().as_u16(), "download")?;
         let mut body = Vec::new();
-        response.into_reader().take(limit as u64 + 1).read_to_end(&mut body)?;
+        response.into_body().into_reader().take(limit as u64 + 1).read_to_end(&mut body)?;
         Ok(body)
     }
 }

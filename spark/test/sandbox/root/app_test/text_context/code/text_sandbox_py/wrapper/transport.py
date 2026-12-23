@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import urllib.parse
 from typing import Any, Awaitable, Callable
 
 from ._ws_stdlib import StdlibWebSocketClient
@@ -53,9 +54,18 @@ class TransportClient:
                 return
             except Exception as exc:
                 if attempt >= self.connect_attempts or not self._is_connection_refused(exc):
+                    if self._repeats_url(exc):
+                        # The URL carries the launch secret: an error that repeats it (websockets' InvalidURI does)
+                        # is never raised as is, only its kind.
+                        raise RuntimeError(f"websocket connection failed: {type(exc).__name__}") from None
                     raise
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)
+
+    def _repeats_url(self, exc: Exception) -> bool:
+        text = str(exc)
+        path = urllib.parse.urlsplit(self.url).path
+        return self.url in text or bool(path) and path != "/" and path in text
 
     @staticmethod
     def _is_connection_refused(exc: Exception) -> bool:

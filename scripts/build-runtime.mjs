@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { verifyInstalled, verifyLockfile } from "./lockfile-check.mjs";
+import { npmCommand } from "./npm-command.mjs";
 import { removeAbandonedStages } from "./abandoned-stages.mjs";
 import { fileURLToPath } from "node:url";
 
@@ -235,10 +236,9 @@ function crossBuildInfo(binary) {
 }
 
 function run(command, args, capture = false) {
-  // npm.cmd is a shell script. Run its JavaScript entry point directly on Windows.
-  if (process.platform === "win32" && command === "npm") {
-    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-    return run(process.execPath, [npm, ...args], capture);
+  if (command === "npm" && process.platform === "win32") {
+    const npm = npmCommand(args);
+    return run(npm.command, npm.args, capture);
   }
   const result = spawnSync(command, args, {
     cwd: repository,

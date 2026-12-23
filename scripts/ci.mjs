@@ -6,7 +6,7 @@
 //
 //   npm run ci        ignore rules, build from what Git would carry, the engine suite, the SSH bench (with Docker),
 //                     the TypeScript checks and suites, and the four wrapper libraries (Python on every version
-//                     present, Go under -race).
+//                     present from 3.10, and once more with websockets in a temporary venv; Go under -race).
 //   npm run ci:full   adds govulncheck, the engine suite under -race, and clippy and the tests of the Rust cores.
 //
 // Nothing is written in the repository: builds and copies go to a temporary directory removed at the end.
@@ -16,6 +16,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync } from
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { npmCommand } from "./npm-command.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const full = process.argv.includes("--full");
@@ -31,6 +32,7 @@ const ALLOWED_IGNORED_TRACKED = [
 
 function run(command, args, options = {}) {
   const started = Date.now();
+  if (command === "npm") ({ command, args } = npmCommand(args));
   const result = spawnSync(command, args, {
     cwd: options.cwd || root, env: { ...process.env, ...(options.env || {}) },
     encoding: "utf8", maxBuffer: 256 << 20, timeout: options.timeout || 20 * 60 * 1000,
@@ -85,7 +87,9 @@ step("go build and vet from what Git would carry", () => {
 });
 
 // 3. The engine, launcher and tools.
-step("go test (engine, launcher, tools)", () => run("go", ["test", ...(full ? ["-race"] : []), "./..."]));
+// -race needs cgo and a C compiler: always there on macOS and Linux CI, often not on Windows.
+const race = process.platform !== "win32" || run("go", ["env", "CGO_ENABLED"]).output.trim() === "1" && has("gcc");
+step("go test (engine, launcher, tools)", () => run("go", ["test", ...(full && race ? ["-race"] : []), "./..."]));
 
 // 3b. The SSH bench: the remote flows of the Launcher against a real sshd in a throwaway Linux container (review F-19).
 step("SSH bench (Launcher remote flows)", () => {
@@ -131,27 +135,83 @@ step("instance template lockfile matches its package.json and has no high vulner
 
 // 5. The wrapper libraries.
 const wrapper = (...parts) => path.join(root, "templates/instance/wrapper", ...parts);
-const pythons = ["python3", "python3.12", "python3.13", "python3.14"].filter((p) => has(p));
-const pythonVersion = (p) => run(p, ["-c", "import sys;print('%d.%d'%sys.version_info[:2])"]).output.trim();
+// On Windows: the py launcher and python (python3 is often only the Microsoft Store alias, which prints nothing).
+const pythons = process.platform === "win32"
+  ? [["py", "-3"], ["python"], ["py", "-3.12"], ["py", "-3.13"], ["py", "-3.14"]]
+  : [["python3"], ["python3.10"], ["python3.11"], ["python3.12"], ["python3.13"], ["python3.14"]];
+const pythonVersion = ([command, ...prefix]) => {
+  const result = run(command, [...prefix, "-c", "import sys;print('%d.%d'%sys.version_info[:2])"]);
+  const version = result.ok ? result.output.trim() : "";
+  return /^3\.\d+$/.test(version) ? version : "";
+};
 const seen = new Set();
+let newestPython;
 for (const python of pythons) {
+  if (!has(python[0])) continue;
   const version = pythonVersion(python);
-  if (seen.has(version)) continue;
+  if (!version || seen.has(version)) continue;
   seen.add(version);
-  step(`wrapper library: Python ${version}`, () => run(python, ["-B", "-m", "unittest", "discover", "-s", "tests"], { cwd: wrapper("python/lib"), timeout: 5 * 60 * 1000 }));
+  if (Number(version.split(".")[1]) >= 10 && (!newestPython || Number(version.split(".")[1]) > Number(newestPython.version.split(".")[1]))) {
+    newestPython = { python, version };
+  }
+  if (Number(version.split(".")[1]) < 10) {
+    results.push({ name: `wrapper library: Python ${version}`, status: "skipped", detail: "below Python 3.10, the oldest supported" });
+    continue;
+  }
+  const [command, ...prefix] = python;
+  step(`wrapper library: Python ${version}`, () => run(command, [...prefix, "-B", "-m", "unittest", "discover", "-s", "tests"], { cwd: wrapper("python/lib"), timeout: 5 * 60 * 1000 }));
 }
+// The steps above have no websockets: the transport then runs on its standard-library client. This one installs the
+// range the Python Wrappers declare in a venv of the work directory, so the websockets path is tested too.
+step(`wrapper library: Python ${newestPython ? newestPython.version + " " : ""}with websockets`, () => {
+  if (!newestPython) return { skipped: "no Python 3.10+ found" };
+  const [command, ...prefix] = newestPython.python;
+  const venv = path.join(work, "python-websockets");
+  const made = run(command, [...prefix, "-m", "venv", venv]);
+  if (!made.ok) return made;
+  const python = path.join(venv, process.platform === "win32" ? "Scripts" : "bin", process.platform === "win32" ? "python.exe" : "python");
+  const installed = run(python, ["-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", wrapper("python/code/requirements.txt")], { timeout: 5 * 60 * 1000 });
+  if (!installed.ok && /Could not fetch|NewConnectionError|Temporary failure|Name or service not known|nodename nor servname|Network is unreachable/i.test(installed.output)) {
+    return { skipped: "package index unreachable" };
+  }
+  if (!installed.ok) return installed;
+  const used = run(python, ["-B", "-c", "import websockets, wrapper.transport as t; assert t.IMPORT_ERROR is None; print(websockets.__version__)"], { cwd: wrapper("python/lib") });
+  if (!used.ok) return used;
+  const tests = run(python, ["-B", "-m", "unittest", "discover", "-s", "tests"], { cwd: wrapper("python/lib"), timeout: 5 * 60 * 1000 });
+  return { ...tests, output: `websockets ${used.output.trim()}\n${tests.output}` };
+});
 if (![...seen].some((v) => Number(v.split(".")[1]) >= 12)) {
   results.push({ name: "wrapper library: Python ≥ 3.12", status: "skipped", detail: "no python3.12+ found (the deployment image runs 3.13)" });
 }
-step("wrapper library: Go (-race)", () => run("go", ["test", "-race", "./..."], { cwd: wrapper("go/lib") }));
+step(`wrapper library: Go${race ? " (-race)" : ""}`, () => run("go", ["test", ...(race ? ["-race"] : []), "./..."], { cwd: wrapper("go/lib") }));
 step("wrapper library: Rust", () => has("cargo")
   ? run("cargo", ["test", "-q"], { cwd: wrapper("rust/lib"), env: { CARGO_TARGET_DIR: path.join(work, "cargo-wrapper") } })
   : { skipped: "cargo not found" });
 step("wrapper library: C++", () => {
   if (!has("c++")) return { skipped: "c++ not found" };
   const binary = path.join(work, "runtime_test");
-  const compiled = run("c++", ["-std=c++17", "-pthread", "-Wall", "-Wextra", "-pedantic", "-I.", "tests/runtime_test.cpp", "-lcurl", "-o", binary], { cwd: wrapper("cpp/lib") });
+  const libraries = ["-lcurl", ...(process.platform === "win32" ? ["-lws2_32"] : [])];
+  const compiled = run("c++", ["-std=c++17", "-pthread", "-Wall", "-Wextra", "-pedantic", "-I.", "tests/runtime_test.cpp", ...libraries, "-o", binary], { cwd: wrapper("cpp/lib") });
   return compiled.ok ? run(binary, [], { cwd: wrapper("cpp/lib") }) : compiled;
+});
+// The C++ library compiles for Windows too: checked from macOS or Linux with the mingw-w64 cross-compiler when it is
+// there. libcurl's headers are portable; only they are taken from this system (not its C library headers).
+step("wrapper library: C++ for Windows", () => {
+  const compiler = "x86_64-w64-mingw32-g++";
+  if (process.platform === "win32" || !has(compiler)) return { skipped: `${compiler} not found` };
+  const sdk = process.platform === "darwin" ? run("xcrun", ["--show-sdk-path"]).output.trim() : "";
+  const curl = [path.join(sdk, "usr", "include", "curl"), "/usr/include/curl", "/usr/include/x86_64-linux-gnu/curl"].find((dir) => existsSync(path.join(dir, "curl.h")));
+  if (!curl) return { skipped: "libcurl headers not found" };
+  const include = path.join(work, "windows-include");
+  mkdirSync(include, { recursive: true });
+  cpSync(curl, path.join(include, "curl"), { recursive: true });
+  const outputs = [];
+  for (const source of ["tests/runtime_test.cpp", "../code/main.cpp"]) {
+    const checked = run(compiler, ["-std=c++17", "-Wall", "-Wextra", "-pedantic", "-Wno-misleading-indentation", "-fsyntax-only", "-I.", "-I../code", "-I" + include, source], { cwd: wrapper("cpp/lib") });
+    if (!checked.ok || /warning:/.test(checked.output)) return { ok: false, output: checked.output };
+    outputs.push(checked.output);
+  }
+  return { ok: true, output: outputs.join("") };
 });
 
 // 6. Full only: vulnerabilities and the Rust cores.

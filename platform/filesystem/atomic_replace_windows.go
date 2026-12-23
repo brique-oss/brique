@@ -19,8 +19,10 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -93,17 +95,22 @@ func AtomicReplace(tmp, dst string) error {
 		return fmt.Errorf("atomicReplace: tmp not accessible: %w", err)
 	}
 
-	srcPtr, err := windows.UTF16PtrFromString(tmp)
+	srcPtr, err := windows.UTF16PtrFromString(WindowsLongPath(tmp))
 	if err != nil {
 		return fmt.Errorf("atomicReplace: windows src path: %w", err)
 	}
-	dstPtr, err := windows.UTF16PtrFromString(dst)
+	dstPtr, err := windows.UTF16PtrFromString(WindowsLongPath(dst))
 	if err != nil {
 		return fmt.Errorf("atomicReplace: windows dst path: %w", err)
 	}
 
 	const flags = windows.MOVEFILE_REPLACE_EXISTING | windows.MOVEFILE_WRITE_THROUGH
-	if err := windows.MoveFileEx(srcPtr, dstPtr, flags); err != nil {
+	move := func() error { return windows.MoveFileEx(srcPtr, dstPtr, flags) }
+	held := func(err error) bool {
+		return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+			errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+	}
+	if err := retryWhileHeld(move, held, time.Sleep); err != nil {
 		return fmt.Errorf("atomicReplace: MoveFileEx failed: %w", err)
 	}
 	return nil

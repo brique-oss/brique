@@ -66,7 +66,7 @@ func (ui *WebUI) createInstance(r *http.Request) (any, int, error) {
 	if !activate && request.Parent == "" {
 		request.Parent = defaults.Parent
 	}
-	if !instanceNamePattern.MatchString(request.Name) || request.Name == templateInstanceName {
+	if !validNewInstanceName(request.Name) {
 		return nil, http.StatusBadRequest, errors.New("enter a valid instance name")
 	}
 	directory := request.Parent

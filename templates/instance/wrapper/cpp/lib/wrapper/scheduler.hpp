@@ -188,6 +188,12 @@ public:
         refuse_threads_ = refuse;
     }
 
+    // For a test: the threads created since the start.
+    std::size_t threads_created_for_test() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return created_;
+    }
+
 private:
     struct Queued {
         std::uint64_t id = 0;
@@ -211,6 +217,7 @@ private:
                 }
                 if (!created) return false;
                 ++threads_;
+                ++created_;
             }
             jobs_.push_back(std::move(ready_.front()));
             ready_.pop_front();
@@ -270,6 +277,13 @@ private:
         --pending_;
         if (queued.ordered) advance_chain_locked(queued.key);
         cv_.notify_all();
+        // This thread takes the next ready work itself (its worker loop finds it first): a new thread is only for a slot that
+        // no ending work gives to its own thread.
+        if (active_ < max_concurrency_ && resuming_ == 0 && !ready_.empty()) {
+            jobs_.push_front(std::move(ready_.front()));
+            ready_.pop_front();
+            ++active_;
+        }
         dispatch_locked();
     }
 
@@ -291,6 +305,7 @@ private:
     std::deque<Queued> jobs_;                                      // started, waiting for a thread of the pool to take them
     std::size_t idle_ = 0;
     std::size_t threads_ = 0;
+    std::size_t created_ = 0;
 
     KeyedLocks critical_;
 

@@ -9,6 +9,7 @@ const { existsSync } = require("node:fs");
 const { cp, mkdir, mkdtemp, readFile, rename, rm } = require("node:fs/promises");
 const path = require("node:path");
 const { promisify } = require("node:util");
+const { loadWithin } = require("./load_within.cjs");
 
 if (app.commandLine.hasSwitch("brique-editor")) {
   const assets = app.commandLine.getSwitchValue("brique-editor");
@@ -157,7 +158,7 @@ async function showWindow(reconnect) {
         candidate.on("closed", () => { if (window === candidate) window = undefined; });
         await localPanel(candidate);
       }
-      await window.loadURL(address.href);
+      await loadWithin(window, address.href);
       window.show();
       break;
     } catch (error) {

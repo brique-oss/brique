@@ -131,9 +131,25 @@ def guarded_write_pause_ms(attempt: int, rnd: float, base_ms: int | None = None,
     return rnd * min(cap, base * (2 ** min(attempt, 30)))
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is not followed: its answer is refused as any status outside 2xx, as in every runtime."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - urllib's hook
+        return None
+
+
 # A lease is served by the engine and its URL carries a one-shot token: it goes straight there, never through a proxy of
-# the environment (Wrapper.md section 14.1, vector V13).
-LEASE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# the environment (Wrapper.md section 14.1, vector V13), and never to the address of a redirect.
+LEASE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def lease_error_text(exc: BaseException, url: str) -> str:
+    """The text of a lease failure, never with the lease URL (it carries the token): urllib repeats it for a bad URL."""
+    text = str(exc)
+    path = urllib.parse.urlsplit(url).path
+    if url in text or (path and path != "/" and path in text) or "tok=" in text:
+        return type(exc).__name__
+    return text
 
 
 class _StaleLease(Exception):
@@ -148,13 +164,13 @@ def _http_get(url: str, timeout_s: float) -> str:
         if exc.code == 409:
             raise _StaleLease() from exc
         raise _consistency(f"the substance lease was refused (HTTP {exc.code})", status=exc.code) from exc
-    except (urllib.error.URLError, OSError) as exc:
-        raise _consistency(f"the substance lease could not be fetched: {exc}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise _consistency(f"the substance lease could not be fetched: {lease_error_text(exc, url)}") from None
 
 
 def _http_put(url: str, body: bytes, timeout_s: float) -> None:
-    request = urllib.request.Request(url, data=body, method="PUT")
     try:
+        request = urllib.request.Request(url, data=body, method="PUT")
         with LEASE_OPENER.open(request, timeout=timeout_s):
             return
     except urllib.error.HTTPError as exc:
@@ -162,8 +178,8 @@ def _http_put(url: str, body: bytes, timeout_s: float) -> None:
             raise LineCountMismatch("refused", "the journal moved on while the append lease was in use",
                                     {"reason": "line_count_mismatch"}) from exc
         raise _consistency(f"the append lease was refused (HTTP {exc.code})", status=exc.code) from exc
-    except (urllib.error.URLError, OSError) as exc:
-        raise _consistency(f"the append lease could not be used: {exc}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise _consistency(f"the append lease could not be used: {lease_error_text(exc, url)}") from None
 
 
 Compute = Callable[[dict[str, Any]], "tuple[dict[str, Any] | None, Any]"]

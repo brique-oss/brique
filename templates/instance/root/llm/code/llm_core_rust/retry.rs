@@ -90,26 +90,45 @@ impl Https {
 impl Poster for Https {
     fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Answer, Transport> {
         let left = self.remaining().ok_or_else(|| Transport("timed out".into()))?;
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(left)
-            .try_proxy_from_env(true)
-            .build();
+        // the proxy of the environment is used (the default of the agent); the URL may carry a key: no error repeats it
+        let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(left))
+            .http_status_as_error(false)
+            .tls_config(tls)
+            .build()
+            .into();
         let mut request = agent.post(url);
         for (name, value) in headers {
-            request = request.set(name, value);
+            request = request.header(*name, value.as_str());
         }
         let text = serde_json::to_string(body).map_err(|err| Transport(err.to_string()))?;
-        let response = match request.send_string(&text) {
-            Ok(response) => response,
-            Err(ureq::Error::Status(_, response)) => response,
-            Err(ureq::Error::Transport(transport)) => return Err(Transport(transport.kind().to_string())),
-        };
-        let status = response.status();
-        let retry_after = response.header("retry-after").map(str::to_string);
-        let body = response.into_string().map_err(|err| Transport(err.to_string()))?;
+        let response = request.send(text.as_str()).map_err(transport)?;
+        let status = response.status().as_u16();
+        let retry_after = response.headers().get("retry-after").and_then(|value| value.to_str().ok()).map(str::to_string);
+        let body = response.into_body().read_to_string().map_err(transport)?;
         Ok(Answer { status, retry_after, body })
     }
+}
+
+/// The kind of a transport failure, never its text: a bad URI repeats the URL, which may carry a key.
+fn transport(err: ureq::Error) -> Transport {
+    Transport(
+        match err {
+            ureq::Error::Io(io) => format!("{:?}", io.kind()),
+            ureq::Error::Timeout(_) => "timed out".to_string(),
+            ureq::Error::HostNotFound => "host not found".to_string(),
+            ureq::Error::ConnectionFailed => "connection failed".to_string(),
+            ureq::Error::BadUri(_) => "bad URI".to_string(),
+            ureq::Error::Tls(reason) => format!("TLS: {reason}"),
+            ureq::Error::BodyExceedsLimit(_) => "answer too large".to_string(),
+            ureq::Error::ConnectProxyFailed(_) => "the proxy refused the connection".to_string(),
+            ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => "redirect refused".to_string(),
+            _ => "transport error".to_string(),
+        }
+        .into(),
+    )
 }
 
 /// Waits for real.

@@ -67,6 +67,11 @@ func (d *Dir) SecretAdd(name string, value []byte) (size int, err error) {
 	if err := checkSecretName(name); err != nil {
 		return 0, err
 	}
+	// A value is a file: its name must be one on every system the instance is copied to (no con, nul…, no
+	// trailing '.'). Removing keeps the plain rule, so a value stored before can still be removed.
+	if err := shared.ValidElementName(name); err != nil {
+		return 0, fmt.Errorf("invalid secret name: %w", err)
+	}
 	value = bytes.TrimRight(value, "\r\n")
 	switch {
 	case len(value) == 0:

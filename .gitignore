@@ -12,5 +12,7 @@ target/
 # Binaries built at the root or in their command directory; the command sources stay tracked.
 /brique-launcher
 /cmd/brique-launcher/brique-launcher
+/brique
+/cmd/brique/brique
 # The code review workspace is kept out of Git.
 /review/

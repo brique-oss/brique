@@ -15,6 +15,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { spawnCommand } from "./windows-command.mjs";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -85,10 +86,10 @@ function runInstall(candidate) {
   if (!isBareCommand && !existsSync(candidate)) return false;
 
   console.log(`Installing extension via: ${candidate}`);
-  const result = spawnSync(candidate, ["--install-extension", vsixPath, "--force"], {
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
+  // code.cmd on Windows: started through cmd.exe with quoted arguments (a path may hold spaces).
+  const started = spawnCommand(isBareCommand && process.platform === "win32" ? "code.cmd" : candidate,
+    ["--install-extension", vsixPath, "--force"]);
+  const result = spawnSync(started.command, started.args, { stdio: "inherit", ...started.options });
 
   if (result.error || result.status !== 0) return false;
   return true;

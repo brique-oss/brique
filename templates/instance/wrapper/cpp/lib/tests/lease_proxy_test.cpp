@@ -6,11 +6,6 @@
 //   c++ -std=c++17 -pthread -Wall -Wextra -pedantic -I. tests/lease_proxy_test.cpp -lcurl -o lease_proxy_test
 //   ./lease_proxy_test
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
@@ -18,50 +13,39 @@
 #include <thread>
 
 #include "../wrapper/http.hpp"
+#include "test_platform.hpp"
 
 namespace {
 
 // A listener on the loopback that answers every connection with one fixed HTTP response and counts the connections.
 struct Listener {
-    int fd = -1;
+    wrapper::platform::socket_t fd = wrapper::platform::invalid_socket;
     int port = 0;
     std::atomic<int> connections{0};
     std::thread loop;
 
     explicit Listener(std::string answer) {
-        fd = ::socket(AF_INET, SOCK_STREAM, 0);
-        int yes = 1;
-        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = 0;
-        ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-        socklen_t length = sizeof(address);
-        ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
-        port = ntohs(address.sin_port);
-        ::listen(fd, 8);
+        fd = test::listen_loopback(port);
         loop = std::thread([this, answer] {
             for (;;) {
-                const int client = ::accept(fd, nullptr, nullptr);
-                if (client < 0) return;
+                const wrapper::platform::socket_t client = ::accept(fd, nullptr, nullptr);
+                if (client == wrapper::platform::invalid_socket) return;
                 ++connections;
                 char buffer[4096];
                 std::string request;
                 while (request.find("\r\n\r\n") == std::string::npos) {
-                    const ssize_t got = ::recv(client, buffer, sizeof(buffer), 0);
+                    const long got = wrapper::platform::receive_some(client, buffer, sizeof(buffer));
                     if (got <= 0) break;
                     request.append(buffer, static_cast<std::size_t>(got));
                 }
-                ::send(client, answer.data(), answer.size(), 0);
-                ::close(client);
+                wrapper::platform::send_some(client, answer.data(), answer.size());
+                wrapper::platform::close_socket(client);
             }
         });
     }
 
     ~Listener() {
-        ::shutdown(fd, SHUT_RDWR);
-        ::close(fd);
+        test::close_listener(fd);
         loop.join();
     }
 };
@@ -73,10 +57,10 @@ int main() {
     Listener proxy("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     const std::string proxy_url = "http://127.0.0.1:" + std::to_string(proxy.port);
     for (const char* name : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}) {
-        ::setenv(name, proxy_url.c_str(), 1);
+        test::set_env(name, proxy_url);
     }
-    ::unsetenv("no_proxy");
-    ::unsetenv("NO_PROXY");
+    test::unset_env("no_proxy");
+    test::unset_env("NO_PROXY");
     const std::string lease = "http://127.0.0.1:" + std::to_string(engine.port) + "/lease?tok=one-shot";
     int failures = 0;
     try {

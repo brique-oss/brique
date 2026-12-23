@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { frameSourceDirective } from "../../core/frameOrigins.js";
 import path from "path";
 
 import {
@@ -166,7 +167,7 @@ export function buildWebviewHtml(
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} https: data:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${cspSource}; connect-src 'none';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} https: data:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${cspSource}; connect-src 'none'${frameSourceDirective(payload.frameOrigins)};" />
     <title>${escapeHtml(payload.rootViewName)}</title>
 ${styleLinks}
     <script nonce="${nonce}" type="importmap">

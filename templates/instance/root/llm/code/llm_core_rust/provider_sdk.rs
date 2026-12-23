@@ -662,8 +662,9 @@ mod transport_tests {
         });
         assert_eq!(status.ok().map(|status| status.as_u16()), Some(403), "the inference went through the proxy");
         let https = crate::retry::Https { deadline: Instant::now() + Duration::from_secs(10) };
+        // the count tunnels through the proxy (CONNECT, even for an http target): the proxy refuses it, and was reached
         let answer = crate::retry::Poster::post(&https, "http://provider.invalid/v1/messages/count_tokens", &[], &json!({}));
-        assert_eq!(answer.ok().map(|answer| answer.status), Some(403), "the count went through the proxy");
+        assert_eq!(answer.err().map(|err| err.0), Some("the proxy refused the connection".to_string()), "the count went through the proxy");
         for name in PROXY_VARIABLES {
             std::env::remove_var(name);
         }

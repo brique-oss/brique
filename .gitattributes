@@ -1,0 +1,9 @@
+# The same bytes on Windows, macOS and Linux. Without this, Git for Windows checks text files out with CRLF
+# (core.autocrlf): the shell scripts of deploy/, embedded into the launcher and run on a Linux server, would stop at
+# the first line (/bin/sh^M), and the descriptors would differ from one machine to another.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF, which cmd.exe expects.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
